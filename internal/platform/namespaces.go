@@ -1,0 +1,192 @@
+package platform
+
+import (
+	"errors"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+var roleFields = []string{"readers", "writers", "admins"}
+
+func (p *Platform) bindNamespaces() {
+	// Every user gets a personal namespace, created in the same transaction as the user.
+	// A single Save isn't transactional on its own, so open one around the whole create.
+	p.app.OnRecordCreate("users").BindFunc(func(e *core.RecordEvent) error {
+		return e.App.RunInTransaction(func(txApp core.App) error {
+			e.App = txApp
+			return e.Next()
+		})
+	})
+	p.app.OnRecordCreateExecute("users").BindFunc(func(e *core.RecordEvent) error {
+		if err := e.Next(); err != nil {
+			return err
+		}
+		return createPersonalNamespace(e.App, e.Record)
+	})
+
+	// A user can't be deleted while their personal namespace still holds services.
+	p.app.OnRecordDeleteExecute("users").BindFunc(func(e *core.RecordEvent) error {
+		ns, err := e.App.FindFirstRecordByData("namespaces", "personal_for", e.Record.Id)
+		if err == nil {
+			if n, _ := countWhere(e.App, "services", dbx.HashExp{"namespace": ns.Id}); n > 0 {
+				return errors.New("the user's personal namespace still holds services; move or delete them first")
+			}
+			if err := e.App.Delete(ns); err != nil {
+				return err
+			}
+		}
+		return e.Next()
+	})
+
+	// Role fields are derived from memberships; never accept them from the API.
+	// They start as just the creator, which the owner membership below confirms,
+	// so the create response already shows them.
+	p.app.OnRecordCreateRequest("namespaces").BindFunc(func(e *core.RecordRequestEvent) error {
+		for _, f := range roleFields {
+			e.Record.Set(f, []string{e.Auth.Id})
+		}
+		e.Record.Set("personal_for", nil)
+		return e.App.RunInTransaction(func(txApp core.App) error {
+			e.App = txApp
+			if err := e.Next(); err != nil {
+				return err
+			}
+			// The creator owns a new shared namespace.
+			return addMember(txApp, e.Record.Id, e.Auth.Id, "owner")
+		})
+	})
+	p.app.OnRecordUpdateRequest("namespaces").BindFunc(func(e *core.RecordRequestEvent) error {
+		for _, f := range roleFields {
+			e.Record.Set(f, e.Record.Original().Get(f))
+		}
+		return e.Next()
+	})
+	p.app.OnRecordDeleteRequest("namespaces").BindFunc(func(e *core.RecordRequestEvent) error {
+		if !isRole(e.App, e.Record.Id, e.Auth.Id, "owner") {
+			return e.ForbiddenError("Only an owner can delete a namespace.", nil)
+		}
+		if n, _ := countWhere(e.App, "services", dbx.HashExp{"namespace": e.Record.Id}); n > 0 {
+			return e.BadRequestError("The namespace still holds services.", nil)
+		}
+		return e.Next()
+	})
+
+	// Owner changes need an owner, and a namespace always keeps at least one owner.
+	p.app.OnRecordCreateRequest("namespace_members").BindFunc(func(e *core.RecordRequestEvent) error {
+		if e.Record.GetString("role") == "owner" && !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
+			return e.ForbiddenError("Only an owner can add an owner.", nil)
+		}
+		return e.Next()
+	})
+	p.app.OnRecordUpdateRequest("namespace_members").BindFunc(func(e *core.RecordRequestEvent) error {
+		orig := e.Record.Original()
+		if orig.GetString("namespace") != e.Record.GetString("namespace") || orig.GetString("user") != e.Record.GetString("user") {
+			return e.BadRequestError("A membership's namespace and user can't change.", nil)
+		}
+		wasOwner, isOwner := orig.GetString("role") == "owner", e.Record.GetString("role") == "owner"
+		if wasOwner != isOwner {
+			if !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
+				return e.ForbiddenError("Only an owner can grant or revoke ownership.", nil)
+			}
+			if wasOwner && ownerCount(e.App, e.Record.GetString("namespace")) <= 1 {
+				return e.BadRequestError("A namespace must keep at least one owner.", nil)
+			}
+		}
+		return e.Next()
+	})
+	p.app.OnRecordDeleteRequest("namespace_members").BindFunc(func(e *core.RecordRequestEvent) error {
+		if e.Record.GetString("role") == "owner" {
+			if !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
+				return e.ForbiddenError("Only an owner can remove an owner.", nil)
+			}
+			if ownerCount(e.App, e.Record.GetString("namespace")) <= 1 {
+				return e.BadRequestError("A namespace must keep at least one owner.", nil)
+			}
+		}
+		return e.Next()
+	})
+
+	// Keep readers/writers/admins in sync with memberships, in the same transaction.
+	sync := func(e *core.RecordEvent) error {
+		if err := e.Next(); err != nil {
+			return err
+		}
+		return syncRoles(e.App, e.Record.GetString("namespace"))
+	}
+	p.app.OnRecordCreateExecute("namespace_members").BindFunc(sync)
+	p.app.OnRecordUpdateExecute("namespace_members").BindFunc(sync)
+	p.app.OnRecordDeleteExecute("namespace_members").BindFunc(sync)
+}
+
+func createPersonalNamespace(app core.App, user *core.Record) error {
+	col, err := app.FindCollectionByNameOrId("namespaces")
+	if err != nil {
+		return err
+	}
+	ns := core.NewRecord(col)
+	ns.Set("slug", user.GetString("handle"))
+	ns.Set("display_name", user.GetString("handle"))
+	ns.Set("kind", "personal")
+	ns.Set("personal_for", user.Id)
+	if err := app.Save(ns); err != nil {
+		return err
+	}
+	return addMember(app, ns.Id, user.Id, "owner")
+}
+
+func addMember(app core.App, namespaceID, userID, role string) error {
+	col, err := app.FindCollectionByNameOrId("namespace_members")
+	if err != nil {
+		return err
+	}
+	m := core.NewRecord(col)
+	m.Set("namespace", namespaceID)
+	m.Set("user", userID)
+	m.Set("role", role)
+	return app.Save(m)
+}
+
+// syncRoles recomputes a namespace's role fields from its memberships.
+func syncRoles(app core.App, namespaceID string) error {
+	ns, err := app.FindRecordById("namespaces", namespaceID)
+	if err != nil {
+		return nil // the namespace itself is being deleted
+	}
+	members, err := app.FindAllRecords("namespace_members", dbx.HashExp{"namespace": namespaceID})
+	if err != nil {
+		return err
+	}
+	var readers, writers, admins []string
+	for _, m := range members {
+		user, role := m.GetString("user"), m.GetString("role")
+		readers = append(readers, user)
+		switch role {
+		case "owner", "admin":
+			admins = append(admins, user)
+			writers = append(writers, user)
+		case "developer":
+			writers = append(writers, user)
+		}
+	}
+	ns.Set("readers", readers)
+	ns.Set("writers", writers)
+	ns.Set("admins", admins)
+	return app.Save(ns)
+}
+
+func isRole(app core.App, namespaceID, userID, role string) bool {
+	m, err := app.FindFirstRecordByFilter("namespace_members",
+		"namespace = {:ns} && user = {:user}", dbx.Params{"ns": namespaceID, "user": userID})
+	return err == nil && m.GetString("role") == role
+}
+
+func ownerCount(app core.App, namespaceID string) int {
+	n, _ := countWhere(app, "namespace_members", dbx.HashExp{"namespace": namespaceID, "role": "owner"})
+	return n
+}
+
+func countWhere(app core.App, collection string, where dbx.Expression) (int, error) {
+	records, err := app.FindAllRecords(collection, where)
+	return len(records), err
+}

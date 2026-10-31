@@ -1,0 +1,258 @@
+package platform
+
+import (
+	"encoding/json"
+	"net/netip"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+
+	"angelcloud/backend/api"
+)
+
+// How long a watch request waits for a new revision before answering "no change".
+var watchTimeout = 55 * time.Second
+
+// watch is the runner's long-poll: it answers as soon as the revision is newer than ?since,
+// with the runner's full desired state, or with 204 after watchTimeout.
+func (p *Platform) watch(e *core.RequestEvent) error {
+	since, _ := strconv.ParseInt(e.Request.URL.Query().Get("since"), 10, 64)
+	deadline := time.NewTimer(watchTimeout)
+	defer deadline.Stop()
+
+	for {
+		// Take the channel before reading the revision, so a change in between still wakes us.
+		changed := p.notifier.wait()
+		rev, err := CurrentRevision(e.App)
+		if err != nil {
+			return err
+		}
+		if rev > since {
+			snap, err := snapshot(e.App, e.Auth.Id)
+			if err != nil {
+				return err
+			}
+			return e.JSON(200, snap)
+		}
+		select {
+		case <-changed:
+		case <-deadline.C:
+			return e.NoContent(204)
+		case <-e.Request.Context().Done():
+			// Shutting down or the runner went away: never answer 200 without a snapshot,
+			// which a runner could mistake for "run nothing".
+			return e.Error(503, "Shutting down.", nil)
+		}
+	}
+}
+
+// snapshot builds a runner's complete desired state, read in one transaction
+// so the revision and the records it returns belong together.
+func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
+	var out *api.WatchResponse
+	err := app.RunInTransaction(func(tx core.App) error {
+		rev, err := CurrentRevision(tx)
+		if err != nil {
+			return err
+		}
+		runner, err := tx.FindRecordById("runners", runnerID)
+		if err != nil {
+			return err
+		}
+		pool, err := tx.FindRecordById("runner_pools", runner.GetString("pool"))
+		if err != nil {
+			return err
+		}
+		s := &api.WatchResponse{
+			Revision: rev,
+			Runner: api.Runner{
+				ID:         runner.Id,
+				Name:       runner.GetString("name"),
+				PoolID:     pool.Id,
+				Arch:       pool.GetString("arch"),
+				JailSubnet: runner.GetString("jail_subnet"),
+			},
+			Config:   map[string]json.RawMessage{},
+			Runtimes: []api.RuntimeVersion{},
+			Releases: []api.Release{},
+			Cells:    []api.Cell{},
+			Networks: []api.NetworkDNS{},
+		}
+
+		// Config: global values, overridden by this runner's scope.
+		for _, scope := range []string{"global", "runner:" + runner.Id} {
+			recs, err := tx.FindAllRecords("platform_config", dbx.HashExp{"scope": scope})
+			if err != nil {
+				return err
+			}
+			for _, r := range recs {
+				s.Config[r.GetString("key")] = rawJSON(r, "value")
+			}
+		}
+
+		// Runtime versions this pool should build or have.
+		versions, err := tx.FindAllRecords("runtime_versions",
+			dbx.HashExp{"pool": pool.Id, "status": []any{"queued", "building", "ready"}})
+		if err != nil {
+			return err
+		}
+		for _, v := range versions {
+			rt, err := tx.FindRecordById("runtimes", v.GetString("runtime"))
+			if err != nil {
+				return err
+			}
+			s.Runtimes = append(s.Runtimes, api.RuntimeVersion{
+				ID:             v.Id,
+				Runtime:        rt.GetString("name"),
+				Version:        v.GetInt("version"),
+				Status:         v.GetString("status"),
+				DefinitionHash: v.GetString("definition_hash"),
+				Snapshot:       v.GetString("snapshot"),
+				BasePackages:   rawJSON(rt, "base_packages"),
+				Packages:       rawJSON(rt, "packages"),
+				Files:          rawJSON(rt, "files"),
+				SetupCommands:  rawJSON(rt, "setup_commands"),
+				SmokeTests:     rawJSON(rt, "smoke_tests"),
+			})
+		}
+
+		// Checkouts assigned to this runner.
+		releases, err := tx.FindAllRecords("releases",
+			dbx.HashExp{"runner": runner.Id, "status": []any{"queued", "checking_out"}})
+		if err != nil {
+			return err
+		}
+		for _, r := range releases {
+			svc, err := tx.FindRecordById("services", r.GetString("service"))
+			if err != nil {
+				return err
+			}
+			s.Releases = append(s.Releases, api.Release{
+				ID:        r.Id,
+				ServiceID: svc.Id,
+				RepoURL:   svc.GetString("repo_url"),
+				Ref:       r.GetString("ref"),
+				Status:    r.GetString("status"),
+			})
+		}
+
+		// Cells placed on this runner, with everything needed to run them.
+		cells, err := tx.FindAllRecords("cells", dbx.HashExp{"runner": runner.Id})
+		if err != nil {
+			return err
+		}
+		for _, cell := range cells {
+			svc, err := tx.FindRecordById("services", cell.GetString("service"))
+			if err != nil {
+				continue
+			}
+			rel, err := tx.FindRecordById("releases", cell.GetString("release"))
+			if err != nil {
+				continue
+			}
+			c := api.Cell{
+				ID:              cell.Id,
+				ServiceID:       svc.Id,
+				ServiceName:     svc.GetString("name"),
+				NamespaceID:     cell.GetString("namespace"),
+				Slot:            cell.GetInt("slot"),
+				DesiredState:    cell.GetString("desired_state"),
+				ReleaseID:       rel.Id,
+				CommitSHA:       rel.GetString("commit_sha"),
+				RuntimeVersion:  rel.GetString("runtime_version"),
+				RootDir:         svc.GetString("root_dir"),
+				Entrypoint:      rel.GetString("entrypoint"),
+				Port:            rel.GetInt("port"),
+				HealthPath:      svc.GetString("health_path"),
+				PlacedResources: rawJSON(cell, "placed_resources"),
+			}
+			runtimeEnvs := map[string]string{}
+			if v, err := tx.FindRecordById("runtime_versions", c.RuntimeVersion); err == nil {
+				if rt, err := tx.FindRecordById("runtimes", v.GetString("runtime")); err == nil {
+					_ = decodeField(rt, "envs", &runtimeEnvs)
+				}
+			}
+			if c.Env, err = serviceEnv(tx, svc, rel, runtimeEnvs); err != nil {
+				return err
+			}
+			c.Env["ANGEL_CELL_ID"] = cell.Id
+			c.Env["ANGEL_CELL_SLOT"] = strconv.Itoa(cell.GetInt("slot"))
+			if network, prefix, ok := cellNetwork(tx, cell); ok {
+				c.Network = &api.CellNetwork{
+					ID:      network.Id,
+					Name:    network.GetString("name"),
+					VXLANID: network.GetInt("vxlan_id"),
+					Bits:    prefix.Bits(),
+					Address: cell.GetString("network_address"),
+				}
+				c.Env["ANGEL_NETWORK"] = c.Network.Name
+				c.Env["ANGEL_PRIVATE_IP"] = c.Network.Address
+				if !slices.ContainsFunc(s.Networks, func(n api.NetworkDNS) bool { return n.ID == network.Id }) {
+					dns, err := networkDNS(tx, network)
+					if err != nil {
+						return err
+					}
+					s.Networks = append(s.Networks, dns)
+				}
+			}
+			s.Cells = append(s.Cells, c)
+		}
+
+		out = s
+		return nil
+	})
+	return out, err
+}
+
+func cellNetwork(app core.App, cell *core.Record) (*core.Record, netip.Prefix, bool) {
+	id := cell.GetString("network")
+	if id == "" {
+		return nil, netip.Prefix{}, false
+	}
+	network, err := app.FindRecordById("networks", id)
+	if err != nil {
+		return nil, netip.Prefix{}, false
+	}
+	prefix, err := netip.ParsePrefix(network.GetString("ip_range"))
+	return network, prefix, err == nil
+}
+
+// networkDNS lists the healthy cells of every service in a network, across all runners.
+func networkDNS(app core.App, network *core.Record) (api.NetworkDNS, error) {
+	dns := api.NetworkDNS{ID: network.Id, Name: network.GetString("name"), Records: map[string][]string{}}
+	cells, err := app.FindAllRecords("cells", dbx.HashExp{"network": network.Id, "desired_state": "running", "actual_state": "running"})
+	if err != nil {
+		return dns, err
+	}
+	names := map[string]string{}
+	for _, c := range cells {
+		if c.GetDateTime("ready_at").IsZero() || c.GetString("network_address") == "" {
+			continue
+		}
+		id := c.GetString("service")
+		if _, ok := names[id]; !ok {
+			svc, err := app.FindRecordById("services", id)
+			if err != nil {
+				continue
+			}
+			names[id] = svc.GetString("name")
+		}
+		dns.Records[names[id]] = append(dns.Records[names[id]], c.GetString("network_address"))
+	}
+	for _, addrs := range dns.Records {
+		slices.Sort(addrs)
+	}
+	return dns, nil
+}
+
+// rawJSON returns a JSON field as raw JSON, with null for an empty field.
+func rawJSON(r *core.Record, field string) json.RawMessage {
+	raw := r.GetString(field)
+	if raw == "" {
+		return json.RawMessage("null")
+	}
+	return json.RawMessage(raw)
+}

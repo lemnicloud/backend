@@ -1,0 +1,130 @@
+// Package api holds the types of the backend's internal API, shared with the runner.
+package api
+
+import "encoding/json"
+
+// RegisterRequest is sent once by a new runner, with a pool join token.
+type RegisterRequest struct {
+	Token          string `json:"token"`
+	Name           string `json:"name"`
+	MachineArch    string `json:"machine_arch"`
+	OSVersion      int    `json:"osversion"`
+	CPUCount       int    `json:"cpu_count"`
+	MemoryBytes    int64  `json:"memory_bytes"`
+	PrivateAddress string `json:"private_address"`
+}
+
+// RegisterResponse carries the runner's credentials. The secret is shown only once;
+// the runner logs in with name and secret through the runners auth collection.
+type RegisterResponse struct {
+	RunnerID string `json:"runner_id"`
+	Name     string `json:"name"`
+	Secret   string `json:"secret"`
+	PoolID   string `json:"pool_id"`
+}
+
+// Heartbeat is sent periodically by every runner.
+type Heartbeat struct {
+	AppliedRevision int64 `json:"applied_revision"`
+}
+
+// WatchResponse is the full desired state for one runner at one revision.
+// It is always complete, never a delta, so a missed response can't leave anything wrong.
+type WatchResponse struct {
+	Revision int64                      `json:"revision"`
+	Runner   Runner                     `json:"runner"`
+	Config   map[string]json.RawMessage `json:"config"`
+	Runtimes []RuntimeVersion           `json:"runtimes"`
+	Releases []Release                  `json:"releases"`
+	Cells    []Cell                     `json:"cells"`
+	// Private DNS of every network that has cells on this runner.
+	Networks []NetworkDNS `json:"networks"`
+}
+
+// NetworkDNS is what <service>.<network>.internal resolves to inside one network.
+type NetworkDNS struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Service name → addresses of its running, healthy cells in the network.
+	Records map[string][]string `json:"records"`
+}
+
+// CellNetwork is a cell's place in its service's private network.
+type CellNetwork struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	VXLANID int    `json:"vxlan_id"`
+	Bits    int    `json:"bits"` // the range's prefix length
+	Address string `json:"address"`
+}
+
+type Runner struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	PoolID     string `json:"pool_id"`
+	Arch       string `json:"arch"`
+	JailSubnet string `json:"jail_subnet"`
+}
+
+// RuntimeVersion is a runtime version this runner's pool should have.
+type RuntimeVersion struct {
+	ID             string          `json:"id"`
+	Runtime        string          `json:"runtime"`
+	Version        int             `json:"version"`
+	Status         string          `json:"status"`
+	DefinitionHash string          `json:"definition_hash"`
+	Snapshot       string          `json:"snapshot"`
+	BasePackages   json.RawMessage `json:"base_packages"`
+	Packages       json.RawMessage `json:"packages"`
+	Files          json.RawMessage `json:"files"`
+	SetupCommands  json.RawMessage `json:"setup_commands"`
+	SmokeTests     json.RawMessage `json:"smoke_tests"`
+}
+
+// Release is a deploy assigned to this runner to check out.
+type Release struct {
+	ID        string `json:"id"`
+	ServiceID string `json:"service_id"`
+	RepoURL   string `json:"repo_url"`
+	Ref       string `json:"ref"`
+	Status    string `json:"status"`
+}
+
+// Cell is one cell placed on this runner: the smallest unit of deployment, one jail
+// running one release of a service.
+type Cell struct {
+	ID              string          `json:"id"`
+	ServiceID       string          `json:"service_id"`
+	ServiceName     string          `json:"service_name"`
+	NamespaceID     string          `json:"namespace_id"`
+	Slot            int             `json:"slot"`
+	DesiredState    string          `json:"desired_state"`
+	ReleaseID       string          `json:"release_id"`
+	CommitSHA       string          `json:"commit_sha"`
+	RuntimeVersion  string          `json:"runtime_version_id"`
+	RootDir         string          `json:"root_dir"`
+	Entrypoint      string          `json:"entrypoint"`
+	Port            int             `json:"port"`
+	HealthPath      string          `json:"health_path"`
+	PlacedResources json.RawMessage `json:"placed_resources"`
+	Network         *CellNetwork    `json:"network,omitempty"`
+	// The process's complete environment: runtime, user and platform variables (PORT, ANGEL_*).
+	// It never changes for a cell: new variables mean a new release and new cells.
+	Env map[string]string `json:"env"`
+}
+
+// CellStatus is what a runner reports about one of its cells.
+type CellStatus struct {
+	ActualState    string `json:"actual_state"`
+	IP             string `json:"ip,omitempty"`
+	Ready          bool   `json:"ready"`
+	Restarts       int    `json:"restarts"`
+	LastExitReason string `json:"last_exit_reason,omitempty"`
+}
+
+// ReleaseStatus is what a runner reports about a checkout it was assigned.
+type ReleaseStatus struct {
+	Status    string `json:"status"`
+	CommitSHA string `json:"commit_sha,omitempty"`
+	Error     string `json:"error,omitempty"`
+}

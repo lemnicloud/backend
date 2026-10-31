@@ -1,0 +1,78 @@
+package platform
+
+import (
+	"slices"
+	"sort"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+// Model is a runner pool as users see it: a name, a description, and what can run on it.
+// Pool internals (architecture, overcommit, reserved capacity) stay with operators.
+type Model struct {
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Tiers       []ModelTier    `json:"tiers"`
+	Runtimes    []ModelRuntime `json:"runtimes"`
+}
+
+type ModelTier struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	CPU      float64 `json:"cpu"`
+	MemoryMB int     `json:"memory_mb"`
+}
+
+type ModelRuntime struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// models lists the pools a user can deploy to: those with at least one enabled public tier
+// and one enabled runtime built for them.
+func (p *Platform) models(e *core.RequestEvent) error {
+	pools, err := e.App.FindAllRecords("runner_pools")
+	if err != nil {
+		return err
+	}
+	tiers, err := e.App.FindAllRecords("tiers", dbx.HashExp{"enabled": true, "public": true})
+	if err != nil {
+		return err
+	}
+	runtimes, err := e.App.FindAllRecords("runtimes", dbx.HashExp{"enabled": true})
+	if err != nil {
+		return err
+	}
+	sort.SliceStable(tiers, func(i, j int) bool {
+		a, b := tiers[i], tiers[j]
+		if a.GetInt("sort_order") != b.GetInt("sort_order") {
+			return a.GetInt("sort_order") < b.GetInt("sort_order")
+		}
+		return a.GetInt("memory_mb") < b.GetInt("memory_mb")
+	})
+	sort.SliceStable(pools, func(i, j int) bool { return pools[i].GetInt("sort_order") < pools[j].GetInt("sort_order") })
+
+	out := []Model{}
+	for _, pool := range pools {
+		m := Model{ID: pool.Id, Name: pool.GetString("display_name"), Description: pool.GetString("description"), Tiers: []ModelTier{}, Runtimes: []ModelRuntime{}}
+		if m.Name == "" {
+			m.Name = pool.GetString("name")
+		}
+		for _, t := range tiers {
+			if t.GetString("pool") == pool.Id {
+				m.Tiers = append(m.Tiers, ModelTier{ID: t.Id, Name: t.GetString("name"), CPU: t.GetFloat("cpu"), MemoryMB: t.GetInt("memory_mb")})
+			}
+		}
+		for _, r := range runtimes {
+			if slices.Contains(r.GetStringSlice("pools"), pool.Id) {
+				m.Runtimes = append(m.Runtimes, ModelRuntime{ID: r.Id, Name: r.GetString("name")})
+			}
+		}
+		if len(m.Tiers) > 0 && len(m.Runtimes) > 0 {
+			out = append(out, m)
+		}
+	}
+	return e.JSON(200, out)
+}

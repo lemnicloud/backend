@@ -1,0 +1,60 @@
+// Package platform holds angelcloud's backend logic on top of PocketBase:
+// record hooks, the config revision, and the internal API used by runners.
+package platform
+
+import (
+	"context"
+
+	"github.com/pocketbase/pocketbase/apis"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+// Platform carries state shared by hooks and handlers.
+type Platform struct {
+	app      core.App
+	notifier *notifier
+}
+
+// Register binds every hook and route to app.
+func Register(app core.App) *Platform {
+	p := &Platform{app: app, notifier: newNotifier()}
+
+	p.bindRevision()
+	p.bindNames()
+	p.bindNamespaces()
+	p.bindServices()
+	p.bindNetworks()
+	p.bindRuntimes()
+	p.bindPlatformConfig()
+	p.bindDeploys()
+
+	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		se.Router.POST("/api/services/{id}/deploy", p.deploy).Bind(apis.RequireAuth("users"))
+		se.Router.GET("/api/platform/info", p.info).Bind(apis.RequireAuth("users"))
+		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))
+		se.Router.PUT("/api/services/{id}/env", p.putEnv).Bind(apis.RequireAuth("users"))
+
+		internal := se.Router.Group("/internal")
+		internal.POST("/runners/register", p.registerRunner)
+		internal.GET("/tls/ask", p.tlsAsk)
+
+		runner := internal.Group("")
+		runner.Bind(apis.RequireAuth("runners"))
+		runner.POST("/heartbeat", p.heartbeat)
+		runner.GET("/watch", p.watch)
+		runner.POST("/cells/{id}/status", p.cellStatus)
+		runner.POST("/releases/{id}/status", p.releaseStatus)
+		runner.POST("/runtime-versions/{id}/status", p.runtimeVersionStatus)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		go p.runEdgeReconciler(ctx)
+		app.OnTerminate().BindFunc(func(te *core.TerminateEvent) error {
+			cancel()
+			return te.Next()
+		})
+
+		return se.Next()
+	})
+
+	return p
+}

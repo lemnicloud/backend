@@ -1,0 +1,764 @@
+package platform
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tests"
+
+	"angelcloud/backend/api"
+	_ "angelcloud/backend/internal/migrations"
+)
+
+func newApp(t testing.TB) *tests.TestApp {
+	t.Helper()
+	app, err := tests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	Register(app)
+	t.Cleanup(app.Cleanup)
+	return app
+}
+
+func create(t testing.TB, app core.App, collection string, fields map[string]any) (*core.Record, error) {
+	t.Helper()
+	col, err := app.FindCollectionByNameOrId(collection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := core.NewRecord(col)
+	for k, v := range fields {
+		r.Set(k, v)
+	}
+	return r, app.Save(r)
+}
+
+func mustCreate(t testing.TB, app core.App, collection string, fields map[string]any) *core.Record {
+	t.Helper()
+	r, err := create(t, app, collection, fields)
+	if err != nil {
+		t.Fatalf("create %s: %v", collection, err)
+	}
+	return r
+}
+
+func newUser(t testing.TB, app core.App, handle string) (*core.Record, error) {
+	t.Helper()
+	col, _ := app.FindCollectionByNameOrId("users")
+	u := core.NewRecord(col)
+	u.SetEmail(handle + "@example.com")
+	u.SetPassword("correct horse battery")
+	u.Set("handle", handle)
+	return u, app.Save(u)
+}
+
+func revision(t testing.TB, app core.App) int64 {
+	t.Helper()
+	rev, err := CurrentRevision(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rev
+}
+
+func TestPersonalNamespace(t *testing.T) {
+	app := newApp(t)
+	u, err := newUser(t, app, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := app.FindFirstRecordByData("namespaces", "personal_for", u.Id)
+	if err != nil {
+		t.Fatal("no personal namespace:", err)
+	}
+	if ns.GetString("slug") != "alice" || ns.GetString("kind") != "personal" {
+		t.Errorf("got slug %q kind %q", ns.GetString("slug"), ns.GetString("kind"))
+	}
+	for _, f := range roleFields {
+		if !slices.Contains(ns.GetStringSlice(f), u.Id) {
+			t.Errorf("%s doesn't contain the owner", f)
+		}
+	}
+	if !isRole(app, ns.Id, u.Id, "owner") {
+		t.Error("the user isn't the owner")
+	}
+}
+
+func TestHandlesAndSlugsShareOneNameSpace(t *testing.T) {
+	app := newApp(t)
+	mustCreate(t, app, "namespaces", map[string]any{"slug": "acme", "kind": "shared"})
+	if _, err := newUser(t, app, "acme"); err == nil {
+		t.Fatal("a handle equal to an existing namespace slug was accepted")
+	}
+	// The failed user must not exist either: both are one transaction.
+	if _, err := app.FindFirstRecordByData("users", "handle", "acme"); err == nil {
+		t.Fatal("the user was saved without its personal namespace")
+	}
+}
+
+func TestReservedNames(t *testing.T) {
+	app := newApp(t)
+	for _, h := range []string{"admin", "system", "angelbot"} {
+		if _, err := newUser(t, app, h); err == nil {
+			t.Errorf("reserved handle %q was accepted", h)
+		}
+	}
+	if _, err := create(t, app, "namespaces", map[string]any{"slug": "www", "kind": "shared"}); err == nil {
+		t.Error("reserved namespace slug was accepted")
+	}
+}
+
+func TestRolesFollowMemberships(t *testing.T) {
+	app := newApp(t)
+	owner, _ := newUser(t, app, "owner")
+	dev, _ := newUser(t, app, "dev")
+	viewer, _ := newUser(t, app, "viewer")
+	ns := mustCreate(t, app, "namespaces", map[string]any{"slug": "team", "kind": "shared"})
+	mustCreate(t, app, "namespace_members", map[string]any{"namespace": ns.Id, "user": owner.Id, "role": "owner"})
+	devMember := mustCreate(t, app, "namespace_members", map[string]any{"namespace": ns.Id, "user": dev.Id, "role": "developer"})
+	mustCreate(t, app, "namespace_members", map[string]any{"namespace": ns.Id, "user": viewer.Id, "role": "viewer"})
+
+	ns, _ = app.FindRecordById("namespaces", ns.Id)
+	if got := ns.GetStringSlice("readers"); len(got) != 3 {
+		t.Errorf("readers = %v, want 3 users", got)
+	}
+	writers := ns.GetStringSlice("writers")
+	if !slices.Contains(writers, dev.Id) || slices.Contains(writers, viewer.Id) {
+		t.Errorf("writers = %v, want the developer and not the viewer", writers)
+	}
+	if admins := ns.GetStringSlice("admins"); !slices.Equal(admins, []string{owner.Id}) {
+		t.Errorf("admins = %v, want only the owner", admins)
+	}
+
+	if err := app.Delete(devMember); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ = app.FindRecordById("namespaces", ns.Id)
+	if slices.Contains(ns.GetStringSlice("writers"), dev.Id) {
+		t.Error("removed member is still a writer")
+	}
+}
+
+func TestRevisionBumps(t *testing.T) {
+	app := newApp(t)
+	start := revision(t, app)
+
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	if revision(t, app) != start+1 {
+		t.Fatalf("creating a pool didn't bump the revision")
+	}
+
+	col, _ := app.FindCollectionByNameOrId("runners")
+	r := core.NewRecord(col)
+	r.Set("name", "vm1")
+	r.SetPassword("0123456789abcdef")
+	r.Set("pool", pool.Id)
+	if err := app.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	afterRunner := revision(t, app)
+
+	// Updates go through freshly fetched records, as API requests do.
+	r, _ = app.FindRecordById("runners", r.Id)
+	r.Set("last_heartbeat", "2026-10-31 10:00:00.000Z")
+	r.Set("applied_revision", 7)
+	if err := app.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if revision(t, app) != afterRunner {
+		t.Error("a heartbeat-only update bumped the revision")
+	}
+
+	r, _ = app.FindRecordById("runners", r.Id)
+	r.Set("jail_subnet", "100.96.1.0/24")
+	if err := app.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if revision(t, app) != afterRunner+1 {
+		t.Error("a real runner change didn't bump the revision")
+	}
+
+	// Users and memberships don't affect runners.
+	before := revision(t, app)
+	if _, err := newUser(t, app, "carol"); err != nil {
+		t.Fatal(err)
+	}
+	if revision(t, app) != before {
+		t.Error("creating a user bumped the revision")
+	}
+}
+
+func TestRuntimeVersionsQueueOnDefinitionChange(t *testing.T) {
+	app := newApp(t)
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	rt := mustCreate(t, app, "runtimes", map[string]any{
+		"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true,
+	})
+	versions := func() []*core.Record {
+		vs, err := app.FindAllRecords("runtime_versions", dbx.HashExp{"runtime": rt.Id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return vs
+	}
+	if vs := versions(); len(vs) != 1 || vs[0].GetString("status") != "queued" || vs[0].GetInt("version") != 1 {
+		t.Fatalf("want one queued v1, got %d versions", len(vs))
+	}
+	hash := rt.GetString("definition_hash")
+
+	rt.Set("envs", map[string]string{"LANG": "C.UTF-8"})
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	if rt.GetString("definition_hash") != hash || len(versions()) != 1 {
+		t.Error("changing envs changed the definition or queued a build")
+	}
+
+	rt.Set("packages", []string{"ca_root_nss"})
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	if rt.GetString("definition_hash") == hash || len(versions()) != 2 {
+		t.Error("changing packages didn't queue a new version")
+	}
+
+	rt.Set("base_packages", []string{})
+	if err := app.Save(rt); err == nil {
+		t.Error("a runtime without base packages was accepted")
+	}
+}
+
+func TestPlatformConfigSchema(t *testing.T) {
+	app := newApp(t)
+	schema := `{"type": "integer", "minimum": 1}`
+	if _, err := create(t, app, "platform_config", map[string]any{"key": "runner.max_builds", "scope": "global", "schema": schema, "value": 0}); err == nil {
+		t.Fatal("a value violating its schema was accepted")
+	}
+	c := mustCreate(t, app, "platform_config", map[string]any{"key": "runner.max_builds", "scope": "global", "schema": schema, "value": 2})
+	c, _ = app.FindRecordById("platform_config", c.Id)
+	c.Set("value", 3)
+	if err := app.Save(c); err != nil {
+		t.Fatal(err)
+	}
+	if c.GetInt("version") != 2 {
+		t.Errorf("version = %d, want 2", c.GetInt("version"))
+	}
+}
+
+func TestServiceNeedsRuntimeInTierPool(t *testing.T) {
+	app := newApp(t)
+	u, _ := newUser(t, app, "dana")
+	ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", u.Id)
+	arm := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	x86 := mustCreate(t, app, "runner_pools", map[string]any{"name": "x86-64", "arch": "amd64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	tier := mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": arm.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
+	rt := mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{x86.Id}, "enabled": true})
+
+	svc := map[string]any{"namespace": ns.Id, "name": "hello", "type": "web", "repo_url": "https://example.com/hello.git",
+		"runtime": rt.Id, "entrypoint": "./bin/hello", "tier": tier.Id}
+	if _, err := create(t, app, "services", svc); err == nil || !strings.Contains(err.Error(), "pool") {
+		t.Fatalf("a runtime outside the tier's pool was accepted: %v", err)
+	}
+
+	rt.Set("pools", []string{x86.Id, arm.Id})
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	s := mustCreate(t, app, "services", svc)
+	if s.GetString("ref") != "main" || s.GetInt("port") != 3000 || s.GetInt("cell_count") != 1 {
+		t.Errorf("defaults not applied: ref=%q port=%d cells=%d", s.GetString("ref"), s.GetInt("port"), s.GetInt("cell_count"))
+	}
+}
+
+func TestRegisterRunnerAndSnapshot(t *testing.T) {
+	var pool *core.Record
+	scenario := tests.ApiScenario{
+		Name:   "register with a join token",
+		Method: http.MethodPost,
+		URL:    "/internal/runners/register",
+		Body: strings.NewReader(`{"token": "join-me", "name": "vm1", "machine_arch": "aarch64", "osversion": 1501000,
+			"cpu_count": 2, "memory_bytes": 4294967296, "private_address": "192.168.64.10"}`),
+		TestAppFactory: func(t testing.TB) *tests.TestApp {
+			app, err := tests.NewTestApp(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			Register(app)
+			pool = mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64",
+				"cpu_overcommit": 4, "memory_overcommit": 1, "reserved_cpu": 1, "reserved_memory": 1073741824})
+			mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": pool.Id, "token_hash": HashToken("join-me")})
+			mustCreate(t, app, "platform_config", map[string]any{"key": "zfs.prefix", "scope": "global", "value": "zroot/angelcloud"})
+			return app
+		},
+		ExpectedStatus:  200,
+		ExpectedContent: []string{`"name":"vm1"`, `"secret":"`},
+		AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
+			runner, err := app.FindFirstRecordByData("runners", "name", "vm1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runner.GetString("jail_subnet") != "100.96.1.0/24" {
+				t.Errorf("jail_subnet = %q", runner.GetString("jail_subnet"))
+			}
+			// (2 CPUs - 1 reserved) * 4 overcommit; (4 GiB - 1 GiB) * 1.
+			if runner.GetFloat("allocatable_cpu") != 4 || runner.GetInt("allocatable_memory") != 3221225472 {
+				t.Errorf("allocatable = %v CPU, %v bytes", runner.GetFloat("allocatable_cpu"), runner.GetInt("allocatable_memory"))
+			}
+			token, _ := app.FindFirstRecordByData("pool_join_tokens", "token_hash", HashToken("join-me"))
+			if token.GetString("used_by") != runner.Id {
+				t.Error("the token wasn't marked as used")
+			}
+
+			snap, err := snapshot(app, runner.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.Runner.Arch != "aarch64" || snap.Runner.JailSubnet != "100.96.1.0/24" {
+				t.Errorf("runner in snapshot = %+v", snap.Runner)
+			}
+			if string(snap.Config["zfs.prefix"]) != `"zroot/angelcloud"` {
+				t.Errorf("config in snapshot = %s", snap.Config["zfs.prefix"])
+			}
+			if rev, _ := CurrentRevision(app); snap.Revision != rev {
+				t.Errorf("snapshot revision %d, current %d", snap.Revision, rev)
+			}
+		},
+	}
+	scenario.Test(t)
+
+	reuse := scenario
+	reuse.Name = "a used token is refused"
+	reuse.Body = strings.NewReader(`{"token": "join-me", "name": "vm2", "machine_arch": "aarch64"}`)
+	reuse.TestAppFactory = func(t testing.TB) *tests.TestApp {
+		app, _ := tests.NewTestApp(t.TempDir())
+		Register(app)
+		p := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+		r := mustCreate(t, app, "runners", map[string]any{"name": "vm1", "pool": p.Id, "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
+		mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": p.Id, "token_hash": HashToken("join-me"), "used_by": r.Id})
+		return app
+	}
+	reuse.ExpectedStatus = 401
+	reuse.ExpectedContent = []string{"Unknown or used join token"}
+	reuse.AfterTestFunc = nil
+	reuse.Test(t)
+
+	wrongArch := scenario
+	wrongArch.Name = "a runner of the wrong architecture is refused"
+	wrongArch.Body = strings.NewReader(`{"token": "join-me", "name": "vm3", "machine_arch": "amd64"}`)
+	wrongArch.ExpectedStatus = 400
+	wrongArch.ExpectedContent = []string{"This pool is aarch64"}
+	wrongArch.AfterTestFunc = nil
+	wrongArch.Test(t)
+}
+
+// userToken issues an auth token for the user with the given handle.
+func userToken(t testing.TB, app core.App, handle string) string {
+	t.Helper()
+	u, err := app.FindFirstRecordByData("users", "handle", handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := u.NewAuthToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func TestAccessRules(t *testing.T) {
+	headers := map[string]string{}
+	var bobNamespace string
+	factory := func(t testing.TB) *tests.TestApp {
+		app := newApp(t)
+		if _, err := newUser(t, app, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		bob, err := newUser(t, app, "bob")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", bob.Id)
+		bobNamespace = ns.Id
+		headers["Authorization"] = userToken(t, app, "alice")
+		return app
+	}
+	scenarios := []tests.ApiScenario{
+		{
+			Name:            "a user lists only their own namespaces",
+			Method:          http.MethodGet,
+			URL:             "/api/collections/namespaces/records",
+			Headers:         headers,
+			TestAppFactory:  factory,
+			ExpectedStatus:  200,
+			ExpectedContent: []string{`"slug":"alice"`, `"totalItems":1`},
+		},
+		{
+			Name:            "a user can't create a service in someone else's namespace",
+			Method:          http.MethodPost,
+			URL:             "/api/collections/services/records",
+			Headers:         headers,
+			TestAppFactory:  factory,
+			ExpectedStatus:  400,
+			ExpectedContent: []string{"Failed to create record."},
+		},
+		{
+			Name:            "creating a shared namespace makes the creator its owner",
+			Method:          http.MethodPost,
+			URL:             "/api/collections/namespaces/records",
+			Body:            strings.NewReader(`{"slug": "acme", "kind": "shared", "admins": ["somebody-else"]}`),
+			Headers:         headers,
+			TestAppFactory:  factory,
+			ExpectedStatus:  200,
+			ExpectedContent: []string{`"slug":"acme"`},
+			AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
+				ns, err := app.FindFirstRecordByData("namespaces", "slug", "acme")
+				if err != nil {
+					t.Fatal(err)
+				}
+				alice, _ := app.FindFirstRecordByData("users", "handle", "alice")
+				if !slices.Equal(ns.GetStringSlice("admins"), []string{alice.Id}) || !isRole(app, ns.Id, alice.Id, "owner") {
+					t.Errorf("admins = %v, want only alice as owner", ns.GetStringSlice("admins"))
+				}
+			},
+		},
+		{
+			Name:            "a user can't create a personal namespace",
+			Method:          http.MethodPost,
+			URL:             "/api/collections/namespaces/records",
+			Body:            strings.NewReader(`{"slug": "evil", "kind": "personal"}`),
+			Headers:         headers,
+			TestAppFactory:  factory,
+			ExpectedStatus:  400,
+			ExpectedContent: []string{"Failed to create record."},
+		},
+	}
+	for i := range scenarios {
+		if scenarios[i].Name == "a user can't create a service in someone else's namespace" {
+			s := &scenarios[i]
+			s.TestAppFactory = func(t testing.TB) *tests.TestApp {
+				app := factory(t)
+				pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+				tier := mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
+				rt := mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true})
+				s.Body = strings.NewReader(`{"namespace": "` + bobNamespace + `", "name": "sneaky", "type": "web", "repo_url": "https://example.com/x.git",
+					"runtime": "` + rt.Id + `", "entrypoint": "./x", "tier": "` + tier.Id + `"}`)
+				return app
+			}
+		}
+		scenarios[i].Test(t)
+	}
+}
+
+// deployFixture sets up a user, pool, tier, runtime, runner and a web service with a ready release.
+func deployFixture(t *testing.T, app *tests.TestApp, cells int) (svc, rel, runner *core.Record) {
+	t.Helper()
+	u, _ := newUser(t, app, "erin")
+	ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", u.Id)
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	tier := mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
+	rt := mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true, "envs": map[string]string{"LANG": "C.UTF-8", "GREETING": "from the runtime"}})
+	runner = mustCreate(t, app, "runners", map[string]any{"name": "vm1", "pool": pool.Id, "status": "ready", "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
+	svc = mustCreate(t, app, "services", map[string]any{"namespace": ns.Id, "name": "hello", "type": "web",
+		"repo_url": "https://git.example.com/hello.git", "runtime": rt.Id, "entrypoint": "./bin/hello", "tier": tier.Id, "cell_count": cells})
+	v, _ := app.FindFirstRecordByData("runtime_versions", "runtime", rt.Id)
+	rel = mustCreate(t, app, "releases", map[string]any{"service": svc.Id, "namespace": ns.Id, "version": 1, "status": "ready", "runner": runner.Id, "commit_sha": "abc123", "port": 3000, "runtime_version": v.Id})
+	return svc, rel, runner
+}
+
+func setCellState(t *testing.T, app core.App, c *core.Record, state, ip string) {
+	t.Helper()
+	c, _ = app.FindRecordById("cells", c.Id)
+	c.Set("actual_state", state)
+	c.Set("ip", ip)
+	if state == "running" {
+		c.Set("ready_at", "2026-10-31 12:00:00.000Z")
+	}
+	if err := app.Save(c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCellsRollWithoutDowntime(t *testing.T) {
+	app := newApp(t)
+	svc, rel, runner := deployFixture(t, app, 2)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	if len(cells) != 2 {
+		t.Fatalf("want 2 cells, got %d", len(cells))
+	}
+	for i, c := range cells {
+		if c.GetString("release") != rel.Id || c.GetString("runner") != runner.Id || c.GetString("desired_state") != "running" {
+			t.Errorf("cell %d not placed: %+v", i, c.FieldsData())
+		}
+		setCellState(t, app, c, "running", fmt.Sprintf("100.96.1.%d", 3+2*i))
+	}
+
+	snap, err := snapshot(app, runner.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Cells) != 2 || snap.Cells[0].Env["PORT"] != "3000" || snap.Cells[0].Env["GREETING"] != "from the runtime" || snap.Cells[0].Env["ANGEL_CELL_ID"] == "" {
+		t.Fatalf("snapshot cells = %+v", snap.Cells)
+	}
+
+	// A new release: every slot gets a new cell, and the old cell stays until its replacement is healthy.
+	ns := svc.GetString("namespace")
+	rel2 := mustCreate(t, app, "releases", map[string]any{"service": svc.Id, "namespace": ns, "version": 2, "status": "ready", "runner": runner.Id, "commit_sha": "def456", "port": 3000})
+	svc, _ = app.FindRecordById("services", svc.Id)
+	if err := setRelease(app, svc.Id, rel2); err != nil {
+		t.Fatal(err)
+	}
+	running, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "desired_state": "running"})
+	if len(running) != 4 {
+		t.Fatalf("during the rollout want 2 old + 2 new running cells, got %d", len(running))
+	}
+	newCells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "release": rel2.Id})
+	setCellState(t, app, newCells[0], "running", "100.96.1.7")
+	if err := reconcileCells(app, svc.Id); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "release": rel.Id, "desired_state": "stopped"})
+	if len(old) != 1 || old[0].GetInt("slot") != newCells[0].GetInt("slot") {
+		t.Fatalf("only the old cell of the healthy slot should stop; stopped: %d", len(old))
+	}
+
+	// Scaling down stops the cells above the count.
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("cell_count", 1)
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := countWhere(app, "cells", dbx.HashExp{"service": svc.Id, "desired_state": "running", "slot": 1}); n != 0 {
+		t.Error("slot 1 should be stopping after scaling to 1 cell")
+	}
+
+	// Status reports from runners don't give runners a new revision.
+	before := revision(t, app)
+	setCellState(t, app, newCells[0], "running", "100.96.1.9")
+	if revision(t, app) != before {
+		t.Error("a cell status report bumped the revision")
+	}
+
+	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "192-168-64-10.sslip.io"})
+	mustCreate(t, app, "platform_config", map[string]any{"key": "edge.tls_ask_url", "scope": "global", "value": "http://127.0.0.1:3000/internal/tls/ask"})
+	edge := mustCreate(t, app, "edges", map[string]any{"name": "vm1", "admin_url": "http://127.0.0.1:2019"})
+	cfg, err := renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"hello.192-168-64-10.sslip.io"`, `"dial":"100.96.1.9:3000"`, `"listen":"127.0.0.1:2019"`, `":443"`, `"module":"internal"`} {
+		if !strings.Contains(string(cfg), want) {
+			t.Errorf("caddy config is missing %s", want)
+		}
+	}
+	if strings.Count(string(cfg), `"@id":"http-svc-hello"`) != 1 || strings.Count(string(cfg), `"@id":"https-svc-hello"`) != 1 {
+		t.Error("route @ids must be unique across servers")
+	}
+}
+
+func TestEnvVars(t *testing.T) {
+	for _, k := range []string{"PORT", "ANGEL_CELL_ID", "1BAD", "has-dash"} {
+		if checkEnvKey(k) == "" {
+			t.Errorf("%q should be refused", k)
+		}
+	}
+	if msg := checkEnvKey("DATABASE_URL"); msg != "" {
+		t.Errorf("DATABASE_URL refused: %s", msg)
+	}
+
+	headers := map[string]string{}
+	var svcID string
+	scenario := tests.ApiScenario{
+		Name:   "setting variables makes an env release and hides secrets",
+		Method: http.MethodPut,
+		Body:   strings.NewReader(`{"vars": [{"key": "GREETING", "value": "hi"}, {"key": "API_TOKEN", "value": "s3cret", "secret": true}]}`),
+		TestAppFactory: func(t testing.TB) *tests.TestApp {
+			app := newApp(t)
+			svc, rel, _ := deployFixture(t.(*testing.T), app, 1)
+			if err := setRelease(app, svc.Id, rel); err != nil {
+				t.Fatal(err)
+			}
+			svcID = svc.Id
+			headers["Authorization"] = userToken(t, app, "erin")
+			return app
+		},
+		Headers:         headers,
+		ExpectedStatus:  200,
+		ExpectedContent: []string{`"changed":true`, `"kind":"env_change"`},
+		AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
+			svc, _ := app.FindRecordById("services", svcID)
+			rel, _ := app.FindRecordById("releases", svc.GetString("release"))
+			if rel.GetString("reason") != "env" || rel.GetString("commit_sha") != "abc123" || rel.GetInt("env_version") != 1 {
+				t.Errorf("env release = reason %q commit %q env_version %d", rel.GetString("reason"), rel.GetString("commit_sha"), rel.GetInt("env_version"))
+			}
+			secret, _ := app.FindFirstRecordByFilter("env_vars", "key = 'API_TOKEN'")
+			if secret.GetString("value") != "" || secret.GetString("secret_value") != "s3cret" {
+				t.Error("a secret's value must only live in the hidden field")
+			}
+			if b, _ := json.Marshal(secret); strings.Contains(string(b), "s3cret") {
+				t.Error("a secret's value is exposed in the record JSON")
+			}
+			c, _ := app.FindFirstRecordByFilter("cells", "release = {:r}", dbx.Params{"r": rel.Id})
+			if c == nil {
+				t.Fatal("no cell for the env release")
+			}
+			runner, _ := app.FindFirstRecordByData("runners", "name", "vm1")
+			snap, _ := snapshot(app, runner.Id)
+			for _, sc := range snap.Cells {
+				if sc.ReleaseID == rel.Id && (sc.Env["GREETING"] != "hi" || sc.Env["API_TOKEN"] != "s3cret" || sc.Env["LANG"] != "C.UTF-8") {
+					t.Errorf("cell env = %v; user vars must override the runtime's", sc.Env)
+				}
+			}
+		},
+	}
+	// The URL needs the service's ID, which only exists once the app does.
+	app := scenario.TestAppFactory(t)
+	scenario.URL = "/api/services/" + svcID + "/env"
+	scenario.TestAppFactory = func(testing.TB) *tests.TestApp { return app }
+	scenario.Test(t)
+}
+
+func TestRepoURLs(t *testing.T) {
+	for url, ok := range map[string]bool{
+		"https://github.com/acme/app.git":             true,
+		"https://user:token@git.example.com/acme/app": true,
+		"http://github.com/acme/app.git":              false,
+		"git://github.com/acme/app.git":               false,
+		"ssh://git@github.com/acme/app.git":           false,
+		"git@github.com:acme/app.git":                 false,
+		"https://github.com":                          false,
+		"https://github.com/acme/app.git?ref=x":       false,
+		"file:///etc":                                 false,
+	} {
+		if validRepoURL(url) != ok {
+			t.Errorf("validRepoURL(%q) = %v, want %v", url, !ok, ok)
+		}
+	}
+}
+
+func TestModels(t *testing.T) {
+	headers := map[string]string{}
+	scenario := tests.ApiScenario{
+		Name:   "models list pools with tiers and runtimes, without pool internals",
+		Method: http.MethodGet,
+		URL:    "/api/platform/models",
+		TestAppFactory: func(t testing.TB) *tests.TestApp {
+			app := newApp(t)
+			newUser(t, app, "erin")
+			std := mustCreate(t, app, "runner_pools", map[string]any{"name": "x86-64", "display_name": "Standard", "description": "General purpose", "arch": "amd64", "cpu_overcommit": 4, "memory_overcommit": 1, "sort_order": 1})
+			arm := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1, "sort_order": 2})
+			empty := mustCreate(t, app, "runner_pools", map[string]any{"name": "empty", "arch": "amd64", "cpu_overcommit": 1, "memory_overcommit": 1})
+			mustCreate(t, app, "tiers", map[string]any{"name": "x2", "pool": std.Id, "cpu": 0.5, "memory_mb": 512, "enabled": true, "public": true, "sort_order": 2})
+			mustCreate(t, app, "tiers", map[string]any{"name": "x1", "pool": std.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "sort_order": 1})
+			mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": arm.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
+			mustCreate(t, app, "tiers", map[string]any{"name": "hidden", "pool": empty.Id, "cpu": 1, "memory_mb": 1024, "enabled": true, "public": false})
+			mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{std.Id, arm.Id, empty.Id}, "enabled": true})
+			headers["Authorization"] = userToken(t, app, "erin")
+			return app
+		},
+		Headers:            headers,
+		ExpectedStatus:     200,
+		ExpectedContent:    []string{`"name":"Standard"`, `"description":"General purpose"`, `"name":"aarch64"`, `"name":"x1"`},
+		NotExpectedContent: []string{`"name":"empty"`, `overcommit`, `"arch"`, `"name":"hidden"`},
+		AfterTestFunc:      func(t testing.TB, app *tests.TestApp, res *http.Response) {},
+	}
+	scenario.Test(t)
+}
+
+func TestNetworkRanges(t *testing.T) {
+	for in, ok := range map[string]bool{
+		"10.10.0.0/16": true, "172.16.4.0/24": true, "192.168.0.0/28": true, "10.0.0.0/8": true,
+		"10.10.0.1/16": false, "100.64.0.0/16": false, "8.8.8.0/24": false, "10.0.0.0/30": false,
+		"172.0.0.0/8": false, "fd00::/64": false, "nope": false,
+	} {
+		if _, msg := parseNetworkRange(in); (msg == "") != ok {
+			t.Errorf("parseNetworkRange(%q): %q", in, msg)
+		}
+	}
+	if got := lastAddr(netip.MustParsePrefix("10.10.0.0/16")).String(); got != "10.10.255.255" {
+		t.Errorf("lastAddr = %s", got)
+	}
+}
+
+func TestNetworks(t *testing.T) {
+	app := newApp(t)
+	svc, rel, runner := deployFixture(t, app, 2)
+	ns := svc.GetString("namespace")
+
+	backend := mustCreate(t, app, "networks", map[string]any{"namespace": ns, "name": "backend", "ip_range": "10.10.0.0/16"})
+	if _, err := create(t, app, "networks", map[string]any{"namespace": ns, "name": "other", "ip_range": "10.10.4.0/24"}); err == nil {
+		t.Error("an overlapping range in the same namespace was accepted")
+	}
+	// Another namespace may reuse the range.
+	u, _ := newUser(t, app, "frank")
+	ns2, _ := app.FindFirstRecordByData("namespaces", "personal_for", u.Id)
+	theirs := mustCreate(t, app, "networks", map[string]any{"namespace": ns2.Id, "name": "backend", "ip_range": "10.10.0.0/16"})
+	if backend.GetInt("vxlan_id") == 0 || backend.GetInt("vxlan_id") == theirs.GetInt("vxlan_id") {
+		t.Errorf("VNIs must be assigned and unique: %d, %d", backend.GetInt("vxlan_id"), theirs.GetInt("vxlan_id"))
+	}
+	backend, _ = app.FindRecordById("networks", backend.Id)
+	backend.Set("ip_range", "10.20.0.0/16")
+	if err := app.Save(backend); err == nil {
+		t.Error("a network's range changed")
+	}
+
+	// A service can't join another namespace's network.
+	svc.Set("network", theirs.Id)
+	if err := app.Save(svc); err == nil {
+		t.Error("a service joined another namespace's network")
+	}
+
+	// Joining rolls the cells; each new cell gets its own address.
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("network", backend.Id)
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "network": backend.Id})
+	if len(cells) != 2 || cells[0].GetString("network_address") == cells[1].GetString("network_address") ||
+		!strings.HasPrefix(cells[0].GetString("network_address"), "10.10.0.") || cells[0].GetString("network_address") == "10.10.0.1" {
+		t.Fatalf("cells in the network: %d, addresses %q %q", len(cells), cells[0].GetString("network_address"), cells[1].GetString("network_address"))
+	}
+
+	// Readiness of a networked cell gives runners a new revision (DNS depends on it).
+	before := revision(t, app)
+	setCellState(t, app, cells[0], "running", "100.96.1.3")
+	if revision(t, app) == before {
+		t.Error("a networked cell becoming ready didn't bump the revision")
+	}
+	snap, err := snapshot(app, runner.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c api.Cell
+	for _, sc := range snap.Cells {
+		if sc.ID == cells[0].Id {
+			c = sc
+		}
+	}
+	if c.Network == nil || c.Network.Name != "backend" || c.Network.Bits != 16 || c.Network.Address != cells[0].GetString("network_address") ||
+		c.Env["ANGEL_PRIVATE_IP"] != c.Network.Address || c.Env["ANGEL_NETWORK"] != "backend" {
+		t.Fatalf("snapshot cell network = %+v, env %v", c.Network, c.Env)
+	}
+	if len(snap.Networks) != 1 || len(snap.Networks[0].Records["hello"]) != 1 || snap.Networks[0].Records["hello"][0] != c.Network.Address {
+		t.Fatalf("snapshot DNS = %+v (only the healthy cell should be listed)", snap.Networks)
+	}
+
+	// A network with services can't be deleted.
+	if err := app.Delete(backend); err == nil {
+		t.Error("deleted a network that has services")
+	}
+}

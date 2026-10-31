@@ -1,0 +1,362 @@
+package platform
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/types"
+)
+
+// A runner counts as available if it heartbeated this recently.
+const runnerFreshness = 60 * time.Second
+
+type deployRequest struct {
+	Ref string `json:"ref"`
+}
+
+// deploy starts a deploy of a service: a release for its runner to check out, and a
+// deployment record that follows it until the service's jail runs the new commit.
+func (p *Platform) deploy(e *core.RequestEvent) error {
+	svc, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
+	if err != nil {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	var req deployRequest
+	_ = e.BindBody(&req)
+	if req.Ref == "" {
+		req.Ref = svc.GetString("ref")
+	}
+
+	tier, err := e.App.FindRecordById("tiers", svc.GetString("tier"))
+	if err != nil {
+		return err
+	}
+	pool := tier.GetString("pool")
+	rv, err := latestReadyRuntimeVersion(e.App, svc.GetString("runtime"), pool)
+	if err != nil {
+		return e.BadRequestError("The service's runtime isn't built for this pool yet.", nil)
+	}
+	runner, err := runnerFor(e.App, svc, pool)
+	if err != nil {
+		return e.BadRequestError("No runner is available in the tier's pool.", nil)
+	}
+
+	var deployment *core.Record
+	err = e.App.RunInTransaction(func(tx core.App) error {
+		releases, err := tx.FindAllRecords("releases", dbx.HashExp{"service": svc.Id})
+		if err != nil {
+			return err
+		}
+		version := 0
+		for _, r := range releases {
+			version = max(version, r.GetInt("version"))
+		}
+		rel, err := newRecord(tx, "releases", map[string]any{
+			"service":         svc.Id,
+			"namespace":       svc.GetString("namespace"),
+			"version":         version + 1,
+			"ref":             req.Ref,
+			"runtime_version": rv.Id,
+			"entrypoint":      svc.GetString("entrypoint"),
+			"port":            svc.GetInt("port"),
+			"status":          "queued",
+			"runner":          runner.Id,
+			"env_version":     svc.GetInt("env_version"),
+			"reason":          "deploy",
+		})
+		if err != nil {
+			return err
+		}
+		deployment, err = newRecord(tx, "deployments", map[string]any{
+			"service":      svc.Id,
+			"namespace":    svc.GetString("namespace"),
+			"release":      rel.Id,
+			"from_release": svc.GetString("release"),
+			"kind":         "deploy",
+			"status":       "checking_out",
+			"events":       []deployEvent{{At: types.NowDateTime().String(), Message: "Checking out " + req.Ref}},
+			"created_by":   e.Auth.Id,
+		})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return e.JSON(200, deployment)
+}
+
+type deployEvent struct {
+	At      string `json:"at"`
+	Message string `json:"message"`
+}
+
+func newRecord(app core.App, collection string, fields map[string]any) (*core.Record, error) {
+	col, err := app.FindCollectionByNameOrId(collection)
+	if err != nil {
+		return nil, err
+	}
+	r := core.NewRecord(col)
+	for k, v := range fields {
+		r.Set(k, v)
+	}
+	return r, app.Save(r)
+}
+
+func latestReadyRuntimeVersion(app core.App, runtimeID, poolID string) (*core.Record, error) {
+	recs, err := app.FindRecordsByFilter("runtime_versions",
+		"runtime = {:rt} && pool = {:pool} && status = 'ready'", "-version", 1, 0, dbx.Params{"rt": runtimeID, "pool": poolID})
+	if err != nil {
+		return nil, err
+	}
+	if len(recs) == 0 {
+		return nil, errNoRelease
+	}
+	return recs[0], nil
+}
+
+// runnerFor keeps a service on the runner its cells already run on (its checkout lives
+// there), or picks the fresh, ready runner in the pool running the fewest cells.
+// v0 places all of a service's cells on one runner.
+func runnerFor(app core.App, svc *core.Record, poolID string) (*core.Record, error) {
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	for _, c := range cells {
+		if r, err := app.FindRecordById("runners", c.GetString("runner")); err == nil && r.GetString("pool") == poolID && fresh(r) {
+			return r, nil
+		}
+	}
+	runners, err := app.FindAllRecords("runners", dbx.HashExp{"pool": poolID, "status": "ready"})
+	if err != nil {
+		return nil, err
+	}
+	var best *core.Record
+	bestCount := -1
+	for _, r := range runners {
+		if !fresh(r) {
+			continue
+		}
+		n, _ := countWhere(app, "cells", dbx.HashExp{"runner": r.Id})
+		if best == nil || n < bestCount {
+			best, bestCount = r, n
+		}
+	}
+	if best == nil {
+		return nil, errNoRunner
+	}
+	return best, nil
+}
+
+func fresh(runner *core.Record) bool {
+	return time.Since(runner.GetDateTime("last_heartbeat").Time()) <= runnerFreshness
+}
+
+// setRelease makes a ready release the one a service's cells should run, and rolls them.
+func setRelease(app core.App, serviceID string, rel *core.Record) error {
+	svc, err := app.FindRecordById("services", serviceID)
+	if err != nil {
+		return err
+	}
+	if svc.GetString("release") != rel.Id {
+		svc.Set("release", rel.Id)
+		if err := app.Save(svc); err != nil {
+			return err
+		}
+	}
+	return reconcileCells(app, svc.Id)
+}
+
+// reconcileCells rolls a service's cells toward its release, tier and cell count, without
+// downtime: each slot gets a new cell first, and the old cell in that slot is stopped only
+// once the new one is running and healthy. Stopped cells are removed when their runner
+// reports them gone (see cellStatus).
+func reconcileCells(app core.App, serviceID string) error {
+	return app.RunInTransaction(func(tx core.App) error {
+		svc, err := tx.FindRecordById("services", serviceID)
+		if err != nil {
+			return nil // deleted; its cells went with it
+		}
+		rel, err := tx.FindRecordById("releases", svc.GetString("release"))
+		if err != nil {
+			return nil // nothing deployed yet
+		}
+		tier, err := tx.FindRecordById("tiers", svc.GetString("tier"))
+		if err != nil {
+			return err
+		}
+		placed, _ := json.Marshal(map[string]any{
+			"cpu":            tier.GetFloat("cpu"),
+			"memory_mb":      tier.GetInt("memory_mb"),
+			"max_processes":  tier.GetInt("max_processes"),
+			"max_open_files": tier.GetInt("max_open_files"),
+		})
+		cells, err := tx.FindAllRecords("cells", dbx.HashExp{"service": serviceID})
+		if err != nil {
+			return err
+		}
+		var network *core.Record
+		if id := svc.GetString("network"); id != "" {
+			if network, err = tx.FindRecordById("networks", id); err != nil {
+				return err
+			}
+		}
+		current := func(c *core.Record) bool {
+			return c.GetString("release") == rel.Id && c.GetString("tier") == tier.Id && c.GetString("network") == svc.GetString("network")
+		}
+		healthy := func(c *core.Record) bool {
+			return c.GetString("actual_state") == "running" && !c.GetDateTime("ready_at").IsZero()
+		}
+
+		count := svc.GetInt("cell_count")
+		for slot := 0; slot < count; slot++ {
+			found := false
+			for _, c := range cells {
+				if c.GetInt("slot") == slot && current(c) && c.GetString("desired_state") == "running" {
+					found = true
+				}
+			}
+			if found {
+				continue
+			}
+			address := ""
+			if network != nil {
+				if address, err = allocateAddress(tx, network); err != nil {
+					return err
+				}
+			}
+			if _, err := newRecord(tx, "cells", map[string]any{
+				"network":          svc.GetString("network"),
+				"network_address":  address,
+				"service":          serviceID,
+				"namespace":        svc.GetString("namespace"),
+				"release":          rel.Id,
+				"runner":           rel.GetString("runner"),
+				"slot":             slot,
+				"tier":             tier.Id,
+				"placed_resources": string(placed),
+				"desired_state":    "running",
+				"actual_state":     "pending",
+			}); err != nil {
+				return err
+			}
+		}
+
+		// Retire cells that are outdated (once their slot's replacement is healthy) or
+		// beyond the cell count.
+		for _, c := range cells {
+			if c.GetString("desired_state") != "running" {
+				continue
+			}
+			slot := c.GetInt("slot")
+			retire := slot >= count
+			if !retire && !current(c) {
+				for _, n := range cells {
+					if n.GetInt("slot") == slot && current(n) && healthy(n) {
+						retire = true
+					}
+				}
+			}
+			if retire {
+				c.Set("desired_state", "stopped")
+				if err := tx.Save(c); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// updateDeployments moves a service's open deployment forward from what its runners report.
+func updateDeployments(app core.App, serviceID string) error {
+	deps, err := app.FindRecordsByFilter("deployments",
+		"service = {:svc} && (status = 'checking_out' || status = 'rolling_out')", "-created", 0, 0, dbx.Params{"svc": serviceID})
+	if err != nil {
+		return err
+	}
+	svc, err := app.FindRecordById("services", serviceID)
+	if err != nil {
+		return nil
+	}
+	for _, dep := range deps {
+		rel, err := app.FindRecordById("releases", dep.GetString("release"))
+		if err != nil {
+			continue
+		}
+		switch {
+		case rel.GetString("status") == "failed":
+			finishDeployment(app, dep, "failed", "Couldn't check out "+rel.GetString("ref")+": "+rel.GetString("error"))
+		case rel.GetString("status") == "ready" && dep.GetString("status") == "checking_out":
+			dep.Set("status", "rolling_out")
+			addEvent(dep, "Checked out "+short(rel.GetString("commit_sha"))+"; starting new cells")
+			_ = app.Save(dep)
+			fallthrough
+		case dep.GetString("status") == "rolling_out":
+			if svc.GetString("release") != rel.Id {
+				continue // a newer deploy took over
+			}
+			if status, msg := rollout(app, svc, rel); status != "" {
+				finishDeployment(app, dep, status, msg)
+			}
+		}
+	}
+	return nil
+}
+
+// rollout reports whether every slot runs a healthy cell of the release ("succeeded"),
+// or a cell of it failed ("failed"); "" while it's still going.
+func rollout(app core.App, svc, rel *core.Record) (string, string) {
+	cells, err := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "release": rel.Id, "desired_state": "running"})
+	if err != nil {
+		return "", ""
+	}
+	ready := 0
+	for _, c := range cells {
+		switch {
+		case c.GetString("actual_state") == "failed":
+			return "failed", fmt.Sprintf("Cell %d failed to start: %s", c.GetInt("slot"), c.GetString("last_exit_reason"))
+		case c.GetString("actual_state") == "running" && !c.GetDateTime("ready_at").IsZero():
+			ready++
+		}
+	}
+	if count := svc.GetInt("cell_count"); ready >= count {
+		return "succeeded", fmt.Sprintf("%d of %d cells running %s", ready, count, short(rel.GetString("commit_sha")))
+	}
+	return "", ""
+}
+
+func finishDeployment(app core.App, dep *core.Record, status, message string) {
+	dep.Set("status", status)
+	addEvent(dep, message)
+	_ = app.Save(dep)
+}
+
+func addEvent(dep *core.Record, message string) {
+	var events []deployEvent
+	_ = json.Unmarshal([]byte(dep.GetString("events")), &events)
+	events = append(events, deployEvent{At: types.NowDateTime().String(), Message: message})
+	dep.Set("events", events)
+}
+
+func short(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+func (p *Platform) bindDeploys() {
+	// Count, tier and network changes apply right away: cells are added, removed or rolled.
+	p.app.OnRecordAfterUpdateSuccess("services").BindFunc(func(e *core.RecordEvent) error {
+		if err := reconcileCells(e.App, e.Record.Id); err != nil {
+			e.App.Logger().Error("reconciling cells", "service", e.Record.Id, "error", err)
+		}
+		return e.Next()
+	})
+}

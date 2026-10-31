@@ -1,0 +1,29 @@
+#!/bin/sh
+
+# PROVIDE: angelcloud_backend
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+#
+# angelcloud_backend_enable="YES"
+# angelcloud_backend_http="0.0.0.0:3000"
+# angelcloud_backend_dir="/var/db/angelcloud/pb"
+# angelcloud_backend_console="/usr/local/www/angelcloud/console"
+
+. /etc/rc.subr
+
+name=angelcloud_backend
+rcvar=angelcloud_backend_enable
+load_rc_config $name
+
+: ${angelcloud_backend_enable:="NO"}
+: ${angelcloud_backend_http:="0.0.0.0:3000"}
+: ${angelcloud_backend_dir:="/var/db/angelcloud/pb"}
+: ${angelcloud_backend_console:="/usr/local/www/angelcloud/console"}
+
+pidfile="/var/run/${name}.pid"
+procname="daemon"
+command="/usr/sbin/daemon"
+command_args="-f -r -R 5 -P ${pidfile} -o /var/log/angelcloud/backend.log /usr/local/bin/angelcloud-backend serve --http ${angelcloud_backend_http} --dir ${angelcloud_backend_dir} --consoleDir ${angelcloud_backend_console}"
+start_precmd="install -d -m 0700 /var/log/angelcloud /var/db/angelcloud"
+
+run_rc_command "$1"

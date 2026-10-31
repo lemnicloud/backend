@@ -1,0 +1,108 @@
+package platform
+
+import (
+	"fmt"
+	"slices"
+	"sync"
+
+	"github.com/pocketbase/pocketbase/core"
+)
+
+// Collections whose changes affect what runners or edges should do.
+// Every create, update or delete in them bumps the global revision.
+var watchedCollections = []string{
+	"platform_config", "runner_pools", "tiers", "runners", "edges", "runtimes", "runtime_versions",
+	"services", "env_vars", "releases", "cells", "networks",
+}
+
+// Fields that change constantly without changing desired state (heartbeats, status reports).
+// An update that only touches these does not bump the revision.
+var revisionIgnoredFields = map[string][]string{
+	"runners": {"last_heartbeat", "applied_revision", "status"},
+	"edges":   {"applied_revision", "last_contact", "last_error"},
+	// What a runner reports about a cell. The edge reconciler still wakes on these
+	// (every committed change notifies), but runners don't get a new revision.
+	"cells": {"actual_state", "ip", "ready_at", "restarts", "last_exit_reason"},
+}
+
+func (p *Platform) bindRevision() {
+	bump := func(e *core.RecordEvent) error {
+		if err := e.Next(); err != nil {
+			return err
+		}
+		return bumpRevision(e.App)
+	}
+	notify := func(e *core.RecordEvent) error {
+		p.notifier.notify()
+		return e.Next()
+	}
+
+	p.app.OnRecordCreateExecute(watchedCollections...).BindFunc(bump)
+	p.app.OnRecordDeleteExecute(watchedCollections...).BindFunc(bump)
+	p.app.OnRecordUpdateExecute(watchedCollections...).BindFunc(func(e *core.RecordEvent) error {
+		if !changesDesiredState(e.Record) {
+			return e.Next()
+		}
+		return bump(e)
+	})
+
+	p.app.OnRecordAfterCreateSuccess(watchedCollections...).BindFunc(notify)
+	p.app.OnRecordAfterUpdateSuccess(watchedCollections...).BindFunc(notify)
+	p.app.OnRecordAfterDeleteSuccess(watchedCollections...).BindFunc(notify)
+}
+
+// changesDesiredState reports whether an update touches anything besides ignored fields.
+func changesDesiredState(r *core.Record) bool {
+	ignored := revisionIgnoredFields[r.Collection().Name]
+	// A networked cell's readiness changes its network's DNS answers, which runners serve.
+	if r.Collection().Name == "cells" && r.GetString("network") != "" {
+		ignored = slices.DeleteFunc(slices.Clone(ignored), func(f string) bool { return f == "actual_state" || f == "ready_at" })
+	}
+	orig := r.Original()
+	for _, f := range r.Collection().Fields {
+		name := f.GetName()
+		if name == "updated" || slices.Contains(ignored, name) {
+			continue
+		}
+		if fmt.Sprint(orig.Get(name)) != fmt.Sprint(r.Get(name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func bumpRevision(app core.App) error {
+	_, err := app.DB().NewQuery(`UPDATE angel_revision SET value = value + 1 WHERE id = 1`).Execute()
+	return err
+}
+
+// CurrentRevision returns the global config revision.
+func CurrentRevision(app core.App) (int64, error) {
+	var rev int64
+	err := app.DB().NewQuery(`SELECT value FROM angel_revision WHERE id = 1`).Row(&rev)
+	return rev, err
+}
+
+// notifier wakes long-polling watchers after a committed change.
+type notifier struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+func newNotifier() *notifier {
+	return &notifier{ch: make(chan struct{})}
+}
+
+// wait returns a channel that is closed on the next notify.
+func (n *notifier) wait() <-chan struct{} {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.ch
+}
+
+func (n *notifier) notify() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	close(n.ch)
+	n.ch = make(chan struct{})
+}

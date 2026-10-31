@@ -1,0 +1,139 @@
+package platform
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+
+	"github.com/pocketbase/dbx"
+	validation "github.com/pocketbase/ozzo-validation/v4"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+// The runtime fields that change what ends up in the template.
+// envs and smoke_tests don't, so changing them never triggers a new build.
+var templateFields = []string{"base_packages", "packages", "files", "setup_commands"}
+
+type runtimeFile struct {
+	Path     string `json:"path"`
+	Contents string `json:"contents"`
+	Mode     string `json:"mode"`
+}
+
+func (p *Platform) bindRuntimes() {
+	p.app.OnRecordValidate("runtimes").BindFunc(func(e *core.RecordEvent) error {
+		if err := validateRuntime(e.Record); err != nil {
+			return err
+		}
+		hash, err := definitionHash(e.Record)
+		if err != nil {
+			return err
+		}
+		e.Record.Set("definition_hash", hash)
+		return e.Next()
+	})
+
+	queue := func(e *core.RecordEvent) error {
+		if err := queueRuntimeVersions(e.App, e.Record); err != nil {
+			e.App.Logger().Error("queueing runtime versions", "runtime", e.Record.Id, "error", err)
+		}
+		return e.Next()
+	}
+	p.app.OnRecordAfterCreateSuccess("runtimes").BindFunc(queue)
+	p.app.OnRecordAfterUpdateSuccess("runtimes").BindFunc(queue)
+}
+
+func validateRuntime(r *core.Record) error {
+	var strs []string
+	if err := decodeField(r, "base_packages", &strs); err != nil || len(strs) == 0 {
+		return validation.Errors{"base_packages": validation.NewError("validation_invalid", "Must be a non-empty list of package names.")}
+	}
+	for _, f := range []string{"packages", "setup_commands", "smoke_tests"} {
+		if err := decodeField(r, f, &strs); err != nil {
+			return validation.Errors{f: validation.NewError("validation_invalid", "Must be a list of strings.")}
+		}
+	}
+	var files []runtimeFile
+	if err := decodeField(r, "files", &files); err != nil {
+		return validation.Errors{"files": validation.NewError("validation_invalid", "Must be a list of {path, contents, mode}.")}
+	}
+	var envs map[string]string
+	if err := decodeField(r, "envs", &envs); err != nil {
+		return validation.Errors{"envs": validation.NewError("validation_invalid", "Must be an object of string values.")}
+	}
+	return nil
+}
+
+// decodeField decodes a JSON field into dst; an empty field leaves dst at its zero value.
+func decodeField(r *core.Record, field string, dst any) error {
+	raw := r.GetString(field)
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	return json.Unmarshal([]byte(raw), dst)
+}
+
+func definitionHash(r *core.Record) (string, error) {
+	def := map[string]any{}
+	for _, f := range templateFields {
+		var v any
+		if err := decodeField(r, f, &v); err != nil {
+			return "", err
+		}
+		def[f] = v
+	}
+	// encoding/json sorts map keys, so this is canonical.
+	b, err := json.Marshal(def)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// queueRuntimeVersions makes sure every pool of an enabled runtime has a version
+// matching the current definition, queueing one where it doesn't.
+func queueRuntimeVersions(app core.App, runtime *core.Record) error {
+	if !runtime.GetBool("enabled") {
+		return nil
+	}
+	hash := runtime.GetString("definition_hash")
+	col, err := app.FindCollectionByNameOrId("runtime_versions")
+	if err != nil {
+		return err
+	}
+	return app.RunInTransaction(func(txApp core.App) error {
+		for _, pool := range runtime.GetStringSlice("pools") {
+			existing, err := txApp.FindAllRecords("runtime_versions",
+				dbx.HashExp{"runtime": runtime.Id, "pool": pool},
+			)
+			if err != nil {
+				return err
+			}
+			latest := 0
+			current := false
+			for _, v := range existing {
+				latest = max(latest, v.GetInt("version"))
+				status := v.GetString("status")
+				if v.GetString("definition_hash") == hash && status != "failed" && status != "retired" {
+					current = true
+				}
+			}
+			if current {
+				continue
+			}
+			v := core.NewRecord(col)
+			v.Set("runtime", runtime.Id)
+			v.Set("pool", pool)
+			v.Set("version", latest+1)
+			v.Set("definition_hash", hash)
+			v.Set("status", "queued")
+			v.Set("snapshot", fmt.Sprintf("templates/%s/v%d@ready", runtime.Id, latest+1))
+			if err := txApp.Save(v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

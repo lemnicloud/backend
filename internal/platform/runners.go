@@ -1,0 +1,256 @@
+package platform
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/types"
+
+	"angelcloud/backend/api"
+	"angelcloud/backend/internal/migrations"
+)
+
+// The runner jail subnets: one /24 per runner out of 100.96.0.0/11, split into a /31 per cell.
+const maxRunnerSubnets = 8192
+
+// HashToken is how join tokens are stored; the plain token is only shown once, at creation.
+func HashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// registerRunner turns a pool join token into a runner identity.
+func (p *Platform) registerRunner(e *core.RequestEvent) error {
+	var req api.RegisterRequest
+	if err := e.BindBody(&req); err != nil {
+		return e.BadRequestError("Invalid body.", err)
+	}
+	if req.Token == "" || !migrations.DNSLabelRe.MatchString(req.Name) {
+		return e.BadRequestError("A token and a valid runner name are required.", nil)
+	}
+
+	var resp api.RegisterResponse
+	err := e.App.RunInTransaction(func(txApp core.App) error {
+		token, err := txApp.FindFirstRecordByData("pool_join_tokens", "token_hash", HashToken(req.Token))
+		if err != nil || token.GetString("used_by") != "" {
+			return e.UnauthorizedError("Unknown or used join token.", nil)
+		}
+		if exp := token.GetDateTime("expires_at"); !exp.IsZero() && exp.Time().Before(time.Now()) {
+			return e.UnauthorizedError("Expired join token.", nil)
+		}
+		pool, err := txApp.FindRecordById("runner_pools", token.GetString("pool"))
+		if err != nil {
+			return err
+		}
+		if pool.GetString("arch") != req.MachineArch {
+			return e.BadRequestError(fmt.Sprintf("This pool is %s; the runner reported %s.", pool.GetString("arch"), req.MachineArch), nil)
+		}
+		subnet, err := nextJailSubnet(txApp)
+		if err != nil {
+			return err
+		}
+
+		col, err := txApp.FindCollectionByNameOrId("runners")
+		if err != nil {
+			return err
+		}
+		secret := randomHex(32)
+		r := core.NewRecord(col)
+		r.Set("name", req.Name)
+		r.SetPassword(secret)
+		r.Set("pool", pool.Id)
+		r.Set("status", "registering")
+		r.Set("machine_arch", req.MachineArch)
+		r.Set("osversion", req.OSVersion)
+		r.Set("cpu_count", req.CPUCount)
+		r.Set("memory_bytes", req.MemoryBytes)
+		r.Set("private_address", req.PrivateAddress)
+		r.Set("jail_subnet", subnet)
+		r.Set("allocatable_cpu", (float64(req.CPUCount)-pool.GetFloat("reserved_cpu"))*pool.GetFloat("cpu_overcommit"))
+		r.Set("allocatable_memory", int64(float64(req.MemoryBytes-int64(pool.GetInt("reserved_memory")))*pool.GetFloat("memory_overcommit")))
+		if err := txApp.Save(r); err != nil {
+			return e.BadRequestError("Could not register the runner (is the name taken?).", err)
+		}
+
+		token.Set("used_by", r.Id)
+		if err := txApp.Save(token); err != nil {
+			return err
+		}
+		resp = api.RegisterResponse{RunnerID: r.Id, Name: req.Name, Secret: secret, PoolID: pool.Id}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return e.JSON(200, resp)
+}
+
+func nextJailSubnet(app core.App) (string, error) {
+	runners, err := app.FindAllRecords("runners")
+	if err != nil {
+		return "", err
+	}
+	used := make([]string, 0, len(runners))
+	for _, r := range runners {
+		used = append(used, r.GetString("jail_subnet"))
+	}
+	for n := 1; n < maxRunnerSubnets; n++ {
+		s := fmt.Sprintf("100.%d.%d.0/24", 96+n/256, n%256)
+		if !slices.Contains(used, s) {
+			return s, nil
+		}
+	}
+	return "", fmt.Errorf("no jail subnets left")
+}
+
+func (p *Platform) heartbeat(e *core.RequestEvent) error {
+	var hb api.Heartbeat
+	if err := e.BindBody(&hb); err != nil {
+		return e.BadRequestError("Invalid body.", err)
+	}
+	r := e.Auth
+	r.Set("last_heartbeat", types.NowDateTime())
+	r.Set("applied_revision", hb.AppliedRevision)
+	if r.GetString("status") == "registering" || r.GetString("status") == "dead" {
+		r.Set("status", "ready")
+	}
+	if err := e.App.Save(r); err != nil {
+		return err
+	}
+	rev, _ := CurrentRevision(e.App)
+	return e.JSON(200, map[string]int64{"revision": rev})
+}
+
+// ownedBy loads a record assigned to the calling runner, or fails.
+func ownedBy(e *core.RequestEvent, collection, field string) (*core.Record, error) {
+	r, err := e.App.FindRecordById(collection, e.Request.PathValue("id"))
+	if err != nil || r.GetString(field) != e.Auth.Id {
+		return nil, e.NotFoundError("Not found.", nil)
+	}
+	return r, nil
+}
+
+var cellStates = []string{"pending", "starting", "running", "stopping", "stopped", "failed"}
+
+// cellStatus records what a runner reports about one of its cells.
+func (p *Platform) cellStatus(e *core.RequestEvent) error {
+	cell, err := ownedBy(e, "cells", "runner")
+	if err != nil {
+		return err
+	}
+	var s api.CellStatus
+	if err := e.BindBody(&s); err != nil || !slices.Contains(cellStates, s.ActualState) {
+		return e.BadRequestError("Invalid status.", err)
+	}
+	cell.Set("actual_state", s.ActualState)
+	cell.Set("ip", s.IP)
+	cell.Set("restarts", s.Restarts)
+	cell.Set("last_exit_reason", s.LastExitReason)
+	if s.Ready && cell.GetDateTime("ready_at").IsZero() {
+		cell.Set("ready_at", types.NowDateTime())
+	} else if !s.Ready {
+		cell.Set("ready_at", nil)
+	}
+	if err := e.App.Save(cell); err != nil {
+		return err
+	}
+	serviceID := cell.GetString("service")
+	// A stopped cell the service no longer wants is removed once its runner says so.
+	if cell.GetString("desired_state") == "stopped" && s.ActualState == "stopped" {
+		if err := e.App.Delete(cell); err != nil {
+			return err
+		}
+	}
+	// A cell that became healthy may let an old cell in its slot retire.
+	if err := reconcileCells(e.App, serviceID); err != nil {
+		return err
+	}
+	if err := updateDeployments(e.App, serviceID); err != nil {
+		e.App.Logger().Error("updating deployments", "error", err)
+	}
+	return e.NoContent(204)
+}
+
+func (p *Platform) releaseStatus(e *core.RequestEvent) error {
+	rel, err := ownedBy(e, "releases", "runner")
+	if err != nil {
+		return err
+	}
+	var s api.ReleaseStatus
+	if err := e.BindBody(&s); err != nil || !slices.Contains([]string{"checking_out", "ready", "failed"}, s.Status) {
+		return e.BadRequestError("Invalid status.", err)
+	}
+	rel.Set("status", s.Status)
+	rel.Set("error", s.Error)
+	if s.CommitSHA != "" {
+		rel.Set("commit_sha", s.CommitSHA)
+	}
+	if s.Status == "ready" {
+		rel.Set("checked_out_at", types.NowDateTime())
+	}
+	if err := e.App.Save(rel); err != nil {
+		return err
+	}
+	if s.Status == "ready" {
+		// The service's cells now roll onto this release.
+		if err := setRelease(e.App, rel.GetString("service"), rel); err != nil {
+			return err
+		}
+	}
+	if err := updateDeployments(e.App, rel.GetString("service")); err != nil {
+		e.App.Logger().Error("updating deployments", "error", err)
+	}
+	return e.NoContent(204)
+}
+
+// RuntimeVersionStatus is what the building runner reports about a runtime version.
+type RuntimeVersionStatus struct {
+	Status         string         `json:"status"`
+	FreeBSDVersion string         `json:"freebsd_version"`
+	OSVersion      int            `json:"osversion"`
+	Packages       []string       `json:"packages"`
+	SizeBytes      int64          `json:"size_bytes"`
+	Audit          map[string]any `json:"audit"`
+	BuildLog       string         `json:"build_log"`
+}
+
+func (p *Platform) runtimeVersionStatus(e *core.RequestEvent) error {
+	v, err := e.App.FindRecordById("runtime_versions", e.Request.PathValue("id"))
+	if err != nil || v.GetString("pool") != e.Auth.GetString("pool") {
+		return e.NotFoundError("Not found.", nil)
+	}
+	// One runner in the pool builds: the first to claim the queued version.
+	if builder := v.GetString("built_by"); builder != "" && builder != e.Auth.Id {
+		return e.ForbiddenError("Another runner is building this version.", nil)
+	}
+	var s RuntimeVersionStatus
+	if err := e.BindBody(&s); err != nil || !slices.Contains([]string{"building", "ready", "failed"}, s.Status) {
+		return e.BadRequestError("Invalid status.", err)
+	}
+	v.Set("built_by", e.Auth.Id)
+	v.Set("status", s.Status)
+	v.Set("build_log", s.BuildLog)
+	if s.Status == "ready" {
+		v.Set("freebsd_version", s.FreeBSDVersion)
+		v.Set("osversion", s.OSVersion)
+		v.Set("packages", s.Packages)
+		v.Set("size_bytes", s.SizeBytes)
+		v.Set("audit", s.Audit)
+		v.Set("built_at", types.NowDateTime())
+	}
+	if err := e.App.Save(v); err != nil {
+		return err
+	}
+	return e.NoContent(204)
+}

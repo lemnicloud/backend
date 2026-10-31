@@ -1,0 +1,54 @@
+package platform
+
+import (
+	"strings"
+
+	validation "github.com/pocketbase/ozzo-validation/v4"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+func (p *Platform) bindPlatformConfig() {
+	// Invalid config never gets saved, so it never gets a revision.
+	p.app.OnRecordValidate("platform_config").BindFunc(func(e *core.RecordEvent) error {
+		if err := validateAgainstSchema(e.Record.GetString("schema"), e.Record.GetString("value")); err != nil {
+			return validation.Errors{"value": validation.NewError("validation_schema", err.Error())}
+		}
+		return e.Next()
+	})
+	p.app.OnRecordCreate("platform_config").BindFunc(func(e *core.RecordEvent) error {
+		e.Record.Set("version", 1)
+		return e.Next()
+	})
+	p.app.OnRecordUpdate("platform_config").BindFunc(func(e *core.RecordEvent) error {
+		e.Record.Set("version", e.Record.Original().GetInt("version")+1)
+		return e.Next()
+	})
+}
+
+// validateAgainstSchema checks a JSON value against a JSON Schema; an empty schema accepts anything.
+func validateAgainstSchema(schema, value string) error {
+	if schema == "" || schema == "null" {
+		return nil
+	}
+	doc, err := jsonschema.UnmarshalJSON(strings.NewReader(schema))
+	if err != nil {
+		return err
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("schema.json", doc); err != nil {
+		return err
+	}
+	sch, err := c.Compile("schema.json")
+	if err != nil {
+		return err
+	}
+	if value == "" {
+		value = "null"
+	}
+	inst, err := jsonschema.UnmarshalJSON(strings.NewReader(value))
+	if err != nil {
+		return err
+	}
+	return sch.Validate(inst)
+}
