@@ -239,6 +239,8 @@ type RuntimeVersionStatus struct {
 	SizeBytes      int64          `json:"size_bytes"`
 	Audit          map[string]any `json:"audit"`
 	BuildLog       string         `json:"build_log"`
+	// Set once the runner has destroyed a retired version's dataset.
+	Destroyed bool `json:"destroyed"`
 }
 
 func (p *Platform) runtimeVersionStatus(e *core.RequestEvent) error {
@@ -251,8 +253,21 @@ func (p *Platform) runtimeVersionStatus(e *core.RequestEvent) error {
 		return e.ForbiddenError("Another runner is building this version.", nil)
 	}
 	var s RuntimeVersionStatus
-	if err := e.BindBody(&s); err != nil || !slices.Contains([]string{"building", "ready", "failed"}, s.Status) {
+	if err := e.BindBody(&s); err != nil {
 		return e.BadRequestError("Invalid status.", err)
+	}
+	// The dataset is gone: drop the record. Old releases just lose the relation.
+	if s.Destroyed {
+		if v.GetString("status") != "retired" {
+			return e.BadRequestError("This runtime version wasn't retired.", nil)
+		}
+		if err := e.App.Delete(v); err != nil {
+			return err
+		}
+		return e.NoContent(204)
+	}
+	if !slices.Contains([]string{"building", "ready", "failed"}, s.Status) {
+		return e.BadRequestError("Invalid status.", nil)
 	}
 	v.Set("built_by", e.Auth.Id)
 	v.Set("status", s.Status)
@@ -267,6 +282,10 @@ func (p *Platform) runtimeVersionStatus(e *core.RequestEvent) error {
 	}
 	if err := e.App.Save(v); err != nil {
 		return err
+	}
+	// A new ready version means older templates may no longer be needed.
+	if s.Status == "ready" {
+		retireUnusedRuntimeVersions(e.App)
 	}
 	return e.NoContent(204)
 }

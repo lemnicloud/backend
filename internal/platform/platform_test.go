@@ -661,6 +661,129 @@ func TestRequiredEnvs(t *testing.T) {
 	}
 }
 
+func TestRetireUnusedRuntimeVersions(t *testing.T) {
+	app := newApp(t)
+	svc, rel, runner := deployFixture(t, app, 1)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	inUse, err := app.FindRecordById("runtime_versions", rel.GetString("runtime_version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inUse.Set("status", "ready")
+	if err := app.Save(inUse); err != nil {
+		t.Fatal(err)
+	}
+	rt, pool := inUse.GetString("runtime"), inUse.GetString("pool")
+	mk := func(version int, status string) *core.Record {
+		t.Helper()
+		return mustCreate(t, app, "runtime_versions", map[string]any{
+			"runtime": rt, "pool": pool, "version": version, "status": status, "definition_hash": "h",
+			"snapshot": fmt.Sprintf("templates/%s/v%d@ready", rt, version),
+		})
+	}
+	inflight := mk(2, "ready")
+	mustCreate(t, app, "releases", map[string]any{
+		"service": svc.Id, "namespace": svc.GetString("namespace"), "version": 2,
+		"status": "building", "runtime_version": inflight.Id, "runner": runner.Id,
+	})
+	unused := mk(3, "ready")
+	failed := mk(4, "failed")
+	newest := mk(5, "ready")
+	queued := mk(6, "queued")
+
+	if n := retireUnusedRuntimeVersions(app); n != 2 {
+		t.Fatalf("retired %d versions, want the unused ready one and the failed one", n)
+	}
+	status := func(v *core.Record) string {
+		t.Helper()
+		r, err := app.FindRecordById("runtime_versions", v.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.GetString("status")
+	}
+	if status(inUse) != "ready" || status(inflight) != "ready" || status(newest) != "ready" || status(queued) != "queued" {
+		t.Fatal("retired a version that is in use, in flight, the newest ready, or still building")
+	}
+	if status(unused) != "retired" || status(failed) != "retired" {
+		t.Fatal("left an unused version in place")
+	}
+}
+
+func TestWeeklyRuntimeRebuild(t *testing.T) {
+	app := newApp(t)
+	var job interface{ Run() }
+	for _, j := range app.Cron().Jobs() {
+		if j.Id() != "rebuildRuntimes" {
+			continue
+		}
+		if j.Expression() != "0 0 * * 0" {
+			t.Fatalf("rebuild schedule = %s, want Sunday 00:00 UTC", j.Expression())
+		}
+		job = j
+	}
+	if job == nil {
+		t.Fatal("rebuildRuntimes cron was not registered")
+	}
+
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	rt := mustCreate(t, app, "runtimes", map[string]any{
+		"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true,
+	})
+	versions := func() []*core.Record {
+		t.Helper()
+		vs, err := app.FindAllRecords("runtime_versions", dbx.HashExp{"runtime": rt.Id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return vs
+	}
+	if len(versions()) != 1 {
+		t.Fatalf("create queued %d versions, want 1", len(versions()))
+	}
+	ready := versions()[0]
+	hash := ready.GetString("definition_hash")
+	ready.Set("status", "ready")
+	if err := app.Save(ready); err != nil {
+		t.Fatal(err)
+	}
+
+	job.Run()
+	vs := versions()
+	if len(vs) != 2 {
+		t.Fatalf("weekly run queued %d versions, want a second one of the same definition", len(vs))
+	}
+	var queued *core.Record
+	for _, v := range vs {
+		if v.GetString("status") == "queued" {
+			queued = v
+		}
+	}
+	if queued == nil || queued.GetInt("version") != 2 || queued.GetString("definition_hash") != hash {
+		t.Fatalf("queued rebuild = %+v", queued)
+	}
+
+	job.Run()
+	if len(versions()) != 2 {
+		t.Fatal("a second weekly run queued another version while one was already queued")
+	}
+
+	rt.Set("enabled", false)
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	queued.Set("status", "ready")
+	if err := app.Save(queued); err != nil {
+		t.Fatal(err)
+	}
+	job.Run()
+	if len(versions()) != 2 {
+		t.Fatal("a disabled runtime was rebuilt")
+	}
+}
+
 func TestEnvVars(t *testing.T) {
 	for _, k := range []string{"PORT", "ANGEL_CELL_ID", "1BAD", "has-dash"} {
 		if checkEnvKey(k) == "" {

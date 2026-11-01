@@ -105,6 +105,8 @@ type RuntimeVersion struct {
 	Files          json.RawMessage `json:"files"`
 	SetupCommands  json.RawMessage `json:"setup_commands"`
 	SmokeTests     json.RawMessage `json:"smoke_tests"`
+	// The runner that built it. Only that runner reports the dataset destroyed.
+	BuiltBy string `json:"built_by,omitempty"`
 }
 
 // Release is a deploy assigned to this runner to check out.

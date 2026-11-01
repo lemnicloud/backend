@@ -47,11 +47,13 @@ func (p *Platform) bindRuntimes() {
 	})
 
 	queue := func(e *core.RecordEvent) error {
-		if err := queueRuntimeVersions(e.App, e.Record); err != nil {
+		if _, err := queueRuntimeVersions(e.App, e.Record, false); err != nil {
 			e.App.Logger().Error("queueing runtime versions", "runtime", e.Record.Id, "error", err)
 		}
 		return e.Next()
 	}
+	// Sunday 00:00 UTC. Rebuilds an unchanged definition so runners install current packages.
+	p.app.Cron().MustAdd("rebuildRuntimes", "@weekly", func() { rebuildRuntimes(p.app) })
 	p.app.OnRecordAfterCreateSuccess("runtimes").BindFunc(queue)
 	p.app.OnRecordAfterUpdateSuccess("runtimes").BindFunc(queue)
 }
@@ -139,17 +141,21 @@ func definitionHash(r *core.Record) (string, error) {
 }
 
 // queueRuntimeVersions makes sure every pool of an enabled runtime has a version
-// matching the current definition, queueing one where it doesn't.
-func queueRuntimeVersions(app core.App, runtime *core.Record) error {
+// matching the current definition, queueing one where it doesn't. rebuild queues a
+// new version even when one is already ready, so a weekly run picks up package
+// updates; a pool that already has a version queued or building is left alone.
+// The count is how many versions were queued.
+func queueRuntimeVersions(app core.App, runtime *core.Record, rebuild bool) (int, error) {
 	if !runtime.GetBool("enabled") {
-		return nil
+		return 0, nil
 	}
 	hash := runtime.GetString("definition_hash")
 	col, err := app.FindCollectionByNameOrId("runtime_versions")
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return app.RunInTransaction(func(txApp core.App) error {
+	queued := 0
+	err = app.RunInTransaction(func(txApp core.App) error {
 		for _, pool := range runtime.GetStringSlice("pools") {
 			existing, err := txApp.FindAllRecords("runtime_versions",
 				dbx.HashExp{"runtime": runtime.Id, "pool": pool},
@@ -159,14 +165,20 @@ func queueRuntimeVersions(app core.App, runtime *core.Record) error {
 			}
 			latest := 0
 			current := false
+			busy := false
 			for _, v := range existing {
 				latest = max(latest, v.GetInt("version"))
 				status := v.GetString("status")
+				if status == "queued" || status == "building" {
+					busy = true
+				}
 				if v.GetString("definition_hash") == hash && status != "failed" && status != "retired" {
 					current = true
 				}
 			}
-			if current {
+			// A definition change still queues beside an in-progress build of the old
+			// one. A weekly rebuild waits, so versions don't pile up.
+			if rebuild && busy || !rebuild && current {
 				continue
 			}
 			v := core.NewRecord(col)
@@ -179,7 +191,103 @@ func queueRuntimeVersions(app core.App, runtime *core.Record) error {
 			if err := txApp.Save(v); err != nil {
 				return err
 			}
+			queued++
 		}
 		return nil
 	})
+	return queued, err
+}
+
+// rebuildRuntimes is the weekly cron: drop templates nothing is using, then queue
+// one new build per enabled runtime and pool.
+func rebuildRuntimes(app core.App) {
+	retired := retireUnusedRuntimeVersions(app)
+	runtimes, err := app.FindAllRecords("runtimes", dbx.HashExp{"enabled": true})
+	if err != nil {
+		app.Logger().Error("weekly runtime rebuild", "error", err)
+		return
+	}
+	queued := 0
+	for _, rt := range runtimes {
+		n, err := queueRuntimeVersions(app, rt, true)
+		if err != nil {
+			app.Logger().Error("weekly runtime rebuild", "runtime", rt.GetString("name"), "error", err)
+			continue
+		}
+		queued += n
+	}
+	app.Logger().Info("weekly runtime rebuild", "runtimes", len(runtimes), "queued", queued, "retired", retired)
+}
+
+// retireUnusedRuntimeVersions marks ready or failed versions retired when no template
+// is still needed. Kept: the newest ready version of each runtime on each pool (so the
+// next deploy has one), anything a service, cell, checkout or build is using, and
+// anything queued or building. The runner destroys a retired version's dataset and
+// then the record goes away.
+func retireUnusedRuntimeVersions(app core.App) int {
+	used, err := runtimeVersionsInUse(app)
+	if err != nil {
+		app.Logger().Error("retiring runtime versions", "error", err)
+		return 0
+	}
+	versions, err := app.FindAllRecords("runtime_versions")
+	if err != nil {
+		app.Logger().Error("retiring runtime versions", "error", err)
+		return 0
+	}
+	newest := map[string]*core.Record{} // runtime + pool → highest ready version
+	for _, v := range versions {
+		if v.GetString("status") != "ready" {
+			continue
+		}
+		k := v.GetString("runtime") + "/" + v.GetString("pool")
+		if cur := newest[k]; cur == nil || v.GetInt("version") > cur.GetInt("version") {
+			newest[k] = v
+		}
+	}
+	retired := 0
+	for _, v := range versions {
+		switch v.GetString("status") {
+		case "queued", "building", "retired":
+			continue
+		}
+		if used[v.Id] {
+			continue
+		}
+		k := v.GetString("runtime") + "/" + v.GetString("pool")
+		if newest[k] != nil && newest[k].Id == v.Id {
+			continue
+		}
+		v.Set("status", "retired")
+		if err := app.Save(v); err != nil {
+			app.Logger().Error("retiring runtime version", "id", v.Id, "error", err)
+			continue
+		}
+		retired++
+	}
+	return retired
+}
+
+// runtimeVersionsInUse is every runtime version whose template a service, a cell,
+// or a checkout/build still needs.
+func runtimeVersionsInUse(app core.App) (map[string]bool, error) {
+	var rows []struct {
+		ID string `db:"runtime_version"`
+	}
+	err := app.DB().NewQuery(`
+		SELECT DISTINCT runtime_version AS runtime_version FROM releases
+		WHERE runtime_version != ''
+		AND (
+			id IN (SELECT release FROM services WHERE release != '')
+			OR id IN (SELECT release FROM cells WHERE release != '')
+			OR status IN ('queued', 'checking_out', 'building')
+		)`).All(&rows)
+	if err != nil {
+		return nil, err
+	}
+	used := map[string]bool{}
+	for _, r := range rows {
+		used[r.ID] = true
+	}
+	return used, nil
 }

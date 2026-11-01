@@ -95,7 +95,7 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 
 		// Runtime versions this pool should build or have.
 		versions, err := tx.FindAllRecords("runtime_versions",
-			dbx.HashExp{"pool": pool.Id, "status": []any{"queued", "building", "ready"}})
+			dbx.HashExp{"pool": pool.Id, "status": []any{"queued", "building", "ready", "retired"}})
 		if err != nil {
 			return err
 		}
@@ -116,6 +116,7 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				Files:          rawJSON(rt, "files"),
 				SetupCommands:  rawJSON(rt, "setup_commands"),
 				SmokeTests:     rawJSON(rt, "smoke_tests"),
+				BuiltBy:        v.GetString("built_by"),
 			})
 		}
 
