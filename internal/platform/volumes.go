@@ -73,6 +73,9 @@ func (p *Platform) bindVolumes() {
 		if err := validateVolume(e.App, e.Record); err != nil {
 			return err
 		}
+		if err := checkVolumeLimits(e.App, e.Record); err != nil {
+			return err
+		}
 		return e.Next()
 	})
 

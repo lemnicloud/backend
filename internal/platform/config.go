@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"encoding/json"
 	"strings"
 
 	validation "github.com/pocketbase/ozzo-validation/v4"
@@ -13,6 +14,18 @@ func (p *Platform) bindPlatformConfig() {
 	p.app.OnRecordValidate("platform_config").BindFunc(func(e *core.RecordEvent) error {
 		if err := validateAgainstSchema(e.Record.GetString("schema"), e.Record.GetString("value")); err != nil {
 			return validation.Errors{"value": validation.NewError("validation_schema", err.Error())}
+		}
+		// Namespace limits and the namespace switch have a fixed shape.
+		switch e.Record.GetString("key") {
+		case limitCPUKey, limitMemoryKey, limitStorageKey:
+			if err := validateLimitConfig(e.Record.GetString("key"), e.Record.GetString("value")); err != nil {
+				return err
+			}
+		case userNamespacesKey:
+			var allowed bool
+			if err := json.Unmarshal([]byte(e.Record.GetString("value")), &allowed); err != nil {
+				return validation.Errors{"value": validation.NewError("validation_bool", "Must be true or false.")}
+			}
 		}
 		return e.Next()
 	})

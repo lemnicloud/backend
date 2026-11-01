@@ -127,6 +127,9 @@ func (p *Platform) bindServices() {
 		if msg := belowRuntimeMinimum(runtime, tier); msg != "" {
 			return validation.Errors{"tier": validation.NewError("validation_minimum", msg)}
 		}
+		if err := checkServiceLimits(e.App, r); err != nil {
+			return err
+		}
 		return e.Next()
 	})
 

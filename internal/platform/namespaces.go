@@ -41,12 +41,25 @@ func (p *Platform) bindNamespaces() {
 
 	// Role fields are derived from memberships; never accept them from the API.
 	// They start as just the creator, which the owner membership below confirms,
-	// so the create response already shows them.
+	// so the create response already shows them. Limits are the operators'.
 	p.app.OnRecordCreateRequest("namespaces").BindFunc(func(e *core.RecordRequestEvent) error {
+		e.Record.Set("personal_for", nil)
+		// An operator creates a namespace without becoming a member, then adds its owners.
+		if e.HasSuperuserAuth() {
+			for _, f := range roleFields {
+				e.Record.Set(f, nil)
+			}
+			return e.Next()
+		}
+		if !userNamespacesAllowed(e.App) {
+			return e.ForbiddenError("Creating namespaces is turned off. Contact your administrator.", nil)
+		}
 		for _, f := range roleFields {
 			e.Record.Set(f, []string{e.Auth.Id})
 		}
-		e.Record.Set("personal_for", nil)
+		for _, f := range namespaceLimitFields {
+			e.Record.Set(f, 0)
+		}
 		return e.App.RunInTransaction(func(txApp core.App) error {
 			e.App = txApp
 			if err := e.Next(); err != nil {
@@ -60,10 +73,21 @@ func (p *Platform) bindNamespaces() {
 		for _, f := range roleFields {
 			e.Record.Set(f, e.Record.Original().Get(f))
 		}
+		if !e.HasSuperuserAuth() {
+			for _, f := range namespaceLimitFields {
+				e.Record.Set(f, e.Record.Original().Get(f))
+			}
+		}
+		return e.Next()
+	})
+	p.app.OnRecordValidate("namespaces").BindFunc(func(e *core.RecordEvent) error {
+		if err := validateNamespaceLimits(e.Record); err != nil {
+			return err
+		}
 		return e.Next()
 	})
 	p.app.OnRecordDeleteRequest("namespaces").BindFunc(func(e *core.RecordRequestEvent) error {
-		if !isRole(e.App, e.Record.Id, e.Auth.Id, "owner") {
+		if !e.HasSuperuserAuth() && !isRole(e.App, e.Record.Id, e.Auth.Id, "owner") {
 			return e.ForbiddenError("Only an owner can delete a namespace.", nil)
 		}
 		if n, _ := countWhere(e.App, "services", dbx.HashExp{"namespace": e.Record.Id}); n > 0 {
@@ -74,7 +98,7 @@ func (p *Platform) bindNamespaces() {
 
 	// Owner changes need an owner, and a namespace always keeps at least one owner.
 	p.app.OnRecordCreateRequest("namespace_members").BindFunc(func(e *core.RecordRequestEvent) error {
-		if e.Record.GetString("role") == "owner" && !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
+		if e.Record.GetString("role") == "owner" && !e.HasSuperuserAuth() && !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
 			return e.ForbiddenError("Only an owner can add an owner.", nil)
 		}
 		return e.Next()
@@ -86,7 +110,7 @@ func (p *Platform) bindNamespaces() {
 		}
 		wasOwner, isOwner := orig.GetString("role") == "owner", e.Record.GetString("role") == "owner"
 		if wasOwner != isOwner {
-			if !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
+			if !e.HasSuperuserAuth() && !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
 				return e.ForbiddenError("Only an owner can grant or revoke ownership.", nil)
 			}
 			if wasOwner && ownerCount(e.App, e.Record.GetString("namespace")) <= 1 {
@@ -97,7 +121,7 @@ func (p *Platform) bindNamespaces() {
 	})
 	p.app.OnRecordDeleteRequest("namespace_members").BindFunc(func(e *core.RecordRequestEvent) error {
 		if e.Record.GetString("role") == "owner" {
-			if !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
+			if !e.HasSuperuserAuth() && !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
 				return e.ForbiddenError("Only an owner can remove an owner.", nil)
 			}
 			if ownerCount(e.App, e.Record.GetString("namespace")) <= 1 {

@@ -1,0 +1,274 @@
+package platform
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+
+	"github.com/pocketbase/dbx"
+	validation "github.com/pocketbase/ozzo-validation/v4"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+// Namespace limits cap what a namespace's services and volumes may be allocated:
+//
+//   - cpu and memory_mb: tier CPU and memory times cells, summed over services that should
+//     be running. Stopped services and builds don't count.
+//   - storage_mb: the sizes of its volumes (thin, so this is what may be written, not
+//     what has been).
+//
+// Operators set one default for every namespace in platform_config, a plain number per key
+// (namespaces.limit_cpu, namespaces.limit_memory_mb, namespaces.limit_storage_mb), and
+// override any of them on one namespace with its limit_cpu, limit_memory_mb and
+// limit_storage_mb fields: 0 uses the default, -1 allows none, above 0 is its own limit. A
+// limit set in neither place is no limit. System namespaces have none. Only a change that
+// adds to a namespace's allocation is checked, so lowering a limit never breaks what's
+// running.
+
+// Limits is a set of namespace limits; nil means no limit.
+type Limits struct {
+	CPU       *float64 `json:"cpu,omitempty"`
+	MemoryMB  *int     `json:"memory_mb,omitempty"`
+	StorageMB *int     `json:"storage_mb,omitempty"`
+}
+
+// Usage is what a namespace has allocated against its limits.
+type Usage struct {
+	CPU       float64 `json:"cpu"`
+	MemoryMB  int     `json:"memory_mb"`
+	StorageMB int     `json:"storage_mb"`
+}
+
+const (
+	limitCPUKey       = "namespaces.limit_cpu"
+	limitMemoryKey    = "namespaces.limit_memory_mb"
+	limitStorageKey   = "namespaces.limit_storage_mb"
+	userNamespacesKey = "namespaces.user_creation"
+	cpuEpsilon        = 1e-9
+)
+
+// validateLimitConfig checks a default limit's value: a number, 0 or more, and a whole
+// number of MB for memory and storage.
+func validateLimitConfig(key, raw string) error {
+	var v float64
+	if err := json.Unmarshal([]byte(raw), &v); err != nil || v < 0 || key != limitCPUKey && v != math.Trunc(v) {
+		msg := "Must be a whole number of MB, 0 or more."
+		if key == limitCPUKey {
+			msg = "Must be a number of vCPU, 0 or more."
+		}
+		return validation.Errors{"value": validation.NewError("validation_limit", msg)}
+	}
+	return nil
+}
+
+// configRaw reads a global platform_config value as raw JSON, or "" when it isn't set.
+func configRaw(app core.App, key string) string {
+	rec, err := app.FindFirstRecordByFilter("platform_config", "key = {:k} && scope = 'global'", dbx.Params{"k": key})
+	if err != nil {
+		return ""
+	}
+	return rec.GetString("value")
+}
+
+// configNumber reads a global platform_config value that is a number; ok is false when
+// it isn't set.
+func configNumber(app core.App, key string) (v float64, ok bool) {
+	return v, json.Unmarshal([]byte(configRaw(app, key)), &v) == nil
+}
+
+// userNamespacesAllowed reports whether users may create shared namespaces. Unset means yes.
+func userNamespacesAllowed(app core.App) bool {
+	var allowed bool
+	if err := json.Unmarshal([]byte(configRaw(app, userNamespacesKey)), &allowed); err != nil {
+		return true
+	}
+	return allowed
+}
+
+// namespaceLimitFields are a namespace's own limits: 0 uses the default, -1 allows none.
+var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb"}
+
+// namespaceLimits is a namespace's effective limits: the platform default, with the
+// namespace's own limit fields taking precedence one by one.
+func namespaceLimits(app core.App, ns *core.Record) Limits {
+	if ns.GetString("kind") == "system" {
+		return Limits{}
+	}
+	var l Limits
+	if v, ok := configNumber(app, limitCPUKey); ok {
+		l.CPU = &v
+	}
+	if v, ok := configNumber(app, limitMemoryKey); ok {
+		mem := int(v)
+		l.MemoryMB = &mem
+	}
+	if v, ok := configNumber(app, limitStorageKey); ok {
+		storage := int(v)
+		l.StorageMB = &storage
+	}
+	if v := ns.GetFloat("limit_cpu"); v != 0 {
+		cpu := max(v, 0)
+		l.CPU = &cpu
+	}
+	if v := ns.GetInt("limit_memory_mb"); v != 0 {
+		mem := max(v, 0)
+		l.MemoryMB = &mem
+	}
+	if v := ns.GetInt("limit_storage_mb"); v != 0 {
+		storage := max(v, 0)
+		l.StorageMB = &storage
+	}
+	return l
+}
+
+// validateNamespaceLimits refuses a limit field below 0 other than -1, such as -0.5.
+func validateNamespaceLimits(ns *core.Record) error {
+	for _, f := range namespaceLimitFields {
+		if v := ns.GetFloat(f); v < 0 && v != -1 {
+			return validation.Errors{f: validation.NewError("validation_limit", "Use 0 for the platform default, -1 for none, or a positive limit.")}
+		}
+	}
+	return nil
+}
+
+// namespaceUsage is what a namespace has allocated, leaving out one service and one volume
+// (the ones being changed, counted separately by the caller).
+func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume string) (Usage, error) {
+	var u Usage
+	var compute struct {
+		CPU    float64 `db:"cpu"`
+		Memory int     `db:"memory"`
+	}
+	err := app.DB().NewQuery(`
+		SELECT COALESCE(SUM(t.cpu * s.cell_count), 0) AS cpu, COALESCE(SUM(t.memory_mb * s.cell_count), 0) AS memory
+		FROM services s JOIN tiers t ON t.id = s.tier
+		WHERE s.namespace = {:ns} AND s.desired_state = 'running' AND s.id != {:svc}`).
+		Bind(dbx.Params{"ns": namespaceID, "svc": exceptService}).One(&compute)
+	if err != nil {
+		return u, err
+	}
+	var storage struct {
+		MB int `db:"mb"`
+	}
+	err = app.DB().NewQuery(`
+		SELECT COALESCE(SUM(size_mb), 0) AS mb FROM volumes
+		WHERE namespace = {:ns} AND desired_state != 'deleted' AND id != {:vol}`).
+		Bind(dbx.Params{"ns": namespaceID, "vol": exceptVolume}).One(&storage)
+	if err != nil {
+		return u, err
+	}
+	u.CPU, u.MemoryMB, u.StorageMB = compute.CPU, compute.Memory, storage.MB
+	return u, nil
+}
+
+// serviceAllocation is the CPU and memory a service takes from its namespace.
+func serviceAllocation(app core.App, svc *core.Record) (float64, int) {
+	if svc.GetString("desired_state") != "running" {
+		return 0, 0
+	}
+	tier, err := app.FindRecordById("tiers", svc.GetString("tier"))
+	if err != nil {
+		return 0, 0
+	}
+	cells := svc.GetInt("cell_count")
+	return tier.GetFloat("cpu") * float64(cells), tier.GetInt("memory_mb") * cells
+}
+
+// checkServiceLimits refuses a service change that adds CPU or memory beyond its
+// namespace's limits.
+func checkServiceLimits(app core.App, svc *core.Record) error {
+	cpu, mem := serviceAllocation(app, svc)
+	var oldCPU float64
+	var oldMem int
+	if !svc.IsNew() {
+		oldCPU, oldMem = serviceAllocation(app, svc.Original())
+	}
+	growsCPU, growsMem := cpu > oldCPU+cpuEpsilon, mem > oldMem
+	if !growsCPU && !growsMem {
+		return nil
+	}
+	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil {
+		return nil // validated elsewhere
+	}
+	limits := namespaceLimits(app, ns)
+	if limits.CPU == nil && limits.MemoryMB == nil {
+		return nil
+	}
+	used, err := namespaceUsage(app, ns.Id, svc.Id, "")
+	if err != nil {
+		return err
+	}
+	field := "tier"
+	switch {
+	case svc.IsNew():
+	case svc.GetInt("cell_count") != svc.Original().GetInt("cell_count"):
+		field = "cell_count"
+	case svc.GetString("desired_state") != svc.Original().GetString("desired_state"):
+		field = "desired_state"
+	}
+	if growsCPU && limits.CPU != nil && used.CPU+cpu > *limits.CPU+cpuEpsilon {
+		return validation.Errors{field: validation.NewError("validation_limit_cpu", fmt.Sprintf(
+			"This namespace can run %s vCPU in all, and its other running services use %s vCPU. This needs %s vCPU.",
+			formatCPU(*limits.CPU), formatCPU(used.CPU), formatCPU(cpu)))}
+	}
+	if growsMem && limits.MemoryMB != nil && used.MemoryMB+mem > *limits.MemoryMB {
+		return validation.Errors{field: validation.NewError("validation_limit_memory", fmt.Sprintf(
+			"This namespace can run %s of memory in all, and its other running services use %s. This needs %s.",
+			formatMB(*limits.MemoryMB), formatMB(used.MemoryMB), formatMB(mem)))}
+	}
+	return nil
+}
+
+// checkVolumeLimits refuses a new or grown volume beyond its namespace's storage limit.
+func checkVolumeLimits(app core.App, v *core.Record) error {
+	size := v.GetInt("size_mb")
+	if !v.IsNew() && size <= v.Original().GetInt("size_mb") {
+		return nil
+	}
+	ns, err := app.FindRecordById("namespaces", v.GetString("namespace"))
+	if err != nil {
+		return nil // validated elsewhere
+	}
+	limit := namespaceLimits(app, ns).StorageMB
+	if limit == nil {
+		return nil
+	}
+	used, err := namespaceUsage(app, ns.Id, "", v.Id)
+	if err != nil {
+		return err
+	}
+	if used.StorageMB+size > *limit {
+		return validation.Errors{"size_mb": validation.NewError("validation_limit_storage", fmt.Sprintf(
+			"This namespace can have %s of volumes in all, and its other volumes take %s.",
+			formatMB(*limit), formatMB(used.StorageMB)))}
+	}
+	return nil
+}
+
+func formatCPU(cpu float64) string {
+	return strconv.FormatFloat(cpu, 'f', -1, 64)
+}
+
+// formatMB is "512 MB", or "4 GB" when it's a whole number of gigabytes.
+func formatMB(mb int) string {
+	if mb >= 1024 && mb%1024 == 0 {
+		return strconv.Itoa(mb/1024) + " GB"
+	}
+	return strconv.Itoa(mb) + " MB"
+}
+
+// namespaceUsageHandler shows a namespace's members its limits and what it has allocated.
+func (p *Platform) namespaceUsageHandler(e *core.RequestEvent) error {
+	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
+	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), e.Auth.Id) {
+		return e.NotFoundError("Namespace not found.", nil)
+	}
+	used, err := namespaceUsage(e.App, ns.Id, "", "")
+	if err != nil {
+		return err
+	}
+	return e.JSON(200, map[string]any{"limits": namespaceLimits(e.App, ns), "used": used})
+}

@@ -54,7 +54,10 @@ func (p *Platform) bindEdges() {
 
 // info gives the console what it needs to show service URLs.
 func (p *Platform) info(e *core.RequestEvent) error {
-	return e.JSON(200, map[string]string{"services_domain": configString(e.App, "services.domain")})
+	return e.JSON(200, map[string]any{
+		"services_domain":    configString(e.App, "services.domain"),
+		"namespace_creation": userNamespacesAllowed(e.App),
+	})
 }
 
 // tlsAsk is Caddy's on-demand TLS permission check: 200 only for hostnames of web services.

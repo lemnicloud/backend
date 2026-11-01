@@ -35,6 +35,7 @@ func Register(app core.App) *Platform {
 		se.Router.GET("/api/platform/info", p.info).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/env", p.putEnv).Bind(apis.RequireAuth("users"))
+		se.Router.GET("/api/namespaces/{id}/usage", p.namespaceUsageHandler).Bind(apis.RequireAuth("users"))
 
 		internal := se.Router.Group("/internal")
 		internal.POST("/runners/register", p.registerRunner)
