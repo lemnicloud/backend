@@ -40,6 +40,9 @@ type ModelRuntime struct {
 	Private     bool   `json:"private"`
 	// Variables a service on this runtime must set. A secret one can't be stored in the clear.
 	RequiredEnvs map[string]RequiredEnv `json:"required_envs,omitempty"`
+	// Smallest tier a service on this runtime may use. Zero means no minimum.
+	MinCPU      float64 `json:"min_cpu,omitempty"`
+	MinMemoryMB int     `json:"min_memory_mb,omitempty"`
 }
 
 // modelRuntime is a runtime as users see it: its display name (or name), description and icon.
@@ -57,6 +60,8 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	if required, err := parseRequiredEnvs(r.GetString("required_envs")); err == nil && len(required) > 0 {
 		mr.RequiredEnvs = required
 	}
+	mr.MinCPU = r.GetFloat("min_cpu")
+	mr.MinMemoryMB = r.GetInt("min_memory_mb")
 	return mr
 }
 

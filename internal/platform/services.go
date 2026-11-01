@@ -3,6 +3,7 @@ package platform
 import (
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/pocketbase/dbx"
@@ -123,6 +124,9 @@ func (p *Platform) bindServices() {
 		if !slices.Contains(runtime.GetStringSlice("pools"), tier.GetString("pool")) {
 			return validation.Errors{"runtime": validation.NewError("validation_pool_mismatch", "This runtime isn't available in the tier's runner pool.")}
 		}
+		if msg := belowRuntimeMinimum(runtime, tier); msg != "" {
+			return validation.Errors{"tier": validation.NewError("validation_minimum", msg)}
+		}
 		return e.Next()
 	})
 
@@ -137,6 +141,25 @@ func validRepoURL(s string) bool {
 		return false
 	}
 	return strings.Trim(u.Path, "/") != "" && u.RawQuery == "" && u.Fragment == ""
+}
+
+// belowRuntimeMinimum reports when a tier is smaller than the runtime requires.
+// A zero minimum means that resource is not limited.
+func belowRuntimeMinimum(runtime, tier *core.Record) string {
+	minCPU, minMem := runtime.GetFloat("min_cpu"), runtime.GetInt("min_memory_mb")
+	shortCPU := minCPU > 0 && tier.GetFloat("cpu")+1e-9 < minCPU
+	shortMem := minMem > 0 && tier.GetInt("memory_mb") < minMem
+	if !shortCPU && !shortMem {
+		return ""
+	}
+	var parts []string
+	if minCPU > 0 {
+		parts = append(parts, strconv.FormatFloat(minCPU, 'f', -1, 64)+" CPU")
+	}
+	if minMem > 0 {
+		parts = append(parts, strconv.Itoa(minMem)+" MB")
+	}
+	return "This runtime needs at least " + strings.Join(parts, " and ") + "."
 }
 
 // hasPort reports whether a service type listens on a port: web services publicly, private

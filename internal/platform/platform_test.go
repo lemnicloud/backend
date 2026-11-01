@@ -712,6 +712,34 @@ func TestRetireUnusedRuntimeVersions(t *testing.T) {
 	}
 }
 
+func TestRuntimeMinimum(t *testing.T) {
+	app := newApp(t)
+	svc, _, _ := deployFixture(t, app, 1)
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := rt.GetString("definition_hash")
+	rt.Set("min_cpu", 0.5)
+	rt.Set("min_memory_mb", 512)
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	if rt.GetString("definition_hash") != hash {
+		t.Fatal("a minimum changed the runtime definition")
+	}
+	svc, _ = app.FindRecordById("services", svc.Id)
+	if err := app.Save(svc); err == nil || !strings.Contains(err.Error(), "0.5 CPU and 512 MB") {
+		t.Fatalf("small tier accepted: %v", err)
+	}
+	current, _ := app.FindRecordById("tiers", svc.GetString("tier"))
+	big := mustCreate(t, app, "tiers", map[string]any{"name": "ax2", "pool": current.GetString("pool"), "cpu": 1, "memory_mb": 1024, "enabled": true, "public": true})
+	svc.Set("tier", big.Id)
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWeeklyRuntimeRebuild(t *testing.T) {
 	app := newApp(t)
 	var job interface{ Run() }
