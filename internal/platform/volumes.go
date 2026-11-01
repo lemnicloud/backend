@@ -45,7 +45,7 @@ func (p *Platform) bindVolumes() {
 		if e.Record.GetString("runner") == "" {
 			runner, err := runnerForVolume(e.App, e.Record.GetString("pool"))
 			if err != nil {
-				return validation.Errors{"pool": validation.NewError("validation_no_runner", "This model has no machine available for volumes yet.")}
+				return validation.Errors{"pool": validation.NewError("validation_no_runner", "There's no machine available for volumes here yet.")}
 			}
 			e.Record.Set("runner", runner.Id)
 		}
@@ -126,8 +126,8 @@ func validateVolume(app core.App, v *core.Record) error {
 	if err != nil || svc.GetString("namespace") != v.GetString("namespace") {
 		return validation.Errors{"service": validation.NewError("validation_service", "Pick a service in this volume's namespace.")}
 	}
-	if tier, err := app.FindRecordById("tiers", svc.GetString("tier")); err != nil || tier.GetString("pool") != v.GetString("pool") {
-		return validation.Errors{"service": validation.NewError("validation_model", "The service runs on a different model than this volume.")}
+	if tier, err := app.FindRecordById("tiers", svc.GetString("tier")); err != nil || tierPool(app, tier) != v.GetString("pool") {
+		return validation.Errors{"service": validation.NewError("validation_model", "The service runs on different machines than this volume.")}
 	}
 	if svc.GetInt("cell_count") > 1 {
 		return validation.Errors{"service": validation.NewError("validation_cells", "A service with a volume runs one cell. Scale "+svc.GetString("name")+" to one cell first.")}

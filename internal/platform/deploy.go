@@ -42,7 +42,7 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
-	pool := tier.GetString("pool")
+	pool := tierPool(e.App, tier)
 	rv, err := latestReadyRuntimeVersion(e.App, svc.GetString("runtime"), pool)
 	if err != nil {
 		return e.BadRequestError("The service's runtime isn't built for this pool yet.", nil)

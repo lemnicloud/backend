@@ -104,8 +104,8 @@ func (p *Platform) bindServices() {
 				}
 				if r.GetString("tier") != r.Original().GetString("tier") {
 					if newTier, err := e.App.FindRecordById("tiers", r.GetString("tier")); err == nil {
-						if oldTier, err := e.App.FindRecordById("tiers", r.Original().GetString("tier")); err == nil && newTier.GetString("pool") != oldTier.GetString("pool") {
-							return validation.Errors{"tier": validation.NewError("validation_model", "This service's volumes live on its current model. Pick a tier of that model.")}
+						if oldTier, err := e.App.FindRecordById("tiers", r.Original().GetString("tier")); err == nil && tierPool(e.App, newTier) != tierPool(e.App, oldTier) {
+							return validation.Errors{"tier": validation.NewError("validation_model", "This service's volumes stay on the machines it runs on now. Pick a tier in a group on the same machines.")}
 						}
 					}
 				}
@@ -121,7 +121,7 @@ func (p *Platform) bindServices() {
 			return validation.Errors{"runtime": validation.NewError("validation_unavailable", "This runtime isn't available.")}
 		}
 		// The runtime must be built for the pool the tier runs on.
-		if !slices.Contains(runtime.GetStringSlice("pools"), tier.GetString("pool")) {
+		if !slices.Contains(runtime.GetStringSlice("pools"), tierPool(e.App, tier)) {
 			return validation.Errors{"runtime": validation.NewError("validation_pool_mismatch", "This runtime isn't available in the tier's runner pool.")}
 		}
 		if msg := belowRuntimeMinimum(runtime, tier); msg != "" {

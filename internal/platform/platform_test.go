@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -33,6 +34,12 @@ func newApp(t testing.TB) *tests.TestApp {
 
 func create(t testing.TB, app core.App, collection string, fields map[string]any) (*core.Record, error) {
 	t.Helper()
+	// Tests say which runner pool a tier is on; each pool gets one tier group for its tiers.
+	if pool, ok := fields["pool"].(string); ok && collection == "tiers" {
+		fields = maps.Clone(fields)
+		delete(fields, "pool")
+		fields["group"] = poolGroup(t, app, pool).Id
+	}
 	col, err := app.FindCollectionByNameOrId(collection)
 	if err != nil {
 		t.Fatal(err)
@@ -42,6 +49,15 @@ func create(t testing.TB, app core.App, collection string, fields map[string]any
 		r.Set(k, v)
 	}
 	return r, app.Save(r)
+}
+
+// poolGroup is the tier group tests use for a runner pool's tiers, created on first use.
+func poolGroup(t testing.TB, app core.App, pool string) *core.Record {
+	t.Helper()
+	if g, err := app.FindFirstRecordByData("tier_groups", "pool", pool); err == nil {
+		return g
+	}
+	return mustCreate(t, app, "tier_groups", map[string]any{"name": "g" + pool, "pool": pool})
 }
 
 func mustCreate(t testing.TB, app core.App, collection string, fields map[string]any) *core.Record {
@@ -779,7 +795,7 @@ func TestRuntimeMinimum(t *testing.T) {
 		t.Fatalf("small tier accepted: %v", err)
 	}
 	current, _ := app.FindRecordById("tiers", svc.GetString("tier"))
-	big := mustCreate(t, app, "tiers", map[string]any{"name": "ax2", "pool": current.GetString("pool"), "cpu": 1, "memory_mb": 1024, "enabled": true, "public": true})
+	big := mustCreate(t, app, "tiers", map[string]any{"name": "ax2", "pool": tierPool(app, current), "cpu": 1, "memory_mb": 1024, "enabled": true, "public": true})
 	svc.Set("tier", big.Id)
 	if err := app.Save(svc); err != nil {
 		t.Fatal(err)
@@ -942,38 +958,127 @@ func TestRepoURLs(t *testing.T) {
 
 func TestModels(t *testing.T) {
 	headers := map[string]string{}
-	scenario := tests.ApiScenario{
-		Name:   "models list pools with tiers and runtimes, without pool internals",
-		Method: http.MethodGet,
-		URL:    "/api/platform/models",
-		TestAppFactory: func(t testing.TB) *tests.TestApp {
-			app := newApp(t)
-			newUser(t, app, "erin")
-			std := mustCreate(t, app, "runner_pools", map[string]any{"name": "x86-64", "display_name": "Standard", "description": "General purpose", "cpu_overcommit": 4, "memory_overcommit": 1, "sort_order": 1})
-			arm := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1, "sort_order": 2})
-			empty := mustCreate(t, app, "runner_pools", map[string]any{"name": "empty", "cpu_overcommit": 1, "memory_overcommit": 1})
-			mustCreate(t, app, "tiers", map[string]any{"name": "x2", "pool": std.Id, "cpu": 0.5, "memory_mb": 512, "enabled": true, "public": true, "sort_order": 2})
-			mustCreate(t, app, "tiers", map[string]any{"name": "x1", "pool": std.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "sort_order": 1})
-			mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": arm.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
-			mustCreate(t, app, "tiers", map[string]any{"name": "hidden", "pool": empty.Id, "cpu": 1, "memory_mb": 1024, "enabled": true, "public": false})
-			mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{std.Id, arm.Id, empty.Id}, "enabled": true, "sort_order": 2})
-			icon, err := filesystem.NewFileFromBytes([]byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), "node.svg")
-			if err != nil {
-				t.Fatal(err)
-			}
-			mustCreate(t, app, "runtimes", map[string]any{"name": "node24", "display_name": "Node.js", "description": "Node.js 24 with npm", "example_entrypoint": "node server.js",
-				"required_envs": map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "description": "Superuser password"}},
-				"icon":          icon, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"node24"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 1})
-			headers["Authorization"] = userToken(t, app, "erin")
-			return app
-		},
-		Headers:            headers,
-		ExpectedStatus:     200,
-		ExpectedContent:    []string{`"name":"Standard"`, `"description":"General purpose"`, `"name":"aarch64"`, `"name":"x1"`, `"name":"Node.js"`, `"description":"Node.js 24 with npm"`, `"icon":"/api/files/`, `node`, `"example_entrypoint":"node server.js"`, `"required_envs":{"POSTGRES_PASSWORD":{"secret":true,"description":"Superuser password"}}`},
-		NotExpectedContent: []string{`"name":"empty"`, `overcommit`, `"arch"`, `"name":"hidden"`},
-		AfterTestFunc:      func(t testing.TB, app *tests.TestApp, res *http.Response) {},
+	var std *core.Record
+	factory := func(t testing.TB) *tests.TestApp {
+		app := newApp(t)
+		newUser(t, app, "erin")
+		std = mustCreate(t, app, "runner_pools", map[string]any{"name": "x86-64", "cpu_overcommit": 4, "memory_overcommit": 1})
+		arm := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+		empty := mustCreate(t, app, "runner_pools", map[string]any{"name": "empty", "cpu_overcommit": 1, "memory_overcommit": 1})
+		// Two groups share the x86-64 pool: general-purpose and storage-dedicated tiers.
+		general := mustCreate(t, app, "tier_groups", map[string]any{"name": "general", "display_name": "Standard", "description": "General purpose", "pool": std.Id, "sort_order": 1})
+		storage := mustCreate(t, app, "tier_groups", map[string]any{"name": "storage", "display_name": "Storage", "description": "Fast disks", "pool": std.Id, "sort_order": 2})
+		armGroup := mustCreate(t, app, "tier_groups", map[string]any{"name": "arm", "pool": arm.Id, "sort_order": 3})
+		hidden := mustCreate(t, app, "tier_groups", map[string]any{"name": "hidden-group", "pool": empty.Id})
+		mustCreate(t, app, "tiers", map[string]any{"name": "x2", "group": general.Id, "cpu": 0.5, "memory_mb": 512, "enabled": true, "public": true, "sort_order": 2})
+		mustCreate(t, app, "tiers", map[string]any{"name": "x1", "group": general.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "sort_order": 1})
+		mustCreate(t, app, "tiers", map[string]any{"name": "s1", "group": storage.Id, "cpu": 0.25, "memory_mb": 256, "disk_write_mbps": 200, "enabled": true, "public": true})
+		mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "group": armGroup.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
+		mustCreate(t, app, "tiers", map[string]any{"name": "hidden", "group": hidden.Id, "cpu": 1, "memory_mb": 1024, "enabled": true, "public": false})
+		mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{std.Id, arm.Id, empty.Id}, "enabled": true, "sort_order": 2})
+		icon, err := filesystem.NewFileFromBytes([]byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), "node.svg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustCreate(t, app, "runtimes", map[string]any{"name": "node24", "display_name": "Node.js", "description": "Node.js 24 with npm", "example_entrypoint": "node server.js",
+			"required_envs": map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "description": "Superuser password"}},
+			"icon":          icon, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"node24"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 1})
+		headers["Authorization"] = userToken(t, app, "erin")
+		return app
 	}
-	scenario.Test(t)
+	scenarios := []tests.ApiScenario{
+		{
+			Name:           "models are tier groups with their tiers and runtimes, without pool internals",
+			Method:         http.MethodGet,
+			URL:            "/api/platform/models",
+			TestAppFactory: factory,
+			Headers:        headers,
+			ExpectedStatus: 200,
+			ExpectedContent: []string{`"name":"Standard"`, `"description":"General purpose"`, `"name":"Storage"`, `"name":"s1"`, `"disk_write_mbps":200`, `"name":"arm"`, `"name":"x1"`,
+				`"name":"Node.js"`, `"description":"Node.js 24 with npm"`, `"icon":"/api/files/`, `"example_entrypoint":"node server.js"`,
+				`"required_envs":{"POSTGRES_PASSWORD":{"secret":true,"description":"Superuser password"}}`},
+			NotExpectedContent: []string{`"name":"hidden-group"`, `"name":"hidden"`, `overcommit`, `"name":"x86-64"`, `"name":"empty"`},
+			AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
+				var models []Model
+				if err := json.NewDecoder(res.Body).Decode(&models); err != nil {
+					t.Fatal(err)
+				}
+				var names []string
+				for _, m := range models {
+					names = append(names, m.Name)
+					if (m.Name == "Standard" || m.Name == "Storage") && m.Pool != std.Id {
+						t.Errorf("%s is on pool %s, want %s", m.Name, m.Pool, std.Id)
+					}
+				}
+				if !slices.Equal(names, []string{"Standard", "Storage", "arm"}) {
+					t.Errorf("models = %v, want the three groups with public tiers, in order", names)
+				}
+			},
+		},
+		{
+			Name:            "users can read tier groups",
+			Method:          http.MethodGet,
+			URL:             "/api/collections/tier_groups/records?sort=sort_order",
+			TestAppFactory:  factory,
+			Headers:         headers,
+			ExpectedStatus:  200,
+			ExpectedContent: []string{`"totalItems":4`, `"display_name":"Standard"`},
+		},
+		{
+			Name:            "but not runner pools",
+			Method:          http.MethodGet,
+			URL:             "/api/collections/runner_pools/records",
+			TestAppFactory:  factory,
+			Headers:         headers,
+			ExpectedStatus:  403,
+			ExpectedContent: []string{"Only superusers"},
+		},
+	}
+	for _, s := range scenarios {
+		s.Test(t)
+	}
+}
+
+func TestTierGroups(t *testing.T) {
+	app := newApp(t)
+	svc, _, _ := deployFixture(t, app, 1)
+	tier, _ := app.FindRecordById("tiers", svc.GetString("tier"))
+	group, _ := app.FindRecordById("tier_groups", tier.GetString("group"))
+	if tierPool(app, tier) == "" || tierPool(app, tier) != group.GetString("pool") {
+		t.Fatalf("tier pool = %q, want its group's %q", tierPool(app, tier), group.GetString("pool"))
+	}
+	if _, err := create(t, app, "tiers", map[string]any{"name": "orphan", "cpu": 1, "memory_mb": 512, "enabled": true}); err == nil {
+		t.Fatal("a tier without a group was saved")
+	}
+
+	// A second group on the same pool: a service with a volume can move to its tiers.
+	storage := mustCreate(t, app, "tier_groups", map[string]any{"name": "storage", "pool": group.GetString("pool")})
+	big := mustCreate(t, app, "tiers", map[string]any{"name": "s1", "group": storage.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
+	other := mustCreate(t, app, "runner_pools", map[string]any{"name": "other", "cpu_overcommit": 1, "memory_overcommit": 1})
+	elsewhere := mustCreate(t, app, "tiers", map[string]any{"name": "o1", "pool": other.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
+	runner, _ := app.FindFirstRecordByData("runners", "pool", group.GetString("pool"))
+	runner.Set("last_heartbeat", types.NowDateTime())
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	mustCreate(t, app, "volumes", map[string]any{"namespace": svc.GetString("namespace"), "name": "data", "pool": group.GetString("pool"), "size_mb": 512, "service": svc.Id, "mount_path": "data"})
+	move := func(tierID string) error {
+		s, _ := app.FindRecordById("services", svc.Id)
+		s.Set("tier", tierID)
+		return app.Save(s)
+	}
+	if err := move(elsewhere.Id); err == nil {
+		t.Fatal("a service with a volume moved to a tier on another pool")
+	}
+	if err := move(big.Id); err != nil {
+		t.Fatalf("moving to a group on the same pool: %v", err)
+	}
+
+	// A group with tiers can't move to another pool.
+	storage.Set("pool", other.Id)
+	if err := app.Save(storage); err == nil {
+		t.Fatal("a group with tiers changed pool")
+	}
 }
 
 func TestNetworkRanges(t *testing.T) {
@@ -1279,7 +1384,7 @@ func TestVolumes(t *testing.T) {
 	setCellState(t, app, old[0], "running", "100.96.1.3")
 
 	// A new volume is placed on a runner of its model, detached.
-	vol := mustCreate(t, app, "volumes", map[string]any{"namespace": ns, "name": "data", "pool": tier.GetString("pool"), "size_mb": 1024})
+	vol := mustCreate(t, app, "volumes", map[string]any{"namespace": ns, "name": "data", "pool": tierPool(app, tier), "size_mb": 1024})
 	vol, _ = app.FindRecordById("volumes", vol.Id)
 	if vol.GetString("runner") != runner.Id || vol.GetString("desired_state") != "present" || vol.GetString("status") != "pending" {
 		t.Fatalf("new volume = %v", vol.FieldsData())
@@ -1335,7 +1440,7 @@ func TestVolumes(t *testing.T) {
 	if err := app.Save(svc); err == nil {
 		t.Error("a service with a volume scaled to two cells")
 	}
-	if _, err := create(t, app, "volumes", map[string]any{"namespace": ns, "name": "nested", "pool": tier.GetString("pool"), "size_mb": 64, "service": svc.Id, "mount_path": "uploads/thumbs"}); err == nil {
+	if _, err := create(t, app, "volumes", map[string]any{"namespace": ns, "name": "nested", "pool": tierPool(app, tier), "size_mb": 64, "service": svc.Id, "mount_path": "uploads/thumbs"}); err == nil {
 		t.Error("a volume nested in another was attached")
 	}
 	vol, _ = app.FindRecordById("volumes", vol.Id)
@@ -1444,7 +1549,7 @@ func TestApplications(t *testing.T) {
 	tier, _ := app.FindRecordById("tiers", web.GetString("tier"))
 	pg := mustCreate(t, app, "runtimes", map[string]any{"name": "postgres", "display_name": "PostgreSQL", "application": true,
 		"entrypoint": "/usr/local/bin/angel-postgres", "default_port": 5432, "private": true,
-		"base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"postgresql18-server"}, "pools": []string{tier.GetString("pool")}, "enabled": true})
+		"base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"postgresql18-server"}, "pools": []string{tierPool(app, tier)}, "enabled": true})
 	v, _ := app.FindFirstRecordByData("runtime_versions", "runtime", pg.Id)
 	v.Set("status", "ready")
 	if err := app.Save(v); err != nil {

@@ -27,6 +27,7 @@ func Register(app core.App) *Platform {
 	p.bindVolumes()
 	p.bindRuntimes()
 	p.bindPlatformConfig()
+	p.bindTierGroups()
 	p.bindDeploys()
 	p.bindEdges()
 

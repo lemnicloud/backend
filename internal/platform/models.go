@@ -8,12 +8,15 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// Model is a runner pool as users see it: a name, a description, and what can run on it.
-// Pool internals (architecture, overcommit) stay with operators.
+// Model is a tier group as users see it: a name, a description, its tiers, and the runtimes
+// built for the runner pool it's on. Pool internals (architecture, overcommit) stay with
+// operators; the pool's id is there because a volume can only attach to a service whose
+// tier runs on the volume's pool.
 type Model struct {
 	ID          string         `json:"id"`
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
+	Pool        string         `json:"pool"`
 	Tiers       []ModelTier    `json:"tiers"`
 	Runtimes    []ModelRuntime `json:"runtimes"`
 }
@@ -68,10 +71,10 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	return mr
 }
 
-// models lists the pools a user can deploy to: those with at least one enabled public tier
-// and one enabled runtime built for them.
+// models lists the tier groups a user can deploy to: those with at least one enabled public
+// tier and one enabled runtime built for their pool.
 func (p *Platform) models(e *core.RequestEvent) error {
-	pools, err := e.App.FindAllRecords("runner_pools")
+	groups, err := e.App.FindAllRecords("tier_groups")
 	if err != nil {
 		return err
 	}
@@ -90,7 +93,13 @@ func (p *Platform) models(e *core.RequestEvent) error {
 		}
 		return a.GetInt("memory_mb") < b.GetInt("memory_mb")
 	})
-	sort.SliceStable(pools, func(i, j int) bool { return pools[i].GetInt("sort_order") < pools[j].GetInt("sort_order") })
+	sort.SliceStable(groups, func(i, j int) bool {
+		a, b := groups[i], groups[j]
+		if a.GetInt("sort_order") != b.GetInt("sort_order") {
+			return a.GetInt("sort_order") < b.GetInt("sort_order")
+		}
+		return a.GetString("name") < b.GetString("name")
+	})
 	sort.SliceStable(runtimes, func(i, j int) bool {
 		a, b := runtimes[i], runtimes[j]
 		if a.GetInt("sort_order") != b.GetInt("sort_order") {
@@ -100,13 +109,14 @@ func (p *Platform) models(e *core.RequestEvent) error {
 	})
 
 	out := []Model{}
-	for _, pool := range pools {
-		m := Model{ID: pool.Id, Name: pool.GetString("display_name"), Description: pool.GetString("description"), Tiers: []ModelTier{}, Runtimes: []ModelRuntime{}}
+	for _, g := range groups {
+		pool := g.GetString("pool")
+		m := Model{ID: g.Id, Name: g.GetString("display_name"), Description: g.GetString("description"), Pool: pool, Tiers: []ModelTier{}, Runtimes: []ModelRuntime{}}
 		if m.Name == "" {
-			m.Name = pool.GetString("name")
+			m.Name = g.GetString("name")
 		}
 		for _, t := range tiers {
-			if t.GetString("pool") == pool.Id {
+			if t.GetString("group") == g.Id {
 				m.Tiers = append(m.Tiers, ModelTier{
 					ID: t.Id, Name: t.GetString("name"), CPU: t.GetFloat("cpu"), MemoryMB: t.GetInt("memory_mb"),
 					DiskReadMBps: t.GetInt("disk_read_mbps"), DiskWriteMBps: t.GetInt("disk_write_mbps"),
@@ -114,7 +124,7 @@ func (p *Platform) models(e *core.RequestEvent) error {
 			}
 		}
 		for _, r := range runtimes {
-			if slices.Contains(r.GetStringSlice("pools"), pool.Id) {
+			if slices.Contains(r.GetStringSlice("pools"), pool) {
 				m.Runtimes = append(m.Runtimes, modelRuntime(r))
 			}
 		}
