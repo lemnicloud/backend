@@ -13,6 +13,7 @@ import (
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
+	"github.com/pocketbase/pocketbase/tools/filesystem"
 
 	"angelcloud/backend/api"
 	_ "angelcloud/backend/internal/migrations"
@@ -671,13 +672,19 @@ func TestModels(t *testing.T) {
 			mustCreate(t, app, "tiers", map[string]any{"name": "x1", "pool": std.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "sort_order": 1})
 			mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": arm.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
 			mustCreate(t, app, "tiers", map[string]any{"name": "hidden", "pool": empty.Id, "cpu": 1, "memory_mb": 1024, "enabled": true, "public": false})
-			mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{std.Id, arm.Id, empty.Id}, "enabled": true})
+			mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{std.Id, arm.Id, empty.Id}, "enabled": true, "sort_order": 2})
+			icon, err := filesystem.NewFileFromBytes([]byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), "node.svg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustCreate(t, app, "runtimes", map[string]any{"name": "node24", "display_name": "Node.js", "description": "Node.js 24 with npm",
+				"icon": icon, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"node24"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 1})
 			headers["Authorization"] = userToken(t, app, "erin")
 			return app
 		},
 		Headers:            headers,
 		ExpectedStatus:     200,
-		ExpectedContent:    []string{`"name":"Standard"`, `"description":"General purpose"`, `"name":"aarch64"`, `"name":"x1"`},
+		ExpectedContent:    []string{`"name":"Standard"`, `"description":"General purpose"`, `"name":"aarch64"`, `"name":"x1"`, `"name":"Node.js"`, `"description":"Node.js 24 with npm"`, `"icon":"/api/files/`, `node`},
 		NotExpectedContent: []string{`"name":"empty"`, `overcommit`, `"arch"`, `"name":"hidden"`},
 		AfterTestFunc:      func(t testing.TB, app *tests.TestApp, res *http.Response) {},
 	}
@@ -937,4 +944,22 @@ func TestMemoryOversell(t *testing.T) {
 			}
 		},
 	}).Test(t)
+}
+
+// A runtime's display name, description, icon and order are presentation only: editing them
+// never queues a new build.
+func TestRuntimePresentationDoesNotRebuild(t *testing.T) {
+	app := newApp(t)
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "p", "cpu_overcommit": 1, "memory_overcommit": 1})
+	rt := mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true})
+	rt, _ = app.FindRecordById("runtimes", rt.Id)
+	rt.Set("display_name", "Static binary")
+	rt.Set("description", "Bring a self-contained binary")
+	rt.Set("sort_order", 5)
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := countWhere(app, "runtime_versions", dbx.HashExp{"runtime": rt.Id}); n != 1 {
+		t.Errorf("runtime versions = %d, want 1: presentation changes must not queue a build", n)
+	}
 }

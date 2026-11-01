@@ -26,8 +26,22 @@ type ModelTier struct {
 }
 
 type ModelRuntime struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Icon        string `json:"icon"` // URL path of the uploaded icon, or "" for the console's default
+}
+
+// modelRuntime is a runtime as users see it: its display name (or name), description and icon.
+func modelRuntime(r *core.Record) ModelRuntime {
+	mr := ModelRuntime{ID: r.Id, Name: r.GetString("display_name"), Description: r.GetString("description")}
+	if mr.Name == "" {
+		mr.Name = r.GetString("name")
+	}
+	if icon := r.GetString("icon"); icon != "" {
+		mr.Icon = "/api/files/" + r.BaseFilesPath() + "/" + icon
+	}
+	return mr
 }
 
 // models lists the pools a user can deploy to: those with at least one enabled public tier
@@ -53,6 +67,13 @@ func (p *Platform) models(e *core.RequestEvent) error {
 		return a.GetInt("memory_mb") < b.GetInt("memory_mb")
 	})
 	sort.SliceStable(pools, func(i, j int) bool { return pools[i].GetInt("sort_order") < pools[j].GetInt("sort_order") })
+	sort.SliceStable(runtimes, func(i, j int) bool {
+		a, b := runtimes[i], runtimes[j]
+		if a.GetInt("sort_order") != b.GetInt("sort_order") {
+			return a.GetInt("sort_order") < b.GetInt("sort_order")
+		}
+		return a.GetString("name") < b.GetString("name")
+	})
 
 	out := []Model{}
 	for _, pool := range pools {
@@ -67,7 +88,7 @@ func (p *Platform) models(e *core.RequestEvent) error {
 		}
 		for _, r := range runtimes {
 			if slices.Contains(r.GetStringSlice("pools"), pool.Id) {
-				m.Runtimes = append(m.Runtimes, ModelRuntime{ID: r.Id, Name: r.GetString("name")})
+				m.Runtimes = append(m.Runtimes, modelRuntime(r))
 			}
 		}
 		if len(m.Tiers) > 0 && len(m.Runtimes) > 0 {
