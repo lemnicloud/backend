@@ -2,6 +2,7 @@ package platform
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -878,5 +879,37 @@ func TestEdgeWildcardDNS(t *testing.T) {
 	}
 	if !coveredBy("console.in.angelcloud.example", "in.angelcloud.example") || coveredBy("a.b.in.angelcloud.example", "in.angelcloud.example") {
 		t.Error("coveredBy")
+	}
+}
+
+// Recording an edge's status after a push must not wake the edge reconciler, or it pushes
+// again at once, forever.
+func TestEdgeStatusDoesNotWakeReconciler(t *testing.T) {
+	app, err := tests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Cleanup)
+	p := Register(app)
+	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge1", "admin_url": "http://127.0.0.1:2019"})
+	woke := p.notifier.wait()
+	if err := recordEdgeStatus(app, edge.Id, 7, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-woke:
+		t.Fatal("recording edge status woke the reconciler")
+	default:
+	}
+	edge, _ = app.FindRecordById("edges", edge.Id)
+	if edge.GetInt("applied_revision") != 7 || edge.GetDateTime("last_contact").IsZero() || edge.GetString("last_error") != "" {
+		t.Errorf("edge status = %v", edge.FieldsData())
+	}
+	if err := recordEdgeStatus(app, edge.Id, 8, errors.New("caddy /load: 400")); err != nil {
+		t.Fatal(err)
+	}
+	edge, _ = app.FindRecordById("edges", edge.Id)
+	if edge.GetInt("applied_revision") != 7 || edge.GetString("last_error") != "caddy /load: 400" {
+		t.Errorf("a failed push should keep the last applied revision and record the error: %v", edge.FieldsData())
 	}
 }

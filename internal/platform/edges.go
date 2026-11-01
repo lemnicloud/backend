@@ -100,20 +100,27 @@ func (p *Platform) reconcileEdges(ctx context.Context) {
 		if err == nil {
 			err = loadCaddyConfig(ctx, edge.GetString("admin_url"), cfg)
 		}
-		edge, ferr := p.app.FindRecordById("edges", edge.Id)
-		if ferr != nil {
-			continue
-		}
-		edge.Set("last_contact", types.NowDateTime())
 		if err != nil {
-			edge.Set("last_error", err.Error())
 			p.app.Logger().Warn("pushing edge config", "edge", edge.GetString("name"), "error", err)
-		} else {
-			edge.Set("last_error", "")
-			edge.Set("applied_revision", rev)
 		}
-		_ = p.app.Save(edge)
+		if serr := recordEdgeStatus(p.app, edge.Id, rev, err); serr != nil {
+			p.app.Logger().Warn("recording edge status", "edge", edge.GetString("name"), "error", serr)
+		}
 	}
+}
+
+// recordEdgeStatus writes an edge's last contact, error and applied revision straight to the
+// table. Saving the record would run the record hooks, whose change notification wakes the
+// reconciler again: a push, a status save, a wake-up and another push, as fast as Caddy answers.
+func recordEdgeStatus(app core.App, id string, rev int64, pushErr error) error {
+	cols := dbx.Params{"last_contact": types.NowDateTime().String(), "last_error": ""}
+	if pushErr != nil {
+		cols["last_error"] = pushErr.Error()
+	} else {
+		cols["applied_revision"] = rev
+	}
+	_, err := app.DB().Update("edges", cols, dbx.HashExp{"id": id}).Execute()
+	return err
 }
 
 // loadCaddyConfig replaces Caddy's whole config through its admin API.
