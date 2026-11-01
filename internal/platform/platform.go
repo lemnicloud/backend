@@ -27,6 +27,7 @@ func Register(app core.App) *Platform {
 	p.bindRuntimes()
 	p.bindPlatformConfig()
 	p.bindDeploys()
+	p.bindEdges()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		se.Router.POST("/api/services/{id}/deploy", p.deploy).Bind(apis.RequireAuth("users"))

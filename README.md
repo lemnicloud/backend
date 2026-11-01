@@ -22,6 +22,14 @@ go run . serve --http 127.0.0.1:8090
 
 The PocketBase dashboard is at `/_/`; the platform's operator collections (pools, tiers, runtimes, join tokens) are edited there for now.
 
+## Deploy with Ansible
+
+On a host managed with per-service playbooks under `/data/srv/apps`, use [`deploy/angelcloud-backend.service/`](deploy/angelcloud-backend.service/ansible.yaml): copy the folder there, add the binary to `bin/` and the console build to `www/console/`, and run its `ansible.yaml`. It installs the `angelcloud_backend` service (port 3000 on all interfaces; keep it closed to the outside in pf), with data in `data/pb/` and logs in `/data/log/angelcloud/`. A new binary restarts the service, which runs migrations. Create the operator account once by hand:
+
+```sh
+bin/angelcloud-backend superuser upsert you@example.com '<password>' --dir data/pb
+```
+
 ## Internal API
 
 | Endpoint | Auth | Purpose |

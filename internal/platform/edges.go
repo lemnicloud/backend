@@ -10,10 +10,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/pocketbase/dbx"
+	validation "github.com/pocketbase/ozzo-validation/v4"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
 )
@@ -25,6 +27,30 @@ var (
 
 // How often every edge is re-pushed even without a revision change, to undo drift.
 const edgeResync = 30 * time.Second
+
+func (p *Platform) bindEdges() {
+	// Credentials for the DNS challenge live on the edge host, never in the database: any
+	// secret-looking setting must be an environment placeholder such as {env.CLOUDFLARE_API_TOKEN}.
+	p.app.OnRecordValidate("edges").BindFunc(func(e *core.RecordEvent) error {
+		raw := e.Record.GetString("tls_dns_provider")
+		if raw == "" || raw == "null" {
+			return e.Next()
+		}
+		var provider map[string]any
+		if err := json.Unmarshal([]byte(raw), &provider); err != nil || provider["name"] == nil {
+			return validation.Errors{"tls_dns_provider": validation.NewError("validation_dns_provider", "Use a Caddy DNS provider config with a \"name\".")}
+		}
+		for k, v := range provider {
+			s, _ := v.(string)
+			lk := strings.ToLower(k)
+			secret := strings.Contains(lk, "token") || strings.Contains(lk, "secret") || strings.Contains(lk, "key") || strings.Contains(lk, "password")
+			if secret && !(strings.HasPrefix(s, "{env.") && strings.HasSuffix(s, "}")) {
+				return validation.Errors{"tls_dns_provider": validation.NewError("validation_secret", k+" must be an environment placeholder like {env.CLOUDFLARE_API_TOKEN}; keep the secret on the edge host.")}
+			}
+		}
+		return e.Next()
+	})
+}
 
 // info gives the console what it needs to show service URLs.
 func (p *Platform) info(e *core.RequestEvent) error {
@@ -173,9 +199,16 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			"terminal": true,
 		})
 	}
-	routes = append(routes, map[string]any{
-		"handle": []any{map[string]any{"handler": "static_response", "status_code": 404, "body": "no such service\n"}},
-	})
+	// The console, on its own hostname. It comes first, so no service name can shadow it.
+	consoleHost := configString(app, "console.host")
+	if upstream := edge.GetString("console_upstream"); consoleHost != "" && upstream != "" {
+		routes = append([]any{map[string]any{
+			"@id":      "console",
+			"match":    []any{map[string]any{"host": []string{consoleHost}}},
+			"handle":   []any{map[string]any{"handler": "reverse_proxy", "upstreams": []any{map[string]string{"dial": upstream}}}},
+			"terminal": true,
+		}}, routes...)
+	}
 
 	admin := map[string]any{"listen": "127.0.0.1:2019"}
 	if raw := edge.GetString("admin_block"); raw != "" && raw != "null" {
@@ -185,22 +218,60 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		}
 	}
 
+	notFound := map[string]any{
+		"handle": []any{map[string]any{"handler": "static_response", "status_code": 404, "body": "no such service\n"}},
+	}
+
 	servers := map[string]any{
 		// Plain HTTP on :80 serves the same routes, for clients that don't trust the internal CA.
 		"http": map[string]any{
 			"listen":          []string{":80"},
-			"routes":          withIDPrefix(routes, "http-"),
+			"routes":          withIDPrefix(append(slices.Clone(routes), notFound), "http-"),
 			"automatic_https": map[string]any{"disable": true},
 		},
 	}
 	apps := map[string]any{"http": map[string]any{"servers": servers}}
 
-	if askURL := configString(app, "edge.tls_ask_url"); askURL != "" {
-		servers["https"] = map[string]any{
-			"listen":          []string{":443"},
-			"routes":          withIDPrefix(routes, "https-"),
-			"automatic_https": map[string]any{"disable_redirects": true},
+	https := map[string]any{
+		"listen": []string{":443"},
+		"routes": withIDPrefix(append(slices.Clone(routes), notFound), "https-"),
+	}
+	cert, key := edge.GetString("tls_certificate"), edge.GetString("tls_key")
+	dnsProvider := edge.GetString("tls_dns_provider")
+	if dnsProvider == "null" {
+		dnsProvider = ""
+	}
+	switch askURL := configString(app, "edge.tls_ask_url"); {
+	case dnsProvider != "":
+		// One wildcard for every service, plus the console's own name, through the DNS challenge:
+		// new services get HTTPS at once, and their names never appear in certificate logs.
+		var provider map[string]any
+		if err := json.Unmarshal([]byte(dnsProvider), &provider); err != nil || provider["name"] == nil {
+			return nil, fmt.Errorf("edge tls_dns_provider: needs a Caddy DNS provider config with a \"name\"")
 		}
+		names := []string{"*." + domain}
+		if consoleHost != "" && !coveredBy(consoleHost, domain) {
+			names = append(names, consoleHost)
+		}
+		issuer := map[string]any{"module": "acme", "challenges": map[string]any{"dns": map[string]any{"provider": provider}}}
+		if email := edge.GetString("acme_email"); email != "" {
+			issuer["email"] = email
+		}
+		https["automatic_https"] = map[string]any{"disable": true}
+		https["tls_connection_policies"] = []any{map[string]any{}}
+		apps["tls"] = map[string]any{
+			"certificates": map[string]any{"automate": names},
+			"automation":   map[string]any{"policies": []any{map[string]any{"subjects": names, "issuers": []any{issuer}}}},
+		}
+		servers["https"] = https
+	case cert != "" && key != "":
+		// Certificate files cover angelcloud's hostnames; nothing is issued or renewed here.
+		https["automatic_https"] = map[string]any{"disable": true}
+		https["tls_connection_policies"] = []any{map[string]any{}}
+		apps["tls"] = map[string]any{"certificates": map[string]any{"load_files": []any{map[string]any{"certificate": cert, "key": key}}}}
+		servers["https"] = https
+	case askURL != "":
+		https["automatic_https"] = map[string]any{"disable_redirects": true}
 		issuer := map[string]any{"module": "internal"}
 		if configString(app, "edge.tls_issuer") == "acme" {
 			issuer = map[string]any{"module": "acme"}
@@ -211,9 +282,33 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 				"on_demand": map[string]any{"permission": map[string]any{"module": "http", "endpoint": askURL}},
 			},
 		}
+		servers["https"] = https
+	}
+
+	// Behind a proxy such as Cloudflare, the client is in a header the proxy sets.
+	var trusted []string
+	if raw := edge.GetString("trusted_proxies"); raw != "" && raw != "null" {
+		if err := json.Unmarshal([]byte(raw), &trusted); err != nil {
+			return nil, fmt.Errorf("edge trusted_proxies: %w", err)
+		}
+	}
+	if len(trusted) > 0 {
+		for _, srv := range servers {
+			srv := srv.(map[string]any)
+			srv["trusted_proxies"] = map[string]any{"source": "static", "ranges": trusted}
+			if h := edge.GetString("client_ip_header"); h != "" {
+				srv["client_ip_headers"] = []string{h}
+			}
+		}
 	}
 
 	return json.Marshal(map[string]any{"admin": admin, "apps": apps})
+}
+
+// coveredBy reports whether host is one label under domain, so the domain's wildcard covers it.
+func coveredBy(host, domain string) bool {
+	name, ok := strings.CutSuffix(host, "."+domain)
+	return ok && name != "" && !strings.Contains(name, ".")
 }
 
 // withIDPrefix copies routes with their @id prefixed: Caddy requires every @id to be unique

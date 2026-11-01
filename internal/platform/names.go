@@ -12,7 +12,7 @@ import (
 var reservedSlugs = []string{"system", "admin", "api", "app", "www", "root"}
 
 // Service names become subdomains of the services domain.
-var reservedServiceNames = []string{"www", "api", "admin", "app", "status"}
+var reservedServiceNames = []string{"www", "api", "admin", "app", "status", "console"}
 
 func reserved(name string, list []string) bool {
 	return slices.Contains(list, name) || strings.HasPrefix(name, "angel")

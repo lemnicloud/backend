@@ -762,3 +762,113 @@ func TestNetworks(t *testing.T) {
 		t.Error("deleted a network that has services")
 	}
 }
+
+func TestEdgeBehindCloudflare(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	setCellState(t, app, cells[0], "running", "100.96.1.3")
+	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})
+	mustCreate(t, app, "platform_config", map[string]any{"key": "console.host", "scope": "global", "value": "console.apps.example"})
+	edge := mustCreate(t, app, "edges", map[string]any{
+		"name": "edge1", "admin_url": "http://127.0.0.1:2019",
+		"tls_certificate": "/data/certs/apps.crt", "tls_key": "/data/certs/apps.pem",
+		"trusted_proxies": []string{"173.245.48.0/20", "2400:cb00::/32"}, "client_ip_header": "CF-Connecting-IP",
+		"console_upstream": "127.0.0.1:3000",
+	})
+	raw, err := renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					Routes           []map[string]any `json:"routes"`
+					TrustedProxies   map[string]any   `json:"trusted_proxies"`
+					ClientIPHeaders  []string         `json:"client_ip_headers"`
+					TLSConnPolicies  []any            `json:"tls_connection_policies"`
+					AutomaticHTTPS   map[string]any   `json:"automatic_https"`
+					ListenerWrappers []any            `json:"listener_wrappers"`
+				} `json:"servers"`
+			} `json:"http"`
+			TLS map[string]any `json:"tls"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	https := cfg.Apps.HTTP.Servers["https"]
+	if https.TLSConnPolicies == nil || https.AutomaticHTTPS["disable"] != true {
+		t.Errorf("certificate files should switch automatic HTTPS off and enable TLS: %s", raw)
+	}
+	if _, onDemand := cfg.Apps.TLS["automation"]; onDemand || cfg.Apps.TLS["certificates"] == nil {
+		t.Errorf("tls app = %v", cfg.Apps.TLS)
+	}
+	for name, srv := range cfg.Apps.HTTP.Servers {
+		if srv.TrustedProxies["source"] != "static" || len(srv.ClientIPHeaders) != 1 || srv.ClientIPHeaders[0] != "CF-Connecting-IP" {
+			t.Errorf("%s server: trusted proxies %v, headers %v", name, srv.TrustedProxies, srv.ClientIPHeaders)
+		}
+		if first := srv.Routes[0]["@id"]; first != name+"-console" {
+			t.Errorf("%s server: the console route must come first, got %v", name, first)
+		}
+	}
+	if !strings.Contains(string(raw), `"hello.apps.example"`) || !strings.Contains(string(raw), `"dial":"127.0.0.1:3000"`) {
+		t.Errorf("missing service or console route: %s", raw)
+	}
+
+	// "console" can't be taken by a service.
+	ns := svc.GetString("namespace")
+	if _, err := create(t, app, "services", map[string]any{"namespace": ns, "name": "console", "type": "web", "repo_url": "https://git.example.com/c.git",
+		"runtime": svc.GetString("runtime"), "entrypoint": "./c", "tier": svc.GetString("tier")}); err == nil {
+		t.Error("a service named console was accepted")
+	}
+}
+
+func TestEdgeWildcardDNS(t *testing.T) {
+	app := newApp(t)
+	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "in.angelcloud.example"})
+	mustCreate(t, app, "platform_config", map[string]any{"key": "console.host", "scope": "global", "value": "angelcloud.example"})
+	if _, err := create(t, app, "edges", map[string]any{"name": "leaky", "admin_url": "http://127.0.0.1:2019",
+		"tls_dns_provider": map[string]any{"name": "cloudflare", "api_token": "cfat_not_a_placeholder"}}); err == nil {
+		t.Error("a literal API token was saved on an edge")
+	}
+	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge1", "admin_url": "http://127.0.0.1:2019", "acme_email": "ops@example.com",
+		"tls_dns_provider": map[string]any{"name": "cloudflare", "api_token": "{env.CLOUDFLARE_API_TOKEN}"}, "console_upstream": "127.0.0.1:3000"})
+	raw, err := renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Apps struct {
+			TLS struct {
+				Certificates struct {
+					Automate []string `json:"automate"`
+				} `json:"certificates"`
+				Automation struct {
+					Policies []struct {
+						Subjects []string         `json:"subjects"`
+						Issuers  []map[string]any `json:"issuers"`
+					} `json:"policies"`
+				} `json:"automation"`
+			} `json:"tls"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"*.in.angelcloud.example", "angelcloud.example"}
+	if !slices.Equal(cfg.Apps.TLS.Certificates.Automate, want) || len(cfg.Apps.TLS.Automation.Policies) != 1 || !slices.Equal(cfg.Apps.TLS.Automation.Policies[0].Subjects, want) {
+		t.Fatalf("tls = %+v", cfg.Apps.TLS)
+	}
+	issuer := cfg.Apps.TLS.Automation.Policies[0].Issuers[0]
+	if issuer["module"] != "acme" || issuer["email"] != "ops@example.com" || !strings.Contains(string(raw), `"api_token":"{env.CLOUDFLARE_API_TOKEN}"`) {
+		t.Errorf("issuer = %v", issuer)
+	}
+	if !coveredBy("console.in.angelcloud.example", "in.angelcloud.example") || coveredBy("a.b.in.angelcloud.example", "in.angelcloud.example") {
+		t.Error("coveredBy")
+	}
+}

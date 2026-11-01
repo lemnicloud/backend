@@ -1,0 +1,119 @@
+- hosts: localhost
+  connection: local
+  become: true
+  vars:
+    acb_root: /data/srv/apps/angelcloud-backend.service
+    acb_bin: "{{ acb_root }}/bin/angelcloud-backend"   # built elsewhere: GOOS=freebsd go build
+    acb_console: "{{ acb_root }}/www/console"          # the frontend's dist/
+    acb_data: "{{ acb_root }}/data/pb"
+    acb_log_dir: /data/log/angelcloud
+    # All interfaces: pf blocks the port from outside, so this is the host itself, a proxy on
+    # it (the console's public hostname) and VPN peers (the operator dashboard at /_/).
+    acb_http: "0.0.0.0:3000"
+
+  # angelcloud's control plane (PocketBase): the console under /app, the API, the operator
+  # dashboard under /_/, and the internal API runners and the edge use. Copy the binary to
+  # bin/ and the console build to www/console/, then run this playbook. Create the operator
+  # account by hand once: angelcloud-backend superuser upsert <email> <password> --dir data/pb
+  tasks:
+    - name: Create dirs
+      ansible.builtin.file:
+        state: directory
+        path: "{{ item.path }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ acb_root }}/bin", mode: "0755" }
+        - { path: "{{ acb_root }}/www", mode: "0755" }
+        - { path: "{{ acb_console }}", mode: "0755" }
+        - { path: "{{ acb_root }}/data", mode: "0700" }
+        - { path: "{{ acb_data }}", mode: "0700" }
+        - { path: "{{ acb_log_dir }}", mode: "0755" }
+
+    - name: Check binary
+      ansible.builtin.stat:
+        path: "{{ acb_bin }}"
+        checksum_algorithm: sha256
+      register: acb_bin_stat
+
+    - name: Stop until the binary is in place
+      ansible.builtin.fail:
+        msg: "Copy angelcloud-backend (built for this host: GOOS=freebsd) to {{ acb_bin }}, then run this playbook again."
+      when: not acb_bin_stat.stat.exists
+
+    - name: Make binary executable
+      ansible.builtin.file:
+        path: "{{ acb_bin }}"
+        mode: "0755"
+
+    # A new binary means a restart; migrations run on start.
+    - name: Record deployed binary
+      ansible.builtin.copy:
+        dest: "{{ acb_bin }}.deployed"
+        content: "{{ acb_bin_stat.stat.checksum }}\n"
+        mode: "0644"
+      notify: Restart angelcloud_backend
+
+    - name: Check console build
+      ansible.builtin.stat:
+        path: "{{ acb_console }}/index.html"
+      register: acb_console_stat
+
+    - name: Warn about a missing console build
+      ansible.builtin.debug:
+        msg: "No console build in {{ acb_console }} yet: copy the frontend's dist/ there (no restart needed)."
+      when: not acb_console_stat.stat.exists
+
+    - name: Install rc script
+      ansible.builtin.copy:
+        dest: /usr/local/etc/rc.d/angelcloud_backend
+        mode: "0755"
+        content: |
+          #!/bin/sh
+
+          # PROVIDE: angelcloud_backend
+          # REQUIRE: LOGIN DAEMON NETWORKING
+          # KEYWORD: shutdown
+
+          # Managed by Ansible.
+          #
+          # Optional rc.conf settings:
+          # angelcloud_backend_http (addr):     ({{ acb_http }})
+          # angelcloud_backend_dir (path):      PocketBase data ({{ acb_data }})
+          # angelcloud_backend_console (path):  console build ({{ acb_console }})
+          # angelcloud_backend_logfile (path):  ({{ acb_log_dir }}/backend.log)
+
+          . /etc/rc.subr
+
+          name=angelcloud_backend
+          rcvar=angelcloud_backend_enable
+          desc="angelcloud control plane"
+
+          load_rc_config $name
+
+          : ${angelcloud_backend_enable:=NO}
+          : ${angelcloud_backend_http:="{{ acb_http }}"}
+          : ${angelcloud_backend_dir:="{{ acb_data }}"}
+          : ${angelcloud_backend_console:="{{ acb_console }}"}
+          : ${angelcloud_backend_logfile:="{{ acb_log_dir }}/backend.log"}
+
+          pidfile="/var/run/${name}.pid"
+          procname="/usr/sbin/daemon"
+          command="/usr/sbin/daemon"
+          command_args="-f -r -R 5 -P ${pidfile} -o ${angelcloud_backend_logfile} -- {{ acb_bin }} serve --http ${angelcloud_backend_http} --dir ${angelcloud_backend_dir} --consoleDir ${angelcloud_backend_console}"
+
+          required_files="{{ acb_bin }}"
+
+          run_rc_command "$1"
+      notify: Restart angelcloud_backend
+
+    - name: Enable and start angelcloud_backend
+      ansible.builtin.service:
+        state: started
+        name: angelcloud_backend
+        enabled: true
+
+  handlers:
+    - name: Restart angelcloud_backend
+      ansible.builtin.service:
+        name: angelcloud_backend
+        state: restarted
