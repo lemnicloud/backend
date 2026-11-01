@@ -8,11 +8,22 @@ import (
 	"github.com/pocketbase/pocketbase/tools/types"
 )
 
-// DNSLabel is the pattern for handles, namespace slugs, service names and other names
-// that may end up in hostnames or ZFS dataset names.
+// DNSLabel is the pattern for handles, namespace slugs and other names that may
+// end up in hostnames or ZFS dataset names. One DNS label, at most 63 characters.
 const DNSLabel = `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`
 
 var DNSLabelRe = regexp.MustCompile(DNSLabel)
+
+// ServiceName is a DNS label short enough that "<name>-<namespace slug>" is still
+// one label. A slug is at most 24 characters, so the name is at most 38.
+const ServiceName = `^[a-z0-9]([a-z0-9-]{0,36}[a-z0-9])?$`
+
+var ServiceNameRe = regexp.MustCompile(ServiceName)
+
+// Slug is a namespace slug or a user handle: one DNS label, at most 24 characters.
+const Slug = `^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$`
+
+var SlugRe = regexp.MustCompile(Slug)
 
 const (
 	usersOnly  = `@request.auth.collectionName = "users"`

@@ -62,14 +62,8 @@ func (p *Platform) info(e *core.RequestEvent) error {
 
 // tlsAsk is Caddy's on-demand TLS permission check: 200 only for hostnames of web services.
 func (p *Platform) tlsAsk(e *core.RequestEvent) error {
-	host := strings.ToLower(e.Request.URL.Query().Get("domain"))
-	domain := configString(e.App, "services.domain")
-	name, ok := strings.CutSuffix(host, "."+domain)
-	if domain == "" || !ok || strings.Contains(name, ".") {
-		return e.NotFoundError("", nil)
-	}
-	svc, err := e.App.FindFirstRecordByData("services", "name", name)
-	if err != nil || svc.GetString("type") != "web" {
+	svc, err := webServiceByHost(e.App, e.Request.URL.Query().Get("domain"), configString(e.App, "services.domain"))
+	if err != nil || svc == nil {
 		return e.NotFoundError("", nil)
 	}
 	return e.NoContent(200)
@@ -170,6 +164,14 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	namespaces, err := app.FindAllRecords("namespaces")
+	if err != nil {
+		return nil, err
+	}
+	slugs := map[string]string{}
+	for _, ns := range namespaces {
+		slugs[ns.Id] = ns.GetString("slug")
+	}
 	for _, svc := range services {
 		// Route to every cell its runner reports running and healthy, old or new release:
 		// during a rollout both serve until the old ones are stopped.
@@ -184,7 +186,11 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			}
 			upstreams = append(upstreams, map[string]string{"dial": fmt.Sprintf("%s:%d", c.GetString("ip"), svc.GetInt("port"))})
 		}
-		host := svc.GetString("name") + "." + domain
+		slug := slugs[svc.GetString("namespace")]
+		if slug == "" {
+			return nil, fmt.Errorf("service %s has no namespace", svc.GetString("name"))
+		}
+		host := serviceHost(svc.GetString("name"), slug, domain)
 		var handle map[string]any
 		if len(upstreams) == 0 {
 			handle = map[string]any{"handler": "static_response", "status_code": 503, "body": "service not running\n"}
@@ -203,7 +209,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			}
 		}
 		routes = append(routes, map[string]any{
-			"@id":      "svc-" + svc.GetString("name"),
+			"@id":      "svc-" + svc.Id,
 			"match":    []any{map[string]any{"host": []string{host}}},
 			"handle":   []any{handle},
 			"terminal": true,

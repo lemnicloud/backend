@@ -607,12 +607,12 @@ func TestCellsRollWithoutDowntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"hello.192-168-64-10.sslip.io"`, `"dial":"100.96.1.9:3000"`, `"listen":"127.0.0.1:2019"`, `":443"`, `"module":"internal"`} {
+	for _, want := range []string{`"` + serviceHost("hello", slugOf(t, app, svc.GetString("namespace")), "192-168-64-10.sslip.io") + `"`, `"dial":"100.96.1.9:3000"`, `"listen":"127.0.0.1:2019"`, `":443"`, `"module":"internal"`} {
 		if !strings.Contains(string(cfg), want) {
 			t.Errorf("caddy config is missing %s", want)
 		}
 	}
-	if strings.Count(string(cfg), `"@id":"http-svc-hello"`) != 1 || strings.Count(string(cfg), `"@id":"https-svc-hello"`) != 1 {
+	if strings.Count(string(cfg), `"@id":"http-svc-`+svc.Id+`"`) != 1 || strings.Count(string(cfg), `"@id":"https-svc-`+svc.Id+`"`) != 1 {
 		t.Error("route @ids must be unique across servers")
 	}
 }
@@ -1170,6 +1170,97 @@ func TestNetworks(t *testing.T) {
 	}
 }
 
+func slugOf(t testing.TB, app core.App, namespaceID string) string {
+	t.Helper()
+	ns, err := app.FindRecordById("namespaces", namespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ns.GetString("slug")
+}
+
+func TestServiceHost(t *testing.T) {
+	app := newApp(t)
+	svc, _, _ := deployFixture(t, app, 1)
+	ns := svc.GetString("namespace")
+	slug := slugOf(t, app, ns)
+	const domain = "apps.example"
+	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": domain})
+
+	host := serviceHost("hello", slug, domain)
+	found, err := webServiceByHost(app, host, domain)
+	if err != nil || found == nil || found.Id != svc.Id {
+		t.Fatalf("host %s resolved to %v, %v", host, found, err)
+	}
+	if got, _ := webServiceByHost(app, "hello."+domain, domain); got != nil {
+		t.Error("a hostname without the namespace slug was accepted")
+	}
+	if got, _ := webServiceByHost(app, "hello-"+slug+".other.example", domain); got != nil {
+		t.Error("a hostname on another domain was accepted")
+	}
+
+	// my-app in erin is my-app-erin, not my in a namespace named app-erin.
+	mine := map[string]any{"namespace": ns, "name": "my-app", "type": "web", "repo_url": "https://git.example.com/hello.git",
+		"runtime": svc.GetString("runtime"), "entrypoint": "./bin/hello", "tier": svc.GetString("tier")}
+	myApp := mustCreate(t, app, "services", mine)
+	if got, _ := webServiceByHost(app, serviceHost("my-app", slug, domain), domain); got == nil || got.Id != myApp.Id {
+		t.Fatalf("hyphenated name resolved to %v", got)
+	}
+
+	// The same letters can be split two ways. The second service is refused.
+	acme := mustCreate(t, app, "namespaces", map[string]any{"slug": "acme", "kind": "shared"})
+	dashed := mustCreate(t, app, "namespaces", map[string]any{"slug": "app-acme", "kind": "shared"})
+	shared := map[string]any{"namespace": acme.Id, "name": "my-app", "type": "web", "repo_url": "https://git.example.com/hello.git",
+		"runtime": svc.GetString("runtime"), "entrypoint": "./bin/hello", "tier": svc.GetString("tier")}
+	mustCreate(t, app, "services", shared)
+	shared["namespace"] = dashed.Id
+	shared["name"] = "my"
+	if _, err := create(t, app, "services", shared); err == nil {
+		t.Error("accepted a service at the same address as my-app-acme")
+	}
+
+	bob, err := newUser(t, app, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobNS, err := app.FindFirstRecordByData("namespaces", "personal_for", bob.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]any{"namespace": bobNS.Id, "name": "hello", "type": "web", "repo_url": "https://git.example.com/hello.git",
+		"runtime": svc.GetString("runtime"), "entrypoint": "./bin/hello", "tier": svc.GetString("tier")}
+	mustCreate(t, app, "services", fields)
+	fields["namespace"] = ns
+	if _, err := create(t, app, "services", fields); err == nil {
+		t.Error("two services in one namespace got the same name")
+	}
+	fields["name"] = strings.Repeat("a", 39)
+	if _, err := create(t, app, "services", fields); err == nil {
+		t.Error("a 39-character service name was accepted")
+	}
+	fields["name"] = strings.Repeat("a", 38)
+	mustCreate(t, app, "services", fields)
+	if _, err := create(t, app, "namespaces", map[string]any{"slug": strings.Repeat("n", 25), "kind": "shared"}); err == nil {
+		t.Error("a 25-character slug was accepted")
+	}
+	if _, err := newUser(t, app, strings.Repeat("h", 25)); err == nil {
+		t.Error("a 25-character handle was accepted")
+	}
+	mustCreate(t, app, "namespaces", map[string]any{"slug": strings.Repeat("n", 24), "kind": "shared"})
+
+	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge1", "admin_url": "http://127.0.0.1:2019"})
+	raw, err := renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{ns, bobNS.Id} {
+		want := serviceHost("hello", slugOf(t, app, id), domain)
+		if !strings.Contains(string(raw), `"`+want+`"`) {
+			t.Errorf("missing %s: %s", want, raw)
+		}
+	}
+}
+
 func TestEdgeBehindCloudflare(t *testing.T) {
 	app := newApp(t)
 	svc, rel, _ := deployFixture(t, app, 1)
@@ -1223,7 +1314,8 @@ func TestEdgeBehindCloudflare(t *testing.T) {
 			t.Errorf("%s server: the console route must come first, got %v", name, first)
 		}
 	}
-	if !strings.Contains(string(raw), `"hello.apps.example"`) || !strings.Contains(string(raw), `"dial":"127.0.0.1:3000"`) {
+	host := serviceHost(svc.GetString("name"), slugOf(t, app, svc.GetString("namespace")), "apps.example")
+	if !strings.Contains(string(raw), `"`+host+`"`) || strings.Contains(string(raw), `"hello.apps.example"`) || !strings.Contains(string(raw), `"dial":"127.0.0.1:3000"`) {
 		t.Errorf("missing service or console route: %s", raw)
 	}
 
@@ -1602,7 +1694,7 @@ func TestApplications(t *testing.T) {
 	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})
 	mustCreate(t, app, "platform_config", map[string]any{"key": "edge.tls_ask_url", "scope": "global", "value": "http://127.0.0.1:3000/internal/tls/ask"})
 	edge := mustCreate(t, app, "edges", map[string]any{"name": "e", "admin_url": "http://127.0.0.1:2019"})
-	if cfg, _ := renderCaddyConfig(app, edge); strings.Contains(string(cfg), "db.apps.example") {
+	if cfg, _ := renderCaddyConfig(app, edge); strings.Contains(string(cfg), serviceHost(db.GetString("name"), slugOf(t, app, db.GetString("namespace")), "apps.example")) {
 		t.Error("a private service got a public route")
 	}
 }
