@@ -425,7 +425,6 @@ func tierResources(tier *core.Record) json.RawMessage {
 		"max_open_files":  tier.GetInt("max_open_files"),
 		"disk_read_mbps":  tier.GetInt("disk_read_mbps"),
 		"disk_write_mbps": tier.GetInt("disk_write_mbps"),
-		"disk_write_iops": tier.GetInt("disk_write_iops"),
 	})
 	return b
 }

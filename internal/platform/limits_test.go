@@ -329,7 +329,6 @@ func TestTierDiskIO(t *testing.T) {
 	tier, _ := app.FindRecordById("tiers", svc.GetString("tier"))
 	tier.Set("disk_read_mbps", 20)
 	tier.Set("disk_write_mbps", 10)
-	tier.Set("disk_write_iops", 200)
 	if err := app.Save(tier); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +343,7 @@ func TestTierDiskIO(t *testing.T) {
 	if err := json.Unmarshal([]byte(cell.GetString("placed_resources")), &placed); err != nil {
 		t.Fatal(err)
 	}
-	if placed["disk_read_mbps"] != 20 || placed["disk_write_mbps"] != 10 || placed["disk_write_iops"] != 200 {
+	if placed["disk_read_mbps"] != 20 || placed["disk_write_mbps"] != 10 {
 		t.Fatalf("placed resources = %v", placed)
 	}
 
