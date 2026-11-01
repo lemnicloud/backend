@@ -677,14 +677,14 @@ func TestModels(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			mustCreate(t, app, "runtimes", map[string]any{"name": "node24", "display_name": "Node.js", "description": "Node.js 24 with npm",
+			mustCreate(t, app, "runtimes", map[string]any{"name": "node24", "display_name": "Node.js", "description": "Node.js 24 with npm", "example_entrypoint": "node server.js",
 				"icon": icon, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"node24"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 1})
 			headers["Authorization"] = userToken(t, app, "erin")
 			return app
 		},
 		Headers:            headers,
 		ExpectedStatus:     200,
-		ExpectedContent:    []string{`"name":"Standard"`, `"description":"General purpose"`, `"name":"aarch64"`, `"name":"x1"`, `"name":"Node.js"`, `"description":"Node.js 24 with npm"`, `"icon":"/api/files/`, `node`},
+		ExpectedContent:    []string{`"name":"Standard"`, `"description":"General purpose"`, `"name":"aarch64"`, `"name":"x1"`, `"name":"Node.js"`, `"description":"Node.js 24 with npm"`, `"icon":"/api/files/`, `node`, `"example_entrypoint":"node server.js"`},
 		NotExpectedContent: []string{`"name":"empty"`, `overcommit`, `"arch"`, `"name":"hidden"`},
 		AfterTestFunc:      func(t testing.TB, app *tests.TestApp, res *http.Response) {},
 	}
@@ -956,6 +956,7 @@ func TestRuntimePresentationDoesNotRebuild(t *testing.T) {
 	rt.Set("display_name", "Static binary")
 	rt.Set("description", "Bring a self-contained binary")
 	rt.Set("sort_order", 5)
+	rt.Set("example_entrypoint", "./start.sh")
 	if err := app.Save(rt); err != nil {
 		t.Fatal(err)
 	}

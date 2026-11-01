@@ -30,11 +30,13 @@ type ModelRuntime struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Icon        string `json:"icon"` // URL path of the uploaded icon, or "" for the console's default
+	// A typical entrypoint on this runtime, for the Entrypoint input's placeholder.
+	ExampleEntrypoint string `json:"example_entrypoint"`
 }
 
 // modelRuntime is a runtime as users see it: its display name (or name), description and icon.
 func modelRuntime(r *core.Record) ModelRuntime {
-	mr := ModelRuntime{ID: r.Id, Name: r.GetString("display_name"), Description: r.GetString("description")}
+	mr := ModelRuntime{ID: r.Id, Name: r.GetString("display_name"), Description: r.GetString("description"), ExampleEntrypoint: r.GetString("example_entrypoint")}
 	if mr.Name == "" {
 		mr.Name = r.GetString("name")
 	}
