@@ -1195,11 +1195,14 @@ func TestServiceHost(t *testing.T) {
 	if got, _ := webServiceByHost(app, "hello."+domain, domain); got != nil {
 		t.Error("a hostname without the namespace slug was accepted")
 	}
-	if got, _ := webServiceByHost(app, "hello-"+slug+".other.example", domain); got != nil {
+	if got, _ := webServiceByHost(app, "hello-"+slug+"."+domain, domain); got != nil {
+		t.Error("a single hyphen was treated as the separator")
+	}
+	if got, _ := webServiceByHost(app, "hello--"+slug+".other.example", domain); got != nil {
 		t.Error("a hostname on another domain was accepted")
 	}
 
-	// my-app in erin is my-app-erin, not my in a namespace named app-erin.
+	// my-app--erin is my-app in erin, not my in a namespace named app-erin.
 	mine := map[string]any{"namespace": ns, "name": "my-app", "type": "web", "repo_url": "https://git.example.com/hello.git",
 		"runtime": svc.GetString("runtime"), "entrypoint": "./bin/hello", "tier": svc.GetString("tier")}
 	myApp := mustCreate(t, app, "services", mine)
@@ -1207,16 +1210,26 @@ func TestServiceHost(t *testing.T) {
 		t.Fatalf("hyphenated name resolved to %v", got)
 	}
 
-	// The same letters can be split two ways. The second service is refused.
+	// A single hyphen can sit in either part. "--" keeps the two addresses apart.
 	acme := mustCreate(t, app, "namespaces", map[string]any{"slug": "acme", "kind": "shared"})
 	dashed := mustCreate(t, app, "namespaces", map[string]any{"slug": "app-acme", "kind": "shared"})
 	shared := map[string]any{"namespace": acme.Id, "name": "my-app", "type": "web", "repo_url": "https://git.example.com/hello.git",
 		"runtime": svc.GetString("runtime"), "entrypoint": "./bin/hello", "tier": svc.GetString("tier")}
-	mustCreate(t, app, "services", shared)
+	first := mustCreate(t, app, "services", shared)
 	shared["namespace"] = dashed.Id
 	shared["name"] = "my"
-	if _, err := create(t, app, "services", shared); err == nil {
-		t.Error("accepted a service at the same address as my-app-acme")
+	second := mustCreate(t, app, "services", shared)
+	if got, _ := webServiceByHost(app, serviceHost("my-app", "acme", domain), domain); got == nil || got.Id != first.Id {
+		t.Fatalf("my-app--acme resolved to %v", got)
+	}
+	if got, _ := webServiceByHost(app, serviceHost("my", "app-acme", domain), domain); got == nil || got.Id != second.Id {
+		t.Fatalf("my--app-acme resolved to %v", got)
+	}
+	if _, err := create(t, app, "namespaces", map[string]any{"slug": "a--b", "kind": "shared"}); err == nil {
+		t.Error("a slug containing -- was accepted")
+	}
+	if _, err := newUser(t, app, "a--b"); err == nil {
+		t.Error("a handle containing -- was accepted")
 	}
 
 	bob, err := newUser(t, app, "bob")
@@ -1234,11 +1247,11 @@ func TestServiceHost(t *testing.T) {
 	if _, err := create(t, app, "services", fields); err == nil {
 		t.Error("two services in one namespace got the same name")
 	}
-	fields["name"] = strings.Repeat("a", 39)
-	if _, err := create(t, app, "services", fields); err == nil {
-		t.Error("a 39-character service name was accepted")
-	}
 	fields["name"] = strings.Repeat("a", 38)
+	if _, err := create(t, app, "services", fields); err == nil {
+		t.Error("a 38-character service name was accepted")
+	}
+	fields["name"] = strings.Repeat("a", 37)
 	mustCreate(t, app, "services", fields)
 	if _, err := create(t, app, "namespaces", map[string]any{"slug": strings.Repeat("n", 25), "kind": "shared"}); err == nil {
 		t.Error("a 25-character slug was accepted")

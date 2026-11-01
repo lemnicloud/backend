@@ -14,14 +14,17 @@ const DNSLabel = `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`
 
 var DNSLabelRe = regexp.MustCompile(DNSLabel)
 
-// ServiceName is a DNS label short enough that "<name>-<namespace slug>" is still
-// one label. A slug is at most 24 characters, so the name is at most 38.
-const ServiceName = `^[a-z0-9]([a-z0-9-]{0,36}[a-z0-9])?$`
+// ServiceName is a DNS label short enough that "<name>--<namespace slug>" is still
+// one label. A slug is at most 24 characters and the separator is two hyphens,
+// so the name is at most 37.
+const ServiceName = `^[a-z0-9]([a-z0-9-]{0,35}[a-z0-9])?$`
 
 var ServiceNameRe = regexp.MustCompile(ServiceName)
 
-// Slug is a namespace slug or a user handle: one DNS label, at most 24 characters.
-const Slug = `^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$`
+// Slug is a namespace slug or a user handle: one DNS label of at most 24
+// characters, with no "--". The public hostname separates the service name and
+// the slug with "--", so that sequence has to belong to the separator alone.
+const Slug = `^[a-z0-9]+(-[a-z0-9]+)*$`
 
 var SlugRe = regexp.MustCompile(Slug)
 

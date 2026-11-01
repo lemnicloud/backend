@@ -18,9 +18,11 @@ var reservedSlugs = []string{"system", "admin", "api", "app", "www", "root"}
 // the namespace slug: the console keeps its own hostname.
 var reservedServiceNames = []string{"www", "api", "admin", "app", "status", "console"}
 
-// serviceHost is a web service's public hostname: <name>-<namespace slug>.<domain>.
+// serviceHost is a web service's public hostname: <name>--<namespace slug>.<domain>.
+// The separator is two hyphens because a slug cannot contain "--", so the split is
+// the last "--" even when the service name has hyphens.
 func serviceHost(name, slug, domain string) string {
-	return name + "-" + slug + "." + domain
+	return name + "--" + slug + "." + domain
 }
 
 // hostLabel is the single label under the services domain, or false when host
@@ -34,46 +36,35 @@ func hostLabel(host, domain string) (string, bool) {
 	return label, true
 }
 
-// servicesOnLabel finds web services whose public label is label. A label can be
-// read more than one way, because both the service name and the slug may contain
-// hyphens: my-app in acme, or my in app-acme. skipNamespace is left out of the
-// search, which a slug rename needs because the stored slug is still the old one.
-func servicesOnLabel(app core.App, label, exceptService, skipNamespace string) ([]*core.Record, error) {
-	nss, err := app.FindAllRecords("namespaces")
-	if err != nil {
-		return nil, err
+// splitServiceLabel splits <name>--<slug>. The slug is the part after the last
+// "--"; a slug is not allowed to contain that sequence.
+func splitServiceLabel(label string) (name, slug string, ok bool) {
+	i := strings.LastIndex(label, "--")
+	if i <= 0 || i+2 >= len(label) {
+		return "", "", false
 	}
-	var out []*core.Record
-	for _, ns := range nss {
-		if ns.Id == skipNamespace {
-			continue
-		}
-		slug := ns.GetString("slug")
-		name, ok := strings.CutSuffix(label, "-"+slug)
-		if !ok || !migrations.SlugRe.MatchString(slug) || !migrations.ServiceNameRe.MatchString(name) {
-			continue
-		}
-		recs, err := app.FindAllRecords("services", dbx.HashExp{"name": name, "namespace": ns.Id, "type": "web"})
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range recs {
-			if r.Id != exceptService {
-				out = append(out, r)
-			}
-		}
+	name, slug = label[:i], label[i+2:]
+	if !migrations.ServiceNameRe.MatchString(name) || !migrations.SlugRe.MatchString(slug) {
+		return "", "", false
 	}
-	return out, nil
+	return name, slug, true
 }
 
-// webServiceByHost is the one web service served at host. Zero or several matches
-// both mean there isn't one to route to.
+// webServiceByHost is the web service served at host, or nil when there isn't one.
 func webServiceByHost(app core.App, host, domain string) (*core.Record, error) {
 	label, ok := hostLabel(host, domain)
 	if !ok {
 		return nil, nil
 	}
-	found, err := servicesOnLabel(app, label, "", "")
+	name, slug, ok := splitServiceLabel(label)
+	if !ok {
+		return nil, nil
+	}
+	ns, err := app.FindFirstRecordByData("namespaces", "slug", slug)
+	if err != nil {
+		return nil, nil
+	}
+	found, err := app.FindAllRecords("services", dbx.HashExp{"name": name, "namespace": ns.Id, "type": "web"})
 	if err != nil || len(found) != 1 {
 		return nil, err
 	}
@@ -85,54 +76,21 @@ func reserved(name string, list []string) bool {
 }
 
 func (p *Platform) bindNames() {
-	p.app.OnRecordValidate("users").BindFunc(func(e *core.RecordEvent) error {
-		if reserved(e.Record.GetString("handle"), reservedSlugs) {
-			return validation.Errors{"handle": validation.NewError("validation_reserved_name", "This name is reserved.")}
-		}
-		return e.Next()
-	})
-	p.app.OnRecordValidate("services").BindFunc(func(e *core.RecordEvent) error {
-		name := e.Record.GetString("name")
-		if reserved(name, reservedServiceNames) {
-			return validation.Errors{"name": validation.NewError("validation_reserved_name", "This name is reserved.")}
-		}
-		if e.Record.GetString("type") != "web" {
+	check := func(field string, list []string) func(e *core.RecordEvent) error {
+		return func(e *core.RecordEvent) error {
+			name := e.Record.GetString(field)
+			if reserved(name, list) {
+				return validation.Errors{field: validation.NewError("validation_reserved_name", "This name is reserved.")}
+			}
 			return e.Next()
 		}
-		ns, err := e.App.FindRecordById("namespaces", e.Record.GetString("namespace"))
-		if err != nil {
-			return err
-		}
-		taken, err := servicesOnLabel(e.App, name+"-"+ns.GetString("slug"), e.Record.Id, "")
-		if err != nil {
-			return err
-		}
-		if len(taken) > 0 {
-			return validation.Errors{"name": validation.NewError("validation_host_taken", "Another service is already served at this address.")}
-		}
-		return e.Next()
-	})
+	}
+	p.app.OnRecordValidate("users").BindFunc(check("handle", reservedSlugs))
+	p.app.OnRecordValidate("services").BindFunc(check("name", reservedServiceNames))
 	p.app.OnRecordValidate("namespaces").BindFunc(func(e *core.RecordEvent) error {
-		slug := e.Record.GetString("slug")
 		// A personal namespace's slug is its user's handle, already checked on the user.
-		if e.Record.GetString("kind") == "shared" && reserved(slug, reservedSlugs) {
+		if e.Record.GetString("kind") == "shared" && reserved(e.Record.GetString("slug"), reservedSlugs) {
 			return validation.Errors{"slug": validation.NewError("validation_reserved_name", "This name is reserved.")}
-		}
-		if e.Record.IsNew() || e.Record.Original().GetString("slug") == slug {
-			return e.Next()
-		}
-		svcs, err := e.App.FindAllRecords("services", dbx.HashExp{"namespace": e.Record.Id, "type": "web"})
-		if err != nil {
-			return err
-		}
-		for _, svc := range svcs {
-			taken, err := servicesOnLabel(e.App, svc.GetString("name")+"-"+slug, svc.Id, e.Record.Id)
-			if err != nil {
-				return err
-			}
-			if len(taken) > 0 {
-				return validation.Errors{"slug": validation.NewError("validation_host_taken", "Renaming this namespace would give "+svc.GetString("name")+" the same address as another service.")}
-			}
 		}
 		return e.Next()
 	})
