@@ -316,7 +316,7 @@ func TestServiceNeedsRuntimeInTierPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := mustCreate(t, app, "services", svc)
-	if s.GetString("ref") != "main" || s.GetInt("port") != 3000 || s.GetInt("cell_count") != 1 {
+	if s.GetString("ref") != "master" || s.GetInt("port") != 3000 || s.GetInt("cell_count") != 1 {
 		t.Errorf("defaults not applied: ref=%q port=%d cells=%d", s.GetString("ref"), s.GetInt("port"), s.GetInt("cell_count"))
 	}
 }

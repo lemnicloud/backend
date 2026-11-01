@@ -13,7 +13,7 @@ import (
 
 func (p *Platform) bindServices() {
 	p.app.OnRecordCreate("services").BindFunc(func(e *core.RecordEvent) error {
-		setDefault(e.Record, "ref", "main")
+		setDefault(e.Record, "ref", "master")
 		setDefault(e.Record, "desired_state", "running")
 		if e.Record.GetInt("cell_count") == 0 {
 			e.Record.Set("cell_count", 1)
