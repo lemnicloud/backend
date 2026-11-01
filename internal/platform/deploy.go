@@ -224,12 +224,7 @@ func reconcileCells(app core.App, serviceID string) error {
 		if err != nil {
 			return err
 		}
-		placed, _ := json.Marshal(map[string]any{
-			"cpu":            tier.GetFloat("cpu"),
-			"memory_mb":      tier.GetInt("memory_mb"),
-			"max_processes":  tier.GetInt("max_processes"),
-			"max_open_files": tier.GetInt("max_open_files"),
-		})
+		placed := tierResources(tier)
 		cells, err := tx.FindAllRecords("cells", dbx.HashExp{"service": serviceID})
 		if err != nil {
 			return err
@@ -418,4 +413,19 @@ func (p *Platform) bindDeploys() {
 		}
 		return e.Next()
 	})
+}
+
+// tierResources is what a cell or build gets from its tier, for the runner's rctl rules.
+// Cells keep it as placed_resources, so editing a tier never changes running cells.
+func tierResources(tier *core.Record) json.RawMessage {
+	b, _ := json.Marshal(map[string]any{
+		"cpu":             tier.GetFloat("cpu"),
+		"memory_mb":       tier.GetInt("memory_mb"),
+		"max_processes":   tier.GetInt("max_processes"),
+		"max_open_files":  tier.GetInt("max_open_files"),
+		"disk_read_mbps":  tier.GetInt("disk_read_mbps"),
+		"disk_write_mbps": tier.GetInt("disk_write_mbps"),
+		"disk_write_iops": tier.GetInt("disk_write_iops"),
+	})
+	return b
 }

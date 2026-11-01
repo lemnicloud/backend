@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -253,11 +254,11 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 			ExpectedContent: []string{`"slug":"beta"`, `"limit_cpu":4`},
 		},
 		{
-			Name:            "an operator makes a user an owner",
-			Method:          http.MethodPost,
-			URL:             "/api/collections/namespace_members/records",
-			Body:            strings.NewReader(`{"namespace": "` + acme + `", "user": "bobbobbobbobbob", "role": "owner"}`),
-			Headers:         opsHeaders,
+			Name:    "an operator makes a user an owner",
+			Method:  http.MethodPost,
+			URL:     "/api/collections/namespace_members/records",
+			Body:    strings.NewReader(`{"namespace": "` + acme + `", "user": "bobbobbobbobbob", "role": "owner"}`),
+			Headers: opsHeaders,
 			TestAppFactory: func(t testing.TB) *tests.TestApp {
 				app := factory(true)(t)
 				col, _ := app.FindCollectionByNameOrId("users")
@@ -295,10 +296,10 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 			ExpectedContent: []string{`"display_name":"Acme"`, `"limit_cpu":0`},
 		},
 		{
-			Name:            "members see their namespace's limits and usage",
-			Method:          http.MethodGet,
-			URL:             "/api/namespaces/" + acme + "/usage",
-			Headers:         headers,
+			Name:    "members see their namespace's limits and usage",
+			Method:  http.MethodGet,
+			URL:     "/api/namespaces/" + acme + "/usage",
+			Headers: headers,
 			TestAppFactory: func(t testing.TB) *tests.TestApp {
 				app := factory(false)(t)
 				setDefaultLimits(t, app, map[string]any{limitMemoryKey: 2048})
@@ -319,5 +320,41 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 	}
 	for _, s := range scenarios {
 		s.Test(t)
+	}
+}
+
+func TestTierDiskIO(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	tier, _ := app.FindRecordById("tiers", svc.GetString("tier"))
+	tier.Set("disk_read_mbps", 20)
+	tier.Set("disk_write_mbps", 10)
+	tier.Set("disk_write_iops", 200)
+	if err := app.Save(tier); err != nil {
+		t.Fatal(err)
+	}
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	cell, err := app.FindFirstRecordByData("cells", "service", svc.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var placed map[string]float64
+	if err := json.Unmarshal([]byte(cell.GetString("placed_resources")), &placed); err != nil {
+		t.Fatal(err)
+	}
+	if placed["disk_read_mbps"] != 20 || placed["disk_write_mbps"] != 10 || placed["disk_write_iops"] != 200 {
+		t.Fatalf("placed resources = %v", placed)
+	}
+
+	// The models endpoint shows them, so the console can say what a tier allows.
+	tier.Set("disk_read_mbps", 0)
+	if err := app.Save(tier); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(ModelTier{DiskWriteMBps: 10})
+	if !strings.Contains(string(b), `"disk_write_mbps":10`) || strings.Contains(string(b), "disk_read_mbps") {
+		t.Fatalf("model tier = %s", b)
 	}
 }

@@ -272,10 +272,7 @@ func withBuild(app core.App, release *api.Release, svc, rel *core.Record, script
 	}
 	release.BuildEnv = env
 	if tier, err := app.FindRecordById("tiers", svc.GetString("tier")); err == nil {
-		release.BuildResources, _ = json.Marshal(map[string]any{
-			"cpu": tier.GetFloat("cpu"), "memory_mb": tier.GetInt("memory_mb"),
-			"max_processes": tier.GetInt("max_processes"), "max_open_files": tier.GetInt("max_open_files"),
-		})
+		release.BuildResources = tierResources(tier)
 	}
 	return nil
 }

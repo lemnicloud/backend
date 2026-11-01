@@ -23,6 +23,10 @@ type ModelTier struct {
 	Name     string  `json:"name"`
 	CPU      float64 `json:"cpu"`
 	MemoryMB int     `json:"memory_mb"`
+	// Disk I/O limits per cell; zero (left out) means no limit.
+	DiskReadMBps  int `json:"disk_read_mbps,omitempty"`
+	DiskWriteMBps int `json:"disk_write_mbps,omitempty"`
+	DiskWriteIOPS int `json:"disk_write_iops,omitempty"`
 }
 
 type ModelRuntime struct {
@@ -104,7 +108,10 @@ func (p *Platform) models(e *core.RequestEvent) error {
 		}
 		for _, t := range tiers {
 			if t.GetString("pool") == pool.Id {
-				m.Tiers = append(m.Tiers, ModelTier{ID: t.Id, Name: t.GetString("name"), CPU: t.GetFloat("cpu"), MemoryMB: t.GetInt("memory_mb")})
+				m.Tiers = append(m.Tiers, ModelTier{
+					ID: t.Id, Name: t.GetString("name"), CPU: t.GetFloat("cpu"), MemoryMB: t.GetInt("memory_mb"),
+					DiskReadMBps: t.GetInt("disk_read_mbps"), DiskWriteMBps: t.GetInt("disk_write_mbps"), DiskWriteIOPS: t.GetInt("disk_write_iops"),
+				})
 			}
 		}
 		for _, r := range runtimes {
