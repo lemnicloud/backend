@@ -76,6 +76,7 @@ func newUser(t testing.TB, app core.App, handle string) (*core.Record, error) {
 	u.SetEmail(handle + "@example.com")
 	u.SetPassword("correct horse battery")
 	u.Set("handle", handle)
+	u.SetVerified(true) // only verified users create anything; see TestUnverifiedUsers
 	return u, app.Save(u)
 }
 
@@ -508,7 +509,7 @@ func TestAccessRules(t *testing.T) {
 }
 
 // deployFixture sets up a user, pool, tier, runtime, runner and a web service with a ready release.
-func deployFixture(t *testing.T, app *tests.TestApp, cells int) (svc, rel, runner *core.Record) {
+func deployFixture(t testing.TB, app *tests.TestApp, cells int) (svc, rel, runner *core.Record) {
 	t.Helper()
 	u, _ := newUser(t, app, "erin")
 	ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", u.Id)

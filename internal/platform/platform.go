@@ -28,14 +28,15 @@ func Register(app core.App) *Platform {
 	p.bindRuntimes()
 	p.bindPlatformConfig()
 	p.bindTierGroups()
+	p.bindVerified()
 	p.bindDeploys()
 	p.bindEdges()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
-		se.Router.POST("/api/services/{id}/deploy", p.deploy).Bind(apis.RequireAuth("users"))
+		se.Router.POST("/api/services/{id}/deploy", requireVerified(p.deploy)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/platform/info", p.info).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))
-		se.Router.PUT("/api/services/{id}/env", p.putEnv).Bind(apis.RequireAuth("users"))
+		se.Router.PUT("/api/services/{id}/env", requireVerified(p.putEnv)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/namespaces/{id}/usage", p.namespaceUsageHandler).Bind(apis.RequireAuth("users"))
 
 		internal := se.Router.Group("/internal")
