@@ -8,7 +8,7 @@
     acb_data: "{{ acb_root }}/data/pb"
     acb_log_dir: /data/log/angelcloud
     # All interfaces: pf blocks the port from outside, so this is the host itself, a proxy on
-    # it (the console's public hostname) and VPN peers (the operator dashboard at /_/).
+    # it (the console's public hostname) and VPN peers (PocketBase at /_/).
     acb_http: "0.0.0.0:3000"
 
   # angelcloud's control plane (PocketBase): the console under /app, the API, the operator
