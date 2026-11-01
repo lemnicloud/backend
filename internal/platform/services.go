@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/pocketbase/dbx"
 	validation "github.com/pocketbase/ozzo-validation/v4"
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -62,6 +63,22 @@ func (p *Platform) bindServices() {
 			network, err := e.App.FindRecordById("networks", id)
 			if err != nil || network.GetString("namespace") != r.GetString("namespace") {
 				return validation.Errors{"network": validation.NewError("validation_network", "Pick a network in this service's namespace.")}
+			}
+		}
+
+		// A service with a volume runs one cell, on its volumes' model.
+		if !r.IsNew() {
+			if n, _ := countWhere(e.App, "volumes", dbx.HashExp{"service": r.Id, "desired_state": "present"}); n > 0 {
+				if r.GetInt("cell_count") > 1 {
+					return validation.Errors{"cell_count": validation.NewError("validation_cells", "A service with a volume runs one cell. Detach its volumes to scale out.")}
+				}
+				if r.GetString("tier") != r.Original().GetString("tier") {
+					if newTier, err := e.App.FindRecordById("tiers", r.GetString("tier")); err == nil {
+						if oldTier, err := e.App.FindRecordById("tiers", r.Original().GetString("tier")); err == nil && newTier.GetString("pool") != oldTier.GetString("pool") {
+							return validation.Errors{"tier": validation.NewError("validation_model", "This service's volumes live on its current model. Pick a tier of that model.")}
+						}
+					}
+				}
 			}
 		}
 

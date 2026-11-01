@@ -126,6 +126,15 @@ func latestReadyRuntimeVersion(app core.App, runtimeID, poolID string) (*core.Re
 // there), or picks the fresh, ready runner in the pool running the fewest cells.
 // v0 places all of a service's cells on one runner.
 func runnerFor(app core.App, svc *core.Record, poolID string) (*core.Record, error) {
+	// A service with volumes runs where they live.
+	if r, err := volumeRunner(app, svc.Id); err != nil {
+		return nil, err
+	} else if r != nil {
+		if !fresh(r) {
+			return nil, errNoRunner
+		}
+		return r, nil
+	}
 	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
 	for _, c := range cells {
 		if r, err := app.FindRecordById("runners", c.GetString("runner")); err == nil && r.GetString("pool") == poolID && fresh(r) {
@@ -206,8 +215,16 @@ func reconcileCells(app core.App, serviceID string) error {
 				return err
 			}
 		}
+		// Volumes can't be mounted by two cells at once: with any, a slot's old cell stops
+		// before its replacement starts (a short gap instead of the usual overlap).
+		mounts, err := serviceMounts(tx, serviceID)
+		if err != nil {
+			return err
+		}
+		exclusive := len(mounts) > 0
 		current := func(c *core.Record) bool {
-			return c.GetString("release") == rel.Id && c.GetString("tier") == tier.Id && c.GetString("network") == svc.GetString("network")
+			return c.GetString("release") == rel.Id && c.GetString("tier") == tier.Id && c.GetString("network") == svc.GetString("network") &&
+				sameMounts(cellMounts(c), mounts)
 		}
 		healthy := func(c *core.Record) bool {
 			return c.GetString("actual_state") == "running" && !c.GetDateTime("ready_at").IsZero()
@@ -215,14 +232,27 @@ func reconcileCells(app core.App, serviceID string) error {
 
 		count := svc.GetInt("cell_count")
 		for slot := 0; slot < count; slot++ {
-			found := false
+			found, blocked := false, false
 			for _, c := range cells {
-				if c.GetInt("slot") == slot && current(c) && c.GetString("desired_state") == "running" {
+				if c.GetInt("slot") != slot {
+					continue
+				}
+				if current(c) && c.GetString("desired_state") == "running" {
 					found = true
+				} else if exclusive {
+					blocked = true // an old cell still holds the volumes, running or stopping
 				}
 			}
-			if found {
+			if found || blocked {
 				continue
+			}
+			if exclusive {
+				// A volume that just moved here may still be mounted by another service's old cell.
+				if busy, err := volumesInUseElsewhere(tx, serviceID, mounts); err != nil {
+					return err
+				} else if busy {
+					continue
+				}
 			}
 			address := ""
 			if network != nil {
@@ -231,6 +261,7 @@ func reconcileCells(app core.App, serviceID string) error {
 				}
 			}
 			if _, err := newRecord(tx, "cells", map[string]any{
+				"mounts":           mountsJSON(mounts),
 				"network":          svc.GetString("network"),
 				"network_address":  address,
 				"service":          serviceID,
@@ -254,7 +285,7 @@ func reconcileCells(app core.App, serviceID string) error {
 				continue
 			}
 			slot := c.GetInt("slot")
-			retire := slot >= count
+			retire := slot >= count || (exclusive && !current(c))
 			if !retire && !current(c) {
 				for _, n := range cells {
 					if n.GetInt("slot") == slot && current(n) && healthy(n) {

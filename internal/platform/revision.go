@@ -12,7 +12,7 @@ import (
 // Every create, update or delete in them bumps the global revision.
 var watchedCollections = []string{
 	"platform_config", "runner_pools", "tiers", "runners", "edges", "runtimes", "runtime_versions",
-	"services", "env_vars", "releases", "cells", "networks",
+	"services", "env_vars", "releases", "cells", "networks", "volumes",
 }
 
 // Fields that change constantly without changing desired state (heartbeats, status reports).
@@ -23,6 +23,8 @@ var revisionIgnoredFields = map[string][]string{
 	// What a runner reports about a cell. The edge reconciler still wakes on these
 	// (every committed change notifies), but runners don't get a new revision.
 	"cells": {"actual_state", "ip", "ready_at", "restarts", "last_exit_reason"},
+	// What a runner reports about a volume.
+	"volumes": {"status", "used_bytes", "last_error"},
 }
 
 func (p *Platform) bindRevision() {

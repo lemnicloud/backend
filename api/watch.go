@@ -39,6 +39,33 @@ type WatchResponse struct {
 	Cells    []Cell                     `json:"cells"`
 	// Private DNS of every network that has cells on this runner.
 	Networks []NetworkDNS `json:"networks"`
+	// Volumes that live on this runner, attached or not.
+	Volumes []Volume `json:"volumes"`
+}
+
+// Volume is a namespace's volume on this runner: a ZFS dataset under volumes/<namespace>/<id>.
+type Volume struct {
+	ID          string `json:"id"`
+	NamespaceID string `json:"namespace_id"`
+	SizeMB      int    `json:"size_mb"`
+	// "present", or "deleted": destroy the dataset, then report it destroyed.
+	DesiredState string `json:"desired_state"`
+}
+
+// CellVolume is a volume mounted into a cell, read-write at /srv/<Path>.
+type CellVolume struct {
+	ID          string `json:"id"`
+	NamespaceID string `json:"namespace_id"`
+	Path        string `json:"path"`
+}
+
+// VolumeStatus is what a runner reports about a volume.
+type VolumeStatus struct {
+	Status    string `json:"status"` // "ready" or "failed"
+	UsedBytes int64  `json:"used_bytes"`
+	Error     string `json:"error,omitempty"`
+	// The dataset is gone, after the volume was deleted.
+	Destroyed bool `json:"destroyed,omitempty"`
 }
 
 // NetworkDNS is what <service>.<network>.internal resolves to inside one network.
@@ -87,6 +114,8 @@ type Release struct {
 	RepoURL   string `json:"repo_url"`
 	Ref       string `json:"ref"`
 	Status    string `json:"status"`
+	// Volume mount points in the checkout: kept by git clean, and never tracked files.
+	KeepPaths []string `json:"keep_paths,omitempty"`
 }
 
 // Cell is one cell placed on this runner: the smallest unit of deployment, one jail
@@ -107,6 +136,7 @@ type Cell struct {
 	HealthPath      string          `json:"health_path"`
 	PlacedResources json.RawMessage `json:"placed_resources"`
 	Network         *CellNetwork    `json:"network,omitempty"`
+	Volumes         []CellVolume    `json:"volumes,omitempty"`
 	// The process's complete environment: runtime, user and platform variables (PORT, ANGEL_*).
 	// It never changes for a cell: new variables mean a new release and new cells.
 	Env map[string]string `json:"env"`

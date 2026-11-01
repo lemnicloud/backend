@@ -14,6 +14,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
+	"github.com/pocketbase/pocketbase/tools/types"
 
 	"angelcloud/backend/api"
 	_ "angelcloud/backend/internal/migrations"
@@ -962,5 +963,134 @@ func TestRuntimePresentationDoesNotRebuild(t *testing.T) {
 	}
 	if n, _ := countWhere(app, "runtime_versions", dbx.HashExp{"runtime": rt.Id}); n != 1 {
 		t.Errorf("runtime versions = %d, want 1: presentation changes must not queue a build", n)
+	}
+}
+
+func TestMountPaths(t *testing.T) {
+	for in, want := range map[string]string{"uploads": "uploads", "/srv/uploads/": "uploads", "data/db": "data/db", "a//b": "a/b"} {
+		if got, msg := cleanMountPath(in); got != want || msg != "" {
+			t.Errorf("cleanMountPath(%q) = %q, %q", in, got, msg)
+		}
+	}
+	for _, in := range []string{"", "/", "../etc", "a/../b", ".git", "a b", "x;rm"} {
+		if _, msg := cleanMountPath(in); msg == "" {
+			t.Errorf("cleanMountPath(%q) was accepted", in)
+		}
+	}
+}
+
+func TestVolumes(t *testing.T) {
+	app := newApp(t)
+	svc, rel, runner := deployFixture(t, app, 1)
+	runner.Set("last_heartbeat", types.NowDateTime())
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	tier, _ := app.FindRecordById("tiers", svc.GetString("tier"))
+	ns := svc.GetString("namespace")
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	setCellState(t, app, old[0], "running", "100.96.1.3")
+
+	// A new volume is placed on a runner of its model, detached.
+	vol := mustCreate(t, app, "volumes", map[string]any{"namespace": ns, "name": "data", "pool": tier.GetString("pool"), "size_mb": 1024})
+	vol, _ = app.FindRecordById("volumes", vol.Id)
+	if vol.GetString("runner") != runner.Id || vol.GetString("desired_state") != "present" || vol.GetString("status") != "pending" {
+		t.Fatalf("new volume = %v", vol.FieldsData())
+	}
+
+	// Attaching it stops the service's cell first: no new cell while the old one holds the slot.
+	vol.Set("service", svc.Id)
+	vol.Set("mount_path", "/srv/uploads/")
+	if err := app.Save(vol); err != nil {
+		t.Fatal(err)
+	}
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	if len(cells) != 1 || cells[0].GetString("desired_state") != "stopped" {
+		t.Fatalf("attaching should stop the old cell before starting a new one: %d cells", len(cells))
+	}
+	// Once the runner reports it gone, the new cell starts with the volume.
+	if err := app.Delete(cells[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileCells(app, svc.Id); err != nil {
+		t.Fatal(err)
+	}
+	cells, _ = app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	if len(cells) != 1 || len(cellMounts(cells[0])) != 1 || cellMounts(cells[0])[0].Path != "uploads" {
+		t.Fatalf("new cell mounts = %s", cells[0].GetString("mounts"))
+	}
+
+	// The runner gets the volume, the cell's mount and the checkout's kept path.
+	mustCreate(t, app, "releases", map[string]any{"service": svc.Id, "namespace": ns, "version": 2, "status": "queued", "runner": runner.Id, "ref": "main"})
+	snap, err := snapshot(app, runner.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Volumes) != 1 || snap.Volumes[0].SizeMB != 1024 || snap.Volumes[0].DesiredState != "present" {
+		t.Errorf("snapshot volumes = %+v", snap.Volumes)
+	}
+	var cellVols []api.CellVolume
+	for _, c := range snap.Cells {
+		if c.ID == cells[0].Id {
+			cellVols = c.Volumes
+		}
+	}
+	if len(cellVols) != 1 || cellVols[0].Path != "uploads" || cellVols[0].NamespaceID != ns {
+		t.Errorf("cell volumes = %+v", cellVols)
+	}
+	if len(snap.Releases) != 1 || !slices.Equal(snap.Releases[0].KeepPaths, []string{"uploads"}) {
+		t.Errorf("release keep paths = %+v", snap.Releases)
+	}
+
+	// One cell only, no overlapping mounts, no shrinking.
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("cell_count", 2)
+	if err := app.Save(svc); err == nil {
+		t.Error("a service with a volume scaled to two cells")
+	}
+	if _, err := create(t, app, "volumes", map[string]any{"namespace": ns, "name": "nested", "pool": tier.GetString("pool"), "size_mb": 64, "service": svc.Id, "mount_path": "uploads/thumbs"}); err == nil {
+		t.Error("a volume nested in another was attached")
+	}
+	vol, _ = app.FindRecordById("volumes", vol.Id)
+	vol.Set("size_mb", 512)
+	if err := app.Save(vol); err == nil {
+		t.Error("a volume shrank")
+	}
+
+	// Deleting: refused while attached; once detached, it's marked deleted and waits for its runner.
+	token := userToken(t, app, "erin")
+	del := func(name string, status int, content string) {
+		(&tests.ApiScenario{
+			Name:                  name,
+			Method:                http.MethodDelete,
+			URL:                   "/api/collections/volumes/records/" + vol.Id,
+			Headers:               map[string]string{"Authorization": token},
+			TestAppFactory:        func(testing.TB) *tests.TestApp { return app },
+			ExpectedStatus:        status,
+			ExpectedContent:       []string{content},
+			DisableTestAppCleanup: true,
+		}).Test(t)
+	}
+	del("delete an attached volume", 400, "Detach this volume")
+	vol, _ = app.FindRecordById("volumes", vol.Id)
+	vol.Set("service", "")
+	if err := app.Save(vol); err != nil {
+		t.Fatal(err)
+	}
+	(&tests.ApiScenario{
+		Name:                  "delete a detached volume",
+		Method:                http.MethodDelete,
+		URL:                   "/api/collections/volumes/records/" + vol.Id,
+		Headers:               map[string]string{"Authorization": token},
+		TestAppFactory:        func(testing.TB) *tests.TestApp { return app },
+		ExpectedStatus:        204,
+		DisableTestAppCleanup: true,
+	}).Test(t)
+	vol, err = app.FindRecordById("volumes", vol.Id)
+	if err != nil || vol.GetString("desired_state") != "deleted" {
+		t.Fatalf("a deleted volume should stay until its runner destroys it: %v", err)
 	}
 }

@@ -24,6 +24,7 @@ func Register(app core.App) *Platform {
 	p.bindNamespaces()
 	p.bindServices()
 	p.bindNetworks()
+	p.bindVolumes()
 	p.bindRuntimes()
 	p.bindPlatformConfig()
 	p.bindDeploys()
@@ -46,6 +47,7 @@ func Register(app core.App) *Platform {
 		runner.POST("/cells/{id}/status", p.cellStatus)
 		runner.POST("/releases/{id}/status", p.releaseStatus)
 		runner.POST("/runtime-versions/{id}/status", p.runtimeVersionStatus)
+		runner.POST("/volumes/{id}/status", p.volumeStatus)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		go p.runEdgeReconciler(ctx)

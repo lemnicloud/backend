@@ -79,6 +79,7 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 			Releases: []api.Release{},
 			Cells:    []api.Cell{},
 			Networks: []api.NetworkDNS{},
+			Volumes:  []api.Volume{},
 		}
 
 		// Config: global values, overridden by this runner's scope.
@@ -129,12 +130,21 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 			if err != nil {
 				return err
 			}
+			mounts, err := serviceMounts(tx, svc.Id)
+			if err != nil {
+				return err
+			}
+			var keep []string
+			for _, m := range mounts {
+				keep = append(keep, m.Path)
+			}
 			s.Releases = append(s.Releases, api.Release{
 				ID:        r.Id,
 				ServiceID: svc.Id,
 				RepoURL:   svc.GetString("repo_url"),
 				Ref:       r.GetString("ref"),
 				Status:    r.GetString("status"),
+				KeepPaths: keep,
 			})
 		}
 
@@ -179,6 +189,9 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 			}
 			c.Env["ANGEL_CELL_ID"] = cell.Id
 			c.Env["ANGEL_CELL_SLOT"] = strconv.Itoa(cell.GetInt("slot"))
+			for _, m := range cellMounts(cell) {
+				c.Volumes = append(c.Volumes, api.CellVolume{ID: m.Volume, NamespaceID: cell.GetString("namespace"), Path: m.Path})
+			}
 			if network, prefix, ok := cellNetwork(tx, cell); ok {
 				c.Network = &api.CellNetwork{
 					ID:      network.Id,
@@ -198,6 +211,20 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				}
 			}
 			s.Cells = append(s.Cells, c)
+		}
+
+		// Volumes that live here, attached or not: the runner keeps their datasets.
+		volumes, err := tx.FindAllRecords("volumes", dbx.HashExp{"runner": runner.Id})
+		if err != nil {
+			return err
+		}
+		for _, v := range volumes {
+			s.Volumes = append(s.Volumes, api.Volume{
+				ID:           v.Id,
+				NamespaceID:  v.GetString("namespace"),
+				SizeMB:       v.GetInt("size_mb"),
+				DesiredState: v.GetString("desired_state"),
+			})
 		}
 
 		out = s
