@@ -72,7 +72,6 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				ID:         runner.Id,
 				Name:       runner.GetString("name"),
 				PoolID:     pool.Id,
-				Arch:       pool.GetString("arch"),
 				JailSubnet: runner.GetString("jail_subnet"),
 			},
 			Config:   map[string]json.RawMessage{},

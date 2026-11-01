@@ -151,7 +151,7 @@ func TestRevisionBumps(t *testing.T) {
 	app := newApp(t)
 	start := revision(t, app)
 
-	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
 	if revision(t, app) != start+1 {
 		t.Fatalf("creating a pool didn't bump the revision")
 	}
@@ -198,7 +198,7 @@ func TestRevisionBumps(t *testing.T) {
 
 func TestRuntimeVersionsQueueOnDefinitionChange(t *testing.T) {
 	app := newApp(t)
-	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
 	rt := mustCreate(t, app, "runtimes", map[string]any{
 		"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true,
 	})
@@ -257,8 +257,8 @@ func TestServiceNeedsRuntimeInTierPool(t *testing.T) {
 	app := newApp(t)
 	u, _ := newUser(t, app, "dana")
 	ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", u.Id)
-	arm := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
-	x86 := mustCreate(t, app, "runner_pools", map[string]any{"name": "x86-64", "arch": "amd64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	arm := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	x86 := mustCreate(t, app, "runner_pools", map[string]any{"name": "x86-64", "cpu_overcommit": 1, "memory_overcommit": 1})
 	tier := mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": arm.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
 	rt := mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{x86.Id}, "enabled": true})
 
@@ -292,8 +292,7 @@ func TestRegisterRunnerAndSnapshot(t *testing.T) {
 				t.Fatal(err)
 			}
 			Register(app)
-			pool = mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64",
-				"cpu_overcommit": 4, "memory_overcommit": 1, "reserved_cpu": 1, "reserved_memory": 1073741824})
+			pool = mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 4, "memory_overcommit": 1, "reserved_cpu": 1, "reserved_memory": 1073741824})
 			mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": pool.Id, "token_hash": HashToken("join-me")})
 			mustCreate(t, app, "platform_config", map[string]any{"key": "zfs.prefix", "scope": "global", "value": "zroot/angelcloud"})
 			return app
@@ -321,7 +320,7 @@ func TestRegisterRunnerAndSnapshot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if snap.Runner.Arch != "aarch64" || snap.Runner.JailSubnet != "100.96.1.0/24" {
+			if snap.Runner.JailSubnet != "100.96.1.0/24" {
 				t.Errorf("runner in snapshot = %+v", snap.Runner)
 			}
 			if string(snap.Config["zfs.prefix"]) != `"zroot/angelcloud"` {
@@ -340,7 +339,7 @@ func TestRegisterRunnerAndSnapshot(t *testing.T) {
 	reuse.TestAppFactory = func(t testing.TB) *tests.TestApp {
 		app, _ := tests.NewTestApp(t.TempDir())
 		Register(app)
-		p := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+		p := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
 		r := mustCreate(t, app, "runners", map[string]any{"name": "vm1", "pool": p.Id, "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
 		mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": p.Id, "token_hash": HashToken("join-me"), "used_by": r.Id})
 		return app
@@ -350,11 +349,20 @@ func TestRegisterRunnerAndSnapshot(t *testing.T) {
 	reuse.AfterTestFunc = nil
 	reuse.Test(t)
 
+	// The pool's first runner set its architecture; a runner of another one is refused.
 	wrongArch := scenario
 	wrongArch.Name = "a runner of the wrong architecture is refused"
-	wrongArch.Body = strings.NewReader(`{"token": "join-me", "name": "vm3", "machine_arch": "amd64"}`)
+	wrongArch.Body = strings.NewReader(`{"token": "join-me-too", "name": "vm3", "machine_arch": "amd64"}`)
+	wrongArch.TestAppFactory = func(t testing.TB) *tests.TestApp {
+		app, _ := tests.NewTestApp(t.TempDir())
+		Register(app)
+		p := mustCreate(t, app, "runner_pools", map[string]any{"name": "arm", "cpu_overcommit": 1, "memory_overcommit": 1})
+		mustCreate(t, app, "runners", map[string]any{"name": "vm1", "pool": p.Id, "machine_arch": "aarch64", "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
+		mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": p.Id, "token_hash": HashToken("join-me-too")})
+		return app
+	}
 	wrongArch.ExpectedStatus = 400
-	wrongArch.ExpectedContent = []string{"This pool is aarch64"}
+	wrongArch.ExpectedContent = []string{"This pool's runners are aarch64"}
 	wrongArch.AfterTestFunc = nil
 	wrongArch.Test(t)
 }
@@ -445,7 +453,7 @@ func TestAccessRules(t *testing.T) {
 			s := &scenarios[i]
 			s.TestAppFactory = func(t testing.TB) *tests.TestApp {
 				app := factory(t)
-				pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+				pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
 				tier := mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
 				rt := mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true})
 				s.Body = strings.NewReader(`{"namespace": "` + bobNamespace + `", "name": "sneaky", "type": "web", "repo_url": "https://example.com/x.git",
@@ -462,7 +470,7 @@ func deployFixture(t *testing.T, app *tests.TestApp, cells int) (svc, rel, runne
 	t.Helper()
 	u, _ := newUser(t, app, "erin")
 	ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", u.Id)
-	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
 	tier := mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
 	rt := mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true, "envs": map[string]string{"LANG": "C.UTF-8", "GREETING": "from the runtime"}})
 	runner = mustCreate(t, app, "runners", map[string]any{"name": "vm1", "pool": pool.Id, "status": "ready", "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
@@ -655,9 +663,9 @@ func TestModels(t *testing.T) {
 		TestAppFactory: func(t testing.TB) *tests.TestApp {
 			app := newApp(t)
 			newUser(t, app, "erin")
-			std := mustCreate(t, app, "runner_pools", map[string]any{"name": "x86-64", "display_name": "Standard", "description": "General purpose", "arch": "amd64", "cpu_overcommit": 4, "memory_overcommit": 1, "sort_order": 1})
-			arm := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "arch": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1, "sort_order": 2})
-			empty := mustCreate(t, app, "runner_pools", map[string]any{"name": "empty", "arch": "amd64", "cpu_overcommit": 1, "memory_overcommit": 1})
+			std := mustCreate(t, app, "runner_pools", map[string]any{"name": "x86-64", "display_name": "Standard", "description": "General purpose", "cpu_overcommit": 4, "memory_overcommit": 1, "sort_order": 1})
+			arm := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1, "sort_order": 2})
+			empty := mustCreate(t, app, "runner_pools", map[string]any{"name": "empty", "cpu_overcommit": 1, "memory_overcommit": 1})
 			mustCreate(t, app, "tiers", map[string]any{"name": "x2", "pool": std.Id, "cpu": 0.5, "memory_mb": 512, "enabled": true, "public": true, "sort_order": 2})
 			mustCreate(t, app, "tiers", map[string]any{"name": "x1", "pool": std.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "sort_order": 1})
 			mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": arm.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})

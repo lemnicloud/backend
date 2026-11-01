@@ -62,7 +62,6 @@ type Runner struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	PoolID     string `json:"pool_id"`
-	Arch       string `json:"arch"`
 	JailSubnet string `json:"jail_subnet"`
 }
 

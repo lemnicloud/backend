@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
 
@@ -36,8 +37,8 @@ func (p *Platform) registerRunner(e *core.RequestEvent) error {
 	if err := e.BindBody(&req); err != nil {
 		return e.BadRequestError("Invalid body.", err)
 	}
-	if req.Token == "" || !migrations.DNSLabelRe.MatchString(req.Name) {
-		return e.BadRequestError("A token and a valid runner name are required.", nil)
+	if req.Token == "" || !migrations.DNSLabelRe.MatchString(req.Name) || req.MachineArch == "" {
+		return e.BadRequestError("A token, a valid runner name and the machine architecture are required.", nil)
 	}
 
 	var resp api.RegisterResponse
@@ -53,8 +54,11 @@ func (p *Platform) registerRunner(e *core.RequestEvent) error {
 		if err != nil {
 			return err
 		}
-		if pool.GetString("arch") != req.MachineArch {
-			return e.BadRequestError(fmt.Sprintf("This pool is %s; the runner reported %s.", pool.GetString("arch"), req.MachineArch), nil)
+		// A pool is one architecture: a service's binary has to run on every runner its cells
+		// can land on. The first runner sets it; the rest must match.
+		if other, err := txApp.FindFirstRecordByFilter("runners", "pool = {:p} && machine_arch != {:a}",
+			dbx.Params{"p": pool.Id, "a": req.MachineArch}); err == nil {
+			return e.BadRequestError(fmt.Sprintf("This pool's runners are %s; the runner reported %s.", other.GetString("machine_arch"), req.MachineArch), nil)
 		}
 		subnet, err := nextJailSubnet(txApp)
 		if err != nil {
