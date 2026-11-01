@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
+	"github.com/pocketbase/pocketbase/tools/types"
 )
 
 func setConfig(t testing.TB, app core.App, key string, value any) {
@@ -355,5 +357,98 @@ func TestTierDiskIO(t *testing.T) {
 	b, _ := json.Marshal(ModelTier{DiskWriteMBps: 10})
 	if !strings.Contains(string(b), `"disk_write_mbps":10`) || strings.Contains(string(b), "disk_read_mbps") {
 		t.Fatalf("model tier = %s", b)
+	}
+}
+
+func TestDeleteNamespace(t *testing.T) {
+	const acme = "acmenamespace01"
+	headers := map[string]string{}
+	adminHeaders := map[string]string{}
+	// alice owns acme, bob is an admin there. setup adds what's still in the namespace.
+	factory := func(setup func(t testing.TB, app *tests.TestApp)) func(t testing.TB) *tests.TestApp {
+		return func(t testing.TB) *tests.TestApp {
+			app := newApp(t)
+			alice, _ := newUser(t, app, "alice")
+			bob, _ := newUser(t, app, "bob")
+			mustCreate(t, app, "namespaces", map[string]any{"id": acme, "slug": "acme", "kind": "shared"})
+			if err := addMember(app, acme, alice.Id, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			if err := addMember(app, acme, bob.Id, "admin"); err != nil {
+				t.Fatal(err)
+			}
+			mustCreate(t, app, "networks", map[string]any{"namespace": acme, "name": "backend", "ip_range": "10.10.0.0/16"})
+			if setup != nil {
+				setup(t, app)
+			}
+			headers["Authorization"] = userToken(t, app, "alice")
+			adminHeaders["Authorization"] = userToken(t, app, "bob")
+			return app
+		}
+	}
+	volume := func(state string) func(t testing.TB, app *tests.TestApp) {
+		return func(t testing.TB, app *tests.TestApp) {
+			pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "p", "cpu_overcommit": 1, "memory_overcommit": 1})
+			runner := mustCreate(t, app, "runners", map[string]any{"name": "r1", "pool": pool.Id, "status": "ready", "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef", "last_heartbeat": types.NowDateTime()})
+			v := mustCreate(t, app, "volumes", map[string]any{"namespace": acme, "name": "data", "pool": pool.Id, "size_mb": 512, "runner": runner.Id})
+			if state != "" {
+				v, _ = app.FindRecordById("volumes", v.Id)
+				v.Set("desired_state", state)
+				if err := app.Save(v); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	scenarios := []tests.ApiScenario{
+		{
+			Name: "an owner deletes an empty namespace, its networks and memberships with it", Method: http.MethodDelete,
+			URL: "/api/collections/namespaces/records/" + acme, Headers: headers, TestAppFactory: factory(nil), ExpectedStatus: 204,
+			AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
+				for _, c := range []string{"networks", "namespace_members"} {
+					if n, _ := app.CountRecords(c, dbx.HashExp{"namespace": acme}); n != 0 {
+						t.Errorf("%d %s left", n, c)
+					}
+				}
+			},
+		},
+		{
+			Name: "an admin can't", Method: http.MethodDelete, URL: "/api/collections/namespaces/records/" + acme,
+			Headers: adminHeaders, TestAppFactory: factory(nil), ExpectedStatus: 403, ExpectedContent: []string{"Only an owner"},
+		},
+		{
+			Name: "not while it has volumes", Method: http.MethodDelete, URL: "/api/collections/namespaces/records/" + acme,
+			Headers: headers, TestAppFactory: factory(volume("")), ExpectedStatus: 400, ExpectedContent: []string{"volumes first"},
+		},
+		{
+			Name: "or while they're still being deleted", Method: http.MethodDelete, URL: "/api/collections/namespaces/records/" + acme,
+			Headers: headers, TestAppFactory: factory(volume("deleted")), ExpectedStatus: 400, ExpectedContent: []string{"still being deleted"},
+		},
+		{
+			Name: "a personal namespace can't be deleted", Method: http.MethodDelete, URL: "/api/collections/namespaces/records/{alice}",
+			Headers: headers, ExpectedStatus: 404, ExpectedContent: []string{`"status":404`}, // its rule only lets shared namespaces be deleted
+			TestAppFactory: factory(nil),
+		},
+	}
+	for _, s := range scenarios {
+		if strings.Contains(s.URL, "{alice}") {
+			url, build := s.URL, s.TestAppFactory
+			s.TestAppFactory = func(t testing.TB) *tests.TestApp {
+				app := build(t)
+				alice, _ := app.FindFirstRecordByData("users", "handle", "alice")
+				ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", alice.Id)
+				s.URL = strings.ReplaceAll(url, "{alice}", ns.Id)
+				return app
+			}
+		}
+		s.Test(t)
+	}
+
+	// With a service: refused until it's gone.
+	app := newApp(t)
+	svc, _, _ := deployFixture(t, app, 1)
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	if msg := namespaceDeleteBlocker(app, ns.Id); !strings.Contains(msg, "services first") {
+		t.Fatalf("blocker with a service = %q", msg)
 	}
 }

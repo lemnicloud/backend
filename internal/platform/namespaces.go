@@ -86,14 +86,33 @@ func (p *Platform) bindNamespaces() {
 		}
 		return e.Next()
 	})
+	// Deleting a shared namespace: its services and volumes go first, each with its own
+	// confirmation (a volume's data can't be recovered). Its networks hold nothing and go with
+	// it, as its memberships do. A personal namespace goes only with its user.
 	p.app.OnRecordDeleteRequest("namespaces").BindFunc(func(e *core.RecordRequestEvent) error {
-		if !e.HasSuperuserAuth() && !isRole(e.App, e.Record.Id, e.Auth.Id, "owner") {
+		ns := e.Record
+		if ns.GetString("kind") != "shared" {
+			return e.BadRequestError("A personal namespace can't be deleted.", nil)
+		}
+		if !e.HasSuperuserAuth() && !isRole(e.App, ns.Id, e.Auth.Id, "owner") {
 			return e.ForbiddenError("Only an owner can delete a namespace.", nil)
 		}
-		if n, _ := countWhere(e.App, "services", dbx.HashExp{"namespace": e.Record.Id}); n > 0 {
-			return e.BadRequestError("The namespace still holds services.", nil)
+		if msg := namespaceDeleteBlocker(e.App, ns.Id); msg != "" {
+			return e.BadRequestError(msg, nil)
 		}
-		return e.Next()
+		return e.App.RunInTransaction(func(txApp core.App) error {
+			networks, err := txApp.FindAllRecords("networks", dbx.HashExp{"namespace": ns.Id})
+			if err != nil {
+				return err
+			}
+			for _, n := range networks {
+				if err := txApp.Delete(n); err != nil {
+					return err
+				}
+			}
+			e.App = txApp
+			return e.Next()
+		})
 	})
 
 	// Owner changes need an owner, and a namespace always keeps at least one owner.
@@ -213,4 +232,24 @@ func ownerCount(app core.App, namespaceID string) int {
 func countWhere(app core.App, collection string, where dbx.Expression) (int, error) {
 	records, err := app.FindAllRecords(collection, where)
 	return len(records), err
+}
+
+// namespaceDeleteBlocker says what still has to go before a namespace can be deleted, or "".
+func namespaceDeleteBlocker(app core.App, namespaceID string) string {
+	if n, _ := app.CountRecords("services", dbx.HashExp{"namespace": namespaceID}); n > 0 {
+		return "Delete this namespace's services first."
+	}
+	volumes, err := app.FindAllRecords("volumes", dbx.HashExp{"namespace": namespaceID})
+	if err != nil {
+		return "This namespace couldn't be checked. Try again."
+	}
+	for _, v := range volumes {
+		if v.GetString("desired_state") != "deleted" {
+			return "Delete this namespace's volumes first."
+		}
+	}
+	if len(volumes) > 0 {
+		return "This namespace's volumes are still being deleted. Try again in a minute."
+	}
+	return ""
 }

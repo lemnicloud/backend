@@ -58,7 +58,7 @@ func TestUnverifiedUsers(t *testing.T) {
 			app := build(t)
 			s.URL = strings.ReplaceAll(url, "{svc}", svcID)
 			if strings.HasSuffix(url, "/networks/records") {
-				s.Body = strings.NewReader(`{"name": "backend", "range": "10.10.0.0/24", "namespace": "` + nsID + `"}`)
+				s.Body = strings.NewReader(`{"name": "backend", "ip_range": "10.10.0.0/24", "namespace": "` + nsID + `"}`)
 			}
 			return app
 		}
