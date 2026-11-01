@@ -38,6 +38,8 @@ type ModelRuntime struct {
 	Entrypoint  string `json:"entrypoint,omitempty"`
 	DefaultPort int    `json:"default_port,omitempty"`
 	Private     bool   `json:"private"`
+	// Variables a service on this runtime must set. A secret one can't be stored in the clear.
+	RequiredEnvs map[string]RequiredEnv `json:"required_envs,omitempty"`
 }
 
 // modelRuntime is a runtime as users see it: its display name (or name), description and icon.
@@ -51,6 +53,9 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	}
 	if icon := r.GetString("icon"); icon != "" {
 		mr.Icon = "/api/files/" + r.BaseFilesPath() + "/" + icon
+	}
+	if required, err := parseRequiredEnvs(r.GetString("required_envs")); err == nil && len(required) > 0 {
+		mr.RequiredEnvs = required
 	}
 	return mr
 }

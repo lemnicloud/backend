@@ -225,6 +225,29 @@ func TestRuntimeVersionsQueueOnDefinitionChange(t *testing.T) {
 		t.Error("changing envs changed the definition or queued a build")
 	}
 
+	rt.Set("required_envs", map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "description": "Superuser password"}})
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	if rt.GetString("definition_hash") != hash || len(versions()) != 1 {
+		t.Error("changing required_envs changed the definition or queued a build")
+	}
+	for _, bad := range []string{
+		`{"PORT": {"secret": true}}`,
+		`{"LANG": {"secret": false}}`,
+		`{"POSTGRES_PASSWORD": {"secret": true, "hint": "no"}}`,
+		`["POSTGRES_PASSWORD"]`,
+	} {
+		rt.Set("required_envs", bad)
+		if err := app.Save(rt); err == nil {
+			t.Errorf("accepted required_envs %s", bad)
+		}
+	}
+	rt.Set("required_envs", map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true}})
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+
 	rt.Set("packages", []string{"ca_root_nss"})
 	if err := app.Save(rt); err != nil {
 		t.Fatal(err)
@@ -577,6 +600,67 @@ func TestCellsRollWithoutDowntime(t *testing.T) {
 	}
 }
 
+func TestRequiredEnvs(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Set("required_envs", map[string]any{
+		"POSTGRES_PASSWORD": map[string]any{"secret": true, "description": "Used on first start"},
+		"POSTGRES_USER":     map[string]any{"description": "Database role"},
+	})
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	if msg := unmetRequiredEnv(app, svc); msg != "This runtime requires POSTGRES_PASSWORD and POSTGRES_USER." {
+		t.Fatalf("missing = %q", msg)
+	}
+
+	mustCreate(t, app, "env_vars", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "key": "POSTGRES_PASSWORD", "value": "visible"})
+	user := "postgres"
+	if msg := unmetRequiredInputs(app, svc, []envVarInput{
+		{Key: "POSTGRES_PASSWORD", Value: &user, Secret: false},
+		{Key: "POSTGRES_USER", Value: &user, Secret: false},
+	}); msg != "POSTGRES_PASSWORD must be stored as a secret." {
+		t.Fatalf("plain = %q", msg)
+	}
+
+	blank := "  "
+	if msg := unmetRequiredInputs(app, svc, []envVarInput{
+		{Key: "POSTGRES_PASSWORD", Value: &blank, Secret: true},
+		{Key: "POSTGRES_USER", Value: &user, Secret: false},
+	}); msg != "This runtime requires POSTGRES_PASSWORD." {
+		t.Fatalf("blank = %q", msg)
+	}
+
+	pw, err := app.FindFirstRecordByFilter("env_vars", "key = 'POSTGRES_PASSWORD'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw.Set("value", "")
+	pw.Set("secret", true)
+	pw.Set("secret_value", "s3cret")
+	if err := app.Save(pw); err != nil {
+		t.Fatal(err)
+	}
+	mustCreate(t, app, "env_vars", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "key": "POSTGRES_USER", "value": "postgres"})
+	if msg := unmetRequiredEnv(app, svc); msg != "" {
+		t.Fatalf("satisfied = %q", msg)
+	}
+	// An empty value keeps the stored secret.
+	if msg := unmetRequiredInputs(app, svc, []envVarInput{
+		{Key: "POSTGRES_PASSWORD", Secret: true},
+		{Key: "POSTGRES_USER", Value: &user, Secret: false},
+	}); msg != "" {
+		t.Fatalf("kept secret = %q", msg)
+	}
+}
+
 func TestEnvVars(t *testing.T) {
 	for _, k := range []string{"PORT", "ANGEL_CELL_ID", "1BAD", "has-dash"} {
 		if checkEnvKey(k) == "" {
@@ -679,13 +763,14 @@ func TestModels(t *testing.T) {
 				t.Fatal(err)
 			}
 			mustCreate(t, app, "runtimes", map[string]any{"name": "node24", "display_name": "Node.js", "description": "Node.js 24 with npm", "example_entrypoint": "node server.js",
-				"icon": icon, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"node24"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 1})
+				"required_envs": map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "description": "Superuser password"}},
+				"icon":          icon, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"node24"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 1})
 			headers["Authorization"] = userToken(t, app, "erin")
 			return app
 		},
 		Headers:            headers,
 		ExpectedStatus:     200,
-		ExpectedContent:    []string{`"name":"Standard"`, `"description":"General purpose"`, `"name":"aarch64"`, `"name":"x1"`, `"name":"Node.js"`, `"description":"Node.js 24 with npm"`, `"icon":"/api/files/`, `node`, `"example_entrypoint":"node server.js"`},
+		ExpectedContent:    []string{`"name":"Standard"`, `"description":"General purpose"`, `"name":"aarch64"`, `"name":"x1"`, `"name":"Node.js"`, `"description":"Node.js 24 with npm"`, `"icon":"/api/files/`, `node`, `"example_entrypoint":"node server.js"`, `"required_envs":{"POSTGRES_PASSWORD":{"secret":true,"description":"Superuser password"}}`},
 		NotExpectedContent: []string{`"name":"empty"`, `overcommit`, `"arch"`, `"name":"hidden"`},
 		AfterTestFunc:      func(t testing.TB, app *tests.TestApp, res *http.Response) {},
 	}

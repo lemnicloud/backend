@@ -54,6 +54,9 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 		}
 		seen[v.Key] = true
 	}
+	if msg := unmetRequiredInputs(e.App, svc, req.Vars); msg != "" {
+		return e.BadRequestError(msg, nil)
+	}
 
 	var changed []string
 	err = e.App.RunInTransaction(func(tx core.App) error {
@@ -186,6 +189,112 @@ func envRelease(app core.App, serviceID, userID string, changed []string) (*core
 		return setRelease(tx, svc.Id, rel)
 	})
 	return dep, err
+}
+
+// unmetRequiredEnv reports a variable the service's runtime requires and the service
+// doesn't have. A required secret stored as a plain variable counts as missing too.
+func unmetRequiredEnv(app core.App, svc *core.Record) string {
+	required, msg := serviceRequiredEnvs(app, svc)
+	if msg != "" || len(required) == 0 {
+		return msg
+	}
+	vars, err := app.FindAllRecords("env_vars", dbx.HashExp{"service": svc.Id})
+	if err != nil {
+		return "The runtime's required variables couldn't be checked."
+	}
+	have := map[string]*core.Record{}
+	for _, v := range vars {
+		have[v.GetString("key")] = v
+	}
+	return unmetRequired(required, func(key string) (string, bool, bool) {
+		v := have[key]
+		if v == nil {
+			return "", false, false
+		}
+		return envValue(v), v.GetBool("secret"), true
+	})
+}
+
+// unmetRequiredInputs is unmetRequiredEnv for a set of variables about to be saved.
+// A nil value keeps an existing secret's value.
+func unmetRequiredInputs(app core.App, svc *core.Record, vars []envVarInput) string {
+	required, msg := serviceRequiredEnvs(app, svc)
+	if msg != "" || len(required) == 0 {
+		return msg
+	}
+	existing, err := app.FindAllRecords("env_vars", dbx.HashExp{"service": svc.Id})
+	if err != nil {
+		return "The runtime's required variables couldn't be checked."
+	}
+	have := map[string]*core.Record{}
+	for _, v := range existing {
+		have[v.GetString("key")] = v
+	}
+	incoming := map[string]envVarInput{}
+	for _, v := range vars {
+		incoming[v.Key] = v
+	}
+	return unmetRequired(required, func(key string) (string, bool, bool) {
+		v, ok := incoming[key]
+		if !ok {
+			return "", false, false
+		}
+		if v.Value == nil {
+			if cur := have[key]; cur != nil {
+				return envValue(cur), v.Secret, true
+			}
+			return "", false, false
+		}
+		return *v.Value, v.Secret, true
+	})
+}
+
+// serviceRequiredEnvs reads the runtime's required variables. The string is set when
+// the field can't be read; an empty map means the runtime requires nothing.
+func serviceRequiredEnvs(app core.App, svc *core.Record) (map[string]RequiredEnv, string) {
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil {
+		return nil, ""
+	}
+	required, err := parseRequiredEnvs(rt.GetString("required_envs"))
+	if err != nil {
+		return nil, "This runtime's required variables are invalid."
+	}
+	return required, ""
+}
+
+func unmetRequired(required map[string]RequiredEnv, have func(key string) (value string, secret, ok bool)) string {
+	var missing, plain []string
+	for key, spec := range required {
+		value, secret, ok := have(key)
+		if !ok || strings.TrimSpace(value) == "" {
+			missing = append(missing, key)
+			continue
+		}
+		if spec.Secret && !secret {
+			plain = append(plain, key)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(plain)
+	if len(missing) > 0 {
+		return "This runtime requires " + joinAnd(missing) + "."
+	}
+	if len(plain) > 0 {
+		return joinAnd(plain) + " must be stored as a secret."
+	}
+	return ""
+}
+
+func joinAnd(keys []string) string {
+	switch len(keys) {
+	case 0:
+		return ""
+	case 1:
+		return keys[0]
+	default:
+		return strings.Join(keys[:len(keys)-1], ", ") + " and " + keys[len(keys)-1]
+	}
 }
 
 func checkEnvKey(key string) string {

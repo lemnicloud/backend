@@ -5,6 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
 	validation "github.com/pocketbase/ozzo-validation/v4"
@@ -20,6 +23,15 @@ type runtimeFile struct {
 	Contents string `json:"contents"`
 	Mode     string `json:"mode"`
 }
+
+// RequiredEnv is one variable a service on this runtime must set. Secret means the value
+// has to be stored as a secret; the console won't offer it as a plain variable.
+type RequiredEnv struct {
+	Secret      bool   `json:"secret"`
+	Description string `json:"description,omitempty"`
+}
+
+const requiredEnvDescriptionMax = 200
 
 func (p *Platform) bindRuntimes() {
 	p.app.OnRecordValidate("runtimes").BindFunc(func(e *core.RecordEvent) error {
@@ -62,7 +74,41 @@ func validateRuntime(r *core.Record) error {
 	if err := decodeField(r, "envs", &envs); err != nil {
 		return validation.Errors{"envs": validation.NewError("validation_invalid", "Must be an object of string values.")}
 	}
+	required, err := parseRequiredEnvs(r.GetString("required_envs"))
+	if err != nil {
+		return validation.Errors{"required_envs": validation.NewError("validation_invalid", "Must be an object of {secret, description}, for example {\"POSTGRES_PASSWORD\": {\"secret\": true}}.")}
+	}
+	for key, spec := range required {
+		if msg := checkEnvKey(key); msg != "" {
+			return validation.Errors{"required_envs": validation.NewError("validation_invalid", msg)}
+		}
+		if _, fixed := envs[key]; fixed {
+			return validation.Errors{"required_envs": validation.NewError("validation_fixed", key+" is already set in envs. A required variable is one the user sets.")}
+		}
+		if utf8.RuneCountInString(spec.Description) > requiredEnvDescriptionMax {
+			return validation.Errors{"required_envs": validation.NewError("validation_invalid", key+"'s description is too long.")}
+		}
+	}
 	return nil
+}
+
+// parseRequiredEnvs reads a runtime's required_envs. An empty field means none.
+// Unknown keys inside an entry are refused, so a typo isn't silently ignored.
+func parseRequiredEnvs(raw string) (map[string]RequiredEnv, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var out map[string]RequiredEnv
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return nil, fmt.Errorf("trailing data")
+	}
+	return out, nil
 }
 
 // decodeField decodes a JSON field into dst; an empty field leaves dst at its zero value.

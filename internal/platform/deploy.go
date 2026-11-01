@@ -29,6 +29,9 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
 		return e.NotFoundError("Service not found.", nil)
 	}
+	if msg := unmetRequiredEnv(e.App, svc); msg != "" {
+		return e.BadRequestError(msg, nil)
+	}
 	var req deployRequest
 	_ = e.BindBody(&req)
 	if req.Ref == "" {
