@@ -293,7 +293,7 @@ func TestRegisterRunnerAndSnapshot(t *testing.T) {
 				t.Fatal(err)
 			}
 			Register(app)
-			pool = mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 4, "memory_overcommit": 1, "reserved_cpu": 1, "reserved_memory": 1073741824})
+			pool = mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 4, "memory_overcommit": 1})
 			mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": pool.Id, "token_hash": HashToken("join-me")})
 			mustCreate(t, app, "platform_config", map[string]any{"key": "zfs.prefix", "scope": "global", "value": "zroot/angelcloud"})
 			return app
@@ -308,8 +308,8 @@ func TestRegisterRunnerAndSnapshot(t *testing.T) {
 			if runner.GetString("jail_subnet") != "100.96.1.0/24" {
 				t.Errorf("jail_subnet = %q", runner.GetString("jail_subnet"))
 			}
-			// (2 CPUs - 1 reserved) * 4 overcommit; (4 GiB - 1 GiB) * 1.
-			if runner.GetFloat("allocatable_cpu") != 4 || runner.GetInt("allocatable_memory") != 3221225472 {
+			// 2 CPUs * 4 overcommit; 4 GiB * 1.
+			if runner.GetFloat("allocatable_cpu") != 8 || runner.GetInt("allocatable_memory") != 4294967296 {
 				t.Errorf("allocatable = %v CPU, %v bytes", runner.GetFloat("allocatable_cpu"), runner.GetInt("allocatable_memory"))
 			}
 			token, _ := app.FindFirstRecordByData("pool_join_tokens", "token_hash", HashToken("join-me"))
@@ -912,4 +912,29 @@ func TestEdgeStatusDoesNotWakeReconciler(t *testing.T) {
 	if edge.GetInt("applied_revision") != 7 || edge.GetString("last_error") != "caddy /load: 400" {
 		t.Errorf("a failed push should keep the last applied revision and record the error: %v", edge.FieldsData())
 	}
+}
+
+// Memory can be oversold: a runner's allocatable memory is its RAM times memory_overcommit,
+// above 1 too.
+func TestMemoryOversell(t *testing.T) {
+	app := newApp(t)
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "oversold", "cpu_overcommit": 4, "memory_overcommit": 2.5})
+	mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": pool.Id, "token_hash": HashToken("join-oversold")})
+	(&tests.ApiScenario{
+		Method:          http.MethodPost,
+		URL:             "/internal/runners/register",
+		Body:            strings.NewReader(`{"token": "join-oversold", "name": "big", "machine_arch": "amd64", "cpu_count": 1, "memory_bytes": 3221225472}`),
+		TestAppFactory:  func(testing.TB) *tests.TestApp { return app },
+		ExpectedStatus:  200,
+		ExpectedContent: []string{`"name":"big"`},
+		AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
+			r, err := app.FindFirstRecordByData("runners", "name", "big")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.GetFloat("allocatable_cpu") != 4 || r.GetInt("allocatable_memory") != 8053063680 {
+				t.Errorf("allocatable = %v CPU, %v bytes; want 4 and 7.5 GiB", r.GetFloat("allocatable_cpu"), r.GetInt("allocatable_memory"))
+			}
+		},
+	}).Test(t)
 }

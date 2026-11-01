@@ -9,7 +9,7 @@ import (
 )
 
 // Model is a runner pool as users see it: a name, a description, and what can run on it.
-// Pool internals (architecture, overcommit, reserved capacity) stay with operators.
+// Pool internals (architecture, overcommit) stay with operators.
 type Model struct {
 	ID          string         `json:"id"`
 	Name        string         `json:"name"`

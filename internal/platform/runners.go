@@ -81,8 +81,9 @@ func (p *Platform) registerRunner(e *core.RequestEvent) error {
 		r.Set("memory_bytes", req.MemoryBytes)
 		r.Set("private_address", req.PrivateAddress)
 		r.Set("jail_subnet", subnet)
-		r.Set("allocatable_cpu", (float64(req.CPUCount)-pool.GetFloat("reserved_cpu"))*pool.GetFloat("cpu_overcommit"))
-		r.Set("allocatable_memory", int64(float64(req.MemoryBytes-int64(pool.GetInt("reserved_memory")))*pool.GetFloat("memory_overcommit")))
+		// Runners are dedicated machines: everything they have, times the pool's overcommit.
+		r.Set("allocatable_cpu", float64(req.CPUCount)*pool.GetFloat("cpu_overcommit"))
+		r.Set("allocatable_memory", int64(float64(req.MemoryBytes)*pool.GetFloat("memory_overcommit")))
 		if err := txApp.Save(r); err != nil {
 			return e.BadRequestError("Could not register the runner (is the name taken?).", err)
 		}
