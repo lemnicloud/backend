@@ -49,7 +49,19 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 		return e.BadRequestError("No runner is available in the tier's pool.", nil)
 	}
 
-	var deployment *core.Record
+	// An application has nothing to check out: its release is ready at once.
+	appName := ""
+	if rt, err := e.App.FindRecordById("runtimes", svc.GetString("runtime")); err == nil && rt.GetBool("application") {
+		if appName = rt.GetString("display_name"); appName == "" {
+			appName = rt.GetString("name")
+		}
+	}
+	status, depStatus, message := "queued", "checking_out", "Checking out "+req.Ref
+	if appName != "" {
+		status, depStatus, message, req.Ref = "ready", "rolling_out", "Starting "+appName, ""
+	}
+
+	var deployment, release *core.Record
 	err = e.App.RunInTransaction(func(tx core.App) error {
 		releases, err := tx.FindAllRecords("releases", dbx.HashExp{"service": svc.Id})
 		if err != nil {
@@ -66,8 +78,9 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 			"ref":             req.Ref,
 			"runtime_version": rv.Id,
 			"entrypoint":      svc.GetString("entrypoint"),
+			"build_script":    svc.GetString("build_script"),
 			"port":            svc.GetInt("port"),
-			"status":          "queued",
+			"status":          status,
 			"runner":          runner.Id,
 			"env_version":     svc.GetInt("env_version"),
 			"reason":          "deploy",
@@ -75,20 +88,29 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 		if err != nil {
 			return err
 		}
+		release = rel
 		deployment, err = newRecord(tx, "deployments", map[string]any{
 			"service":      svc.Id,
 			"namespace":    svc.GetString("namespace"),
 			"release":      rel.Id,
 			"from_release": svc.GetString("release"),
 			"kind":         "deploy",
-			"status":       "checking_out",
-			"events":       []deployEvent{{At: types.NowDateTime().String(), Message: "Checking out " + req.Ref}},
+			"status":       depStatus,
+			"events":       []deployEvent{{At: types.NowDateTime().String(), Message: message}},
 			"created_by":   e.Auth.Id,
 		})
 		return err
 	})
 	if err != nil {
 		return err
+	}
+	if appName != "" {
+		if err := setRelease(e.App, svc.Id, release); err != nil {
+			return err
+		}
+		if err := updateDeployments(e.App, svc.Id); err != nil {
+			e.App.Logger().Error("updating deployments", "error", err)
+		}
 	}
 	return e.JSON(200, deployment)
 }
@@ -322,7 +344,7 @@ func updateDeployments(app core.App, serviceID string) error {
 		}
 		switch {
 		case rel.GetString("status") == "failed":
-			finishDeployment(app, dep, "failed", "Couldn't check out "+rel.GetString("ref")+": "+rel.GetString("error"))
+			finishDeployment(app, dep, "failed", "Couldn't deploy "+rel.GetString("ref")+": "+rel.GetString("error"))
 		case rel.GetString("status") == "ready" && dep.GetString("status") == "checking_out":
 			dep.Set("status", "rolling_out")
 			addEvent(dep, "Checked out "+short(rel.GetString("commit_sha"))+"; starting new cells")
@@ -357,7 +379,10 @@ func rollout(app core.App, svc, rel *core.Record) (string, string) {
 		}
 	}
 	if count := svc.GetInt("cell_count"); ready >= count {
-		return "succeeded", fmt.Sprintf("%d of %d cells running %s", ready, count, short(rel.GetString("commit_sha")))
+		if sha := rel.GetString("commit_sha"); sha != "" {
+			return "succeeded", fmt.Sprintf("%d of %d cells running %s", ready, count, short(sha))
+		}
+		return "succeeded", fmt.Sprintf("%d of %d cells running", ready, count)
 	}
 	return "", ""
 }

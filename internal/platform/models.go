@@ -32,6 +32,12 @@ type ModelRuntime struct {
 	Icon        string `json:"icon"` // URL path of the uploaded icon, or "" for the console's default
 	// A typical entrypoint on this runtime, for the Entrypoint input's placeholder.
 	ExampleEntrypoint string `json:"example_entrypoint"`
+	// An application: its own command (shown, never editable), its default port, and
+	// whether that port is private to the service's network.
+	Application bool   `json:"application"`
+	Entrypoint  string `json:"entrypoint,omitempty"`
+	DefaultPort int    `json:"default_port,omitempty"`
+	Private     bool   `json:"private"`
 }
 
 // modelRuntime is a runtime as users see it: its display name (or name), description and icon.
@@ -39,6 +45,9 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	mr := ModelRuntime{ID: r.Id, Name: r.GetString("display_name"), Description: r.GetString("description"), ExampleEntrypoint: r.GetString("example_entrypoint")}
 	if mr.Name == "" {
 		mr.Name = r.GetString("name")
+	}
+	if r.GetBool("application") {
+		mr.Application, mr.Entrypoint, mr.DefaultPort, mr.Private = true, r.GetString("entrypoint"), r.GetInt("default_port"), r.GetBool("private")
 	}
 	if icon := r.GetString("icon"); icon != "" {
 		mr.Icon = "/api/files/" + r.BaseFilesPath() + "/" + icon

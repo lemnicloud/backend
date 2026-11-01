@@ -1094,3 +1094,125 @@ func TestVolumes(t *testing.T) {
 		t.Fatalf("a deleted volume should stay until its runner destroys it: %v", err)
 	}
 }
+
+func TestBuilds(t *testing.T) {
+	app := newApp(t)
+	svc, rel, runner := deployFixture(t, app, 1)
+	ns := svc.GetString("namespace")
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("build_script", "npm ci\nnpm run build")
+	svc.Set("root_dir", "web")
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	build := mustCreate(t, app, "releases", map[string]any{"service": svc.Id, "namespace": ns, "version": 2, "status": "queued", "runner": runner.Id,
+		"ref": "main", "runtime_version": rel.GetString("runtime_version"), "port": 3000, "build_script": svc.GetString("build_script")})
+	dep := mustCreate(t, app, "deployments", map[string]any{"service": svc.Id, "namespace": ns, "release": build.Id, "kind": "deploy", "status": "checking_out"})
+
+	snap, err := snapshot(app, runner.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Releases) != 1 {
+		t.Fatalf("releases = %d", len(snap.Releases))
+	}
+	r := snap.Releases[0]
+	if r.BuildScript != "npm ci\nnpm run build" || r.RootDir != "web" || r.RuntimeVersion == "" || r.BuildEnv["PORT"] != "3000" || r.BuildEnv["GREETING"] != "from the runtime" ||
+		!strings.Contains(string(r.BuildResources), `"memory_mb":256`) {
+		t.Errorf("release build = %+v", r)
+	}
+
+	// The runner reports the build: the deployment says so, and the log is kept.
+	token, err := runner.NewAuthToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := func(body string) {
+		(&tests.ApiScenario{
+			Method:                http.MethodPost,
+			URL:                   "/internal/releases/" + build.Id + "/status",
+			Body:                  strings.NewReader(body),
+			Headers:               map[string]string{"Authorization": token},
+			TestAppFactory:        func(testing.TB) *tests.TestApp { return app },
+			ExpectedStatus:        204,
+			DisableTestAppCleanup: true,
+		}).Test(t)
+	}
+	report(`{"status": "building", "commit_sha": "abc1234def"}`)
+	report(`{"status": "failed", "error": "The build failed (exit status 1).", "build_log": "npm ERR! missing script: build"}`)
+	build, _ = app.FindRecordById("releases", build.Id)
+	if build.GetString("status") != "failed" || build.GetString("build_log") != "npm ERR! missing script: build" {
+		t.Errorf("release = %v", build.FieldsData())
+	}
+	dep, _ = app.FindRecordById("deployments", dep.Id)
+	if events := dep.GetString("events"); !strings.Contains(events, "building") || !strings.Contains(events, "The build failed") {
+		t.Errorf("deployment events = %s", events)
+	}
+}
+
+func TestApplications(t *testing.T) {
+	app := newApp(t)
+	web, _, runner := deployFixture(t, app, 1)
+	runner.Set("last_heartbeat", types.NowDateTime())
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	tier, _ := app.FindRecordById("tiers", web.GetString("tier"))
+	pg := mustCreate(t, app, "runtimes", map[string]any{"name": "postgres", "display_name": "PostgreSQL", "application": true,
+		"entrypoint": "/usr/local/bin/angel-postgres", "default_port": 5432, "private": true,
+		"base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"postgresql18-server"}, "pools": []string{tier.GetString("pool")}, "enabled": true})
+	v, _ := app.FindFirstRecordByData("runtime_versions", "runtime", pg.Id)
+	v.Set("status", "ready")
+	if err := app.Save(v); err != nil {
+		t.Fatal(err)
+	}
+	ns := web.GetString("namespace")
+
+	// The application's command wins, there's no repository, and the port is private.
+	db := mustCreate(t, app, "services", map[string]any{"namespace": ns, "name": "db", "type": "web", "runtime": pg.Id, "tier": tier.Id,
+		"entrypoint": "rm -rf /", "repo_url": "https://git.example.com/x.git", "build_script": "make"})
+	db, _ = app.FindRecordById("services", db.Id)
+	if db.GetString("entrypoint") != "/usr/local/bin/angel-postgres" || db.GetString("repo_url") != "" || db.GetString("build_script") != "" ||
+		db.GetInt("port") != 5432 || db.GetString("type") != "private" {
+		t.Fatalf("application service = %v", db.FieldsData())
+	}
+	// Other services still need a repository, and can't be private.
+	if _, err := create(t, app, "services", map[string]any{"namespace": ns, "name": "norepo", "type": "web", "runtime": web.GetString("runtime"), "tier": tier.Id, "entrypoint": "./x"}); err == nil {
+		t.Error("a service without a repository was accepted")
+	}
+	if _, err := create(t, app, "services", map[string]any{"namespace": ns, "name": "sneaky", "type": "private", "port": 5432, "runtime": web.GetString("runtime"), "tier": tier.Id,
+		"entrypoint": "./x", "repo_url": "https://git.example.com/x.git"}); err == nil {
+		t.Error("a non-application private service was accepted")
+	}
+
+	// Deploying it starts the cells straight away: nothing to check out.
+	(&tests.ApiScenario{
+		Method:                http.MethodPost,
+		URL:                   "/api/services/" + db.Id + "/deploy",
+		Headers:               map[string]string{"Authorization": userToken(t, app, "erin")},
+		TestAppFactory:        func(testing.TB) *tests.TestApp { return app },
+		ExpectedStatus:        200,
+		ExpectedContent:       []string{`"status":"rolling_out"`, "Starting PostgreSQL"},
+		DisableTestAppCleanup: true,
+	}).Test(t)
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": db.Id})
+	if len(cells) != 1 {
+		t.Fatalf("cells = %d", len(cells))
+	}
+	snap, err := snapshot(app, runner.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range snap.Cells {
+		if c.ID == cells[0].Id && (!c.Application || c.Port != 5432 || c.Entrypoint != "/usr/local/bin/angel-postgres" || c.Env["PORT"] != "5432") {
+			t.Errorf("application cell = %+v", c)
+		}
+	}
+	// A private service never gets a public route.
+	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})
+	mustCreate(t, app, "platform_config", map[string]any{"key": "edge.tls_ask_url", "scope": "global", "value": "http://127.0.0.1:3000/internal/tls/ask"})
+	edge := mustCreate(t, app, "edges", map[string]any{"name": "e", "admin_url": "http://127.0.0.1:2019"})
+	if cfg, _ := renderCaddyConfig(app, edge); strings.Contains(string(cfg), "db.apps.example") {
+		t.Error("a private service got a public route")
+	}
+}

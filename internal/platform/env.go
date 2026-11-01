@@ -158,6 +158,7 @@ func envRelease(app core.App, serviceID, userID string, changed []string) (*core
 			"commit_sha":      current.GetString("commit_sha"),
 			"runtime_version": current.GetString("runtime_version"),
 			"entrypoint":      current.GetString("entrypoint"),
+			"build_script":    current.GetString("build_script"), // same commit, same build: nothing to rebuild
 			"port":            current.GetInt("port"),
 			"status":          "ready",
 			"runner":          current.GetString("runner"),

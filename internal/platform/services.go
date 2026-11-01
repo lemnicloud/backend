@@ -17,11 +17,16 @@ func (p *Platform) bindServices() {
 		if e.Record.GetInt("cell_count") == 0 {
 			e.Record.Set("cell_count", 1)
 		}
-		// A web service listens on a port; a worker has none.
+		// A web or private service listens on a port (an application's own default, or 3000);
+		// a worker has none.
 		if e.Record.GetString("type") == "web" && e.Record.GetInt("port") == 0 {
-			e.Record.Set("port", 3000)
+			port := 3000
+			if rt, err := e.App.FindRecordById("runtimes", e.Record.GetString("runtime")); err == nil && rt.GetBool("application") {
+				port = rt.GetInt("default_port")
+			}
+			e.Record.Set("port", port)
 		}
-		if e.Record.GetString("type") != "web" {
+		if !hasPort(e.Record.GetString("type")) {
 			e.Record.Set("port", 0)
 		}
 		return e.Next()
@@ -43,17 +48,41 @@ func (p *Platform) bindServices() {
 
 	p.app.OnRecordValidate("services").BindFunc(func(e *core.RecordEvent) error {
 		r := e.Record
+		// An application brings its own command and has no repository; its port defaults to
+		// the application's, and whether that port is private is the application's call.
+		runtime, err := e.App.FindRecordById("runtimes", r.GetString("runtime"))
+		isApp := err == nil && runtime.GetBool("application")
+		if isApp {
+			r.Set("entrypoint", runtime.GetString("entrypoint"))
+			for _, f := range []string{"repo_url", "ref", "root_dir", "build_script"} {
+				r.Set(f, "")
+			}
+			if r.GetInt("port") == 0 {
+				r.Set("port", runtime.GetInt("default_port"))
+			}
+			switch {
+			case r.GetInt("port") == 0:
+				r.Set("type", "worker")
+			case runtime.GetBool("private"):
+				r.Set("type", "private")
+			default:
+				r.Set("type", "web")
+			}
+		}
 		if !r.IsNew() && r.Original().GetString("namespace") != r.GetString("namespace") {
 			return validation.Errors{"namespace": validation.NewError("validation_immutable", "A service can't change namespace yet.")}
 		}
-		if !validRepoURL(r.GetString("repo_url")) {
+		if !isApp && !validRepoURL(r.GetString("repo_url")) {
 			return validation.Errors{"repo_url": validation.NewError("validation_repo_url", "Must be an https:// git URL.")}
 		}
-		if r.GetString("type") == "web" && r.GetInt("port") == 0 {
-			return validation.Errors{"port": validation.NewError("validation_required", "A web service needs a port.")}
+		if !isApp && r.GetString("type") == "private" {
+			return validation.Errors{"type": validation.NewError("validation_private", "Only applications run as private services.")}
 		}
-		if r.GetString("type") != "web" && r.GetInt("port") != 0 {
-			return validation.Errors{"port": validation.NewError("validation_no_port", "Only web services have a port.")}
+		if hasPort(r.GetString("type")) && r.GetInt("port") == 0 {
+			return validation.Errors{"port": validation.NewError("validation_required", "This service needs a port.")}
+		}
+		if !hasPort(r.GetString("type")) && r.GetInt("port") != 0 {
+			return validation.Errors{"port": validation.NewError("validation_no_port", "Only web and private services have a port.")}
 		}
 		if r.GetString("type") == "cron" && r.GetString("cron_schedule") == "" {
 			return validation.Errors{"cron_schedule": validation.NewError("validation_required", "Cron services need a schedule.")}
@@ -86,7 +115,7 @@ func (p *Platform) bindServices() {
 		if err != nil || !tier.GetBool("enabled") {
 			return validation.Errors{"tier": validation.NewError("validation_unavailable", "This tier isn't available.")}
 		}
-		runtime, err := e.App.FindRecordById("runtimes", r.GetString("runtime"))
+		runtime, err = e.App.FindRecordById("runtimes", r.GetString("runtime"))
 		if err != nil || !runtime.GetBool("enabled") {
 			return validation.Errors{"runtime": validation.NewError("validation_unavailable", "This runtime isn't available.")}
 		}
@@ -108,6 +137,12 @@ func validRepoURL(s string) bool {
 		return false
 	}
 	return strings.Trim(u.Path, "/") != "" && u.RawQuery == "" && u.Fragment == ""
+}
+
+// hasPort reports whether a service type listens on a port: web services publicly, private
+// ones only inside their network.
+func hasPort(serviceType string) bool {
+	return serviceType == "web" || serviceType == "private"
 }
 
 // Fields on services that only the backend writes.

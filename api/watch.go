@@ -116,6 +116,14 @@ type Release struct {
 	Status    string `json:"status"`
 	// Volume mount points in the checkout: kept by git clean, and never tracked files.
 	KeepPaths []string `json:"keep_paths,omitempty"`
+	// Set when the service has a build script: run after the checkout, as svc, in a
+	// throwaway jail of this runtime version, in /srv/<RootDir>, with this environment
+	// and the service's tier limits.
+	BuildScript    string            `json:"build_script,omitempty"`
+	RootDir        string            `json:"root_dir,omitempty"`
+	RuntimeVersion string            `json:"runtime_version_id,omitempty"`
+	BuildEnv       map[string]string `json:"build_env,omitempty"`
+	BuildResources json.RawMessage   `json:"build_resources,omitempty"`
 }
 
 // Cell is one cell placed on this runner: the smallest unit of deployment, one jail
@@ -137,6 +145,8 @@ type Cell struct {
 	PlacedResources json.RawMessage `json:"placed_resources"`
 	Network         *CellNetwork    `json:"network,omitempty"`
 	Volumes         []CellVolume    `json:"volumes,omitempty"`
+	// An application's cell: it has no checkout (its /srv holds only its volumes).
+	Application bool `json:"application,omitempty"`
 	// The process's complete environment: runtime, user and platform variables (PORT, ANGEL_*).
 	// It never changes for a cell: new variables mean a new release and new cells.
 	Env map[string]string `json:"env"`
@@ -153,7 +163,9 @@ type CellStatus struct {
 
 // ReleaseStatus is what a runner reports about a checkout it was assigned.
 type ReleaseStatus struct {
-	Status    string `json:"status"`
+	Status    string `json:"status"` // checking_out, building, ready or failed
 	CommitSHA string `json:"commit_sha,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// The end of the build's output, when there was a build.
+	BuildLog string `json:"build_log,omitempty"`
 }

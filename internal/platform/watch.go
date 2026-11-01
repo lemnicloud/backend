@@ -121,7 +121,7 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 
 		// Checkouts assigned to this runner.
 		releases, err := tx.FindAllRecords("releases",
-			dbx.HashExp{"runner": runner.Id, "status": []any{"queued", "checking_out"}})
+			dbx.HashExp{"runner": runner.Id, "status": []any{"queued", "checking_out", "building"}})
 		if err != nil {
 			return err
 		}
@@ -138,14 +138,20 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 			for _, m := range mounts {
 				keep = append(keep, m.Path)
 			}
-			s.Releases = append(s.Releases, api.Release{
+			release := api.Release{
 				ID:        r.Id,
 				ServiceID: svc.Id,
 				RepoURL:   svc.GetString("repo_url"),
 				Ref:       r.GetString("ref"),
 				Status:    r.GetString("status"),
 				KeepPaths: keep,
-			})
+			}
+			if script := r.GetString("build_script"); script != "" {
+				if err := withBuild(tx, &release, svc, r, script); err != nil {
+					return err
+				}
+			}
+			s.Releases = append(s.Releases, release)
 		}
 
 		// Cells placed on this runner, with everything needed to run them.
@@ -182,6 +188,7 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 			if v, err := tx.FindRecordById("runtime_versions", c.RuntimeVersion); err == nil {
 				if rt, err := tx.FindRecordById("runtimes", v.GetString("runtime")); err == nil {
 					_ = decodeField(rt, "envs", &runtimeEnvs)
+					c.Application = rt.GetBool("application")
 				}
 			}
 			if c.Env, err = serviceEnv(tx, svc, rel, runtimeEnvs); err != nil {
@@ -244,6 +251,32 @@ func cellNetwork(app core.App, cell *core.Record) (*core.Record, netip.Prefix, b
 	}
 	prefix, err := netip.ParsePrefix(network.GetString("ip_range"))
 	return network, prefix, err == nil
+}
+
+// withBuild adds what a runner needs to build a release: the script, where to run it, the
+// runtime to run it on, the service's environment (as at run time) and its tier's limits.
+func withBuild(app core.App, release *api.Release, svc, rel *core.Record, script string) error {
+	release.BuildScript = script
+	release.RootDir = svc.GetString("root_dir")
+	release.RuntimeVersion = rel.GetString("runtime_version")
+	runtimeEnvs := map[string]string{}
+	if v, err := app.FindRecordById("runtime_versions", release.RuntimeVersion); err == nil {
+		if rt, err := app.FindRecordById("runtimes", v.GetString("runtime")); err == nil {
+			_ = decodeField(rt, "envs", &runtimeEnvs)
+		}
+	}
+	env, err := serviceEnv(app, svc, rel, runtimeEnvs)
+	if err != nil {
+		return err
+	}
+	release.BuildEnv = env
+	if tier, err := app.FindRecordById("tiers", svc.GetString("tier")); err == nil {
+		release.BuildResources, _ = json.Marshal(map[string]any{
+			"cpu": tier.GetFloat("cpu"), "memory_mb": tier.GetInt("memory_mb"),
+			"max_processes": tier.GetInt("max_processes"), "max_open_files": tier.GetInt("max_open_files"),
+		})
+	}
+	return nil
 }
 
 // networkDNS lists the healthy cells of every service in a network, across all runners.

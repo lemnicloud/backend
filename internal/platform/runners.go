@@ -193,11 +193,15 @@ func (p *Platform) releaseStatus(e *core.RequestEvent) error {
 		return err
 	}
 	var s api.ReleaseStatus
-	if err := e.BindBody(&s); err != nil || !slices.Contains([]string{"checking_out", "ready", "failed"}, s.Status) {
+	if err := e.BindBody(&s); err != nil || !slices.Contains([]string{"checking_out", "building", "ready", "failed"}, s.Status) {
 		return e.BadRequestError("Invalid status.", err)
 	}
+	startedBuilding := s.Status == "building" && rel.GetString("status") != "building"
 	rel.Set("status", s.Status)
 	rel.Set("error", s.Error)
+	if s.BuildLog != "" {
+		rel.Set("build_log", s.BuildLog)
+	}
 	if s.CommitSHA != "" {
 		rel.Set("commit_sha", s.CommitSHA)
 	}
@@ -206,6 +210,13 @@ func (p *Platform) releaseStatus(e *core.RequestEvent) error {
 	}
 	if err := e.App.Save(rel); err != nil {
 		return err
+	}
+	if startedBuilding {
+		deps, _ := e.App.FindAllRecords("deployments", dbx.HashExp{"release": rel.Id, "status": "checking_out"})
+		for _, dep := range deps {
+			addEvent(dep, "Checked out "+short(s.CommitSHA)+"; building")
+			_ = e.App.Save(dep)
+		}
 	}
 	if s.Status == "ready" {
 		// The service's cells now roll onto this release.
