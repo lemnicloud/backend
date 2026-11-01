@@ -56,6 +56,22 @@ func (p *Platform) bindRuntimes() {
 	p.app.Cron().MustAdd("rebuildRuntimes", "@weekly", func() { rebuildRuntimes(p.app) })
 	p.app.OnRecordAfterCreateSuccess("runtimes").BindFunc(queue)
 	p.app.OnRecordAfterUpdateSuccess("runtimes").BindFunc(queue)
+
+	// A runner that's gone never reports its retired templates destroyed.
+	p.app.OnRecordAfterDeleteSuccess("runners").BindFunc(func(e *core.RecordEvent) error {
+		dropOrphanedRuntimeVersions(e.App)
+		return e.Next()
+	})
+	p.app.OnRecordUpdate("runners").BindFunc(func(e *core.RecordEvent) error {
+		before := e.Record.Original().GetString("status")
+		if err := e.Next(); err != nil {
+			return err
+		}
+		if e.Record.GetString("status") == "dead" && before != "dead" {
+			dropOrphanedRuntimeVersions(e.App)
+		}
+		return nil
+	})
 }
 
 func validateRuntime(r *core.Record) error {
@@ -221,9 +237,11 @@ func rebuildRuntimes(app core.App) {
 
 // retireUnusedRuntimeVersions marks ready or failed versions retired when no template
 // is still needed. Kept: the newest ready version of each runtime on each pool (so the
-// next deploy has one), anything a service, cell, checkout or build is using, and
-// anything queued or building. The runner destroys a retired version's dataset and
-// then the record goes away.
+// next deploy has one), the newest finished one when it failed (so its build log stays
+// until a newer build of that runtime finishes), anything a service, cell, checkout or
+// build is using, and anything queued or building. The runner destroys a retired
+// version's dataset and then the record goes away; see dropOrphanedRuntimeVersions for
+// a runner that's gone.
 func retireUnusedRuntimeVersions(app core.App) int {
 	used, err := runtimeVersionsInUse(app)
 	if err != nil {
@@ -235,14 +253,21 @@ func retireUnusedRuntimeVersions(app core.App) int {
 		app.Logger().Error("retiring runtime versions", "error", err)
 		return 0
 	}
-	newest := map[string]*core.Record{} // runtime + pool → highest ready version
-	for _, v := range versions {
-		if v.GetString("status") != "ready" {
-			continue
+	// runtime + pool → highest ready version, and highest finished (ready or failed) one.
+	newest, finished := map[string]*core.Record{}, map[string]*core.Record{}
+	higher := func(m map[string]*core.Record, k string, v *core.Record) {
+		if cur := m[k]; cur == nil || v.GetInt("version") > cur.GetInt("version") {
+			m[k] = v
 		}
+	}
+	for _, v := range versions {
 		k := v.GetString("runtime") + "/" + v.GetString("pool")
-		if cur := newest[k]; cur == nil || v.GetInt("version") > cur.GetInt("version") {
-			newest[k] = v
+		switch v.GetString("status") {
+		case "ready":
+			higher(newest, k, v)
+			higher(finished, k, v)
+		case "failed":
+			higher(finished, k, v)
 		}
 	}
 	retired := 0
@@ -255,7 +280,7 @@ func retireUnusedRuntimeVersions(app core.App) int {
 			continue
 		}
 		k := v.GetString("runtime") + "/" + v.GetString("pool")
-		if newest[k] != nil && newest[k].Id == v.Id {
+		if newest[k] != nil && newest[k].Id == v.Id || finished[k] != nil && finished[k].Id == v.Id {
 			continue
 		}
 		v.Set("status", "retired")
@@ -265,7 +290,33 @@ func retireUnusedRuntimeVersions(app core.App) int {
 		}
 		retired++
 	}
+	dropOrphanedRuntimeVersions(app)
 	return retired
+}
+
+// dropOrphanedRuntimeVersions removes retired versions no runner will ever report
+// destroyed: the runner that built it was deleted (which clears built_by) or is dead.
+// Its datasets went with that machine.
+func dropOrphanedRuntimeVersions(app core.App) int {
+	retired, err := app.FindAllRecords("runtime_versions", dbx.HashExp{"status": "retired"})
+	if err != nil {
+		app.Logger().Error("dropping orphaned runtime versions", "error", err)
+		return 0
+	}
+	dropped := 0
+	for _, v := range retired {
+		if id := v.GetString("built_by"); id != "" {
+			if r, err := app.FindRecordById("runners", id); err == nil && r.GetString("status") != "dead" {
+				continue
+			}
+		}
+		if err := app.Delete(v); err != nil {
+			app.Logger().Error("dropping orphaned runtime version", "id", v.Id, "error", err)
+			continue
+		}
+		dropped++
+	}
+	return dropped
 }
 
 // runtimeVersionsInUse is every runtime version whose template a service, a cell,

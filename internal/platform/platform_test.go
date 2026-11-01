@@ -680,7 +680,7 @@ func TestRetireUnusedRuntimeVersions(t *testing.T) {
 		t.Helper()
 		return mustCreate(t, app, "runtime_versions", map[string]any{
 			"runtime": rt, "pool": pool, "version": version, "status": status, "definition_hash": "h",
-			"snapshot": fmt.Sprintf("templates/%s/v%d@ready", rt, version),
+			"snapshot": fmt.Sprintf("templates/%s/v%d@ready", rt, version), "built_by": runner.Id,
 		})
 	}
 	inflight := mk(2, "ready")
@@ -692,6 +692,8 @@ func TestRetireUnusedRuntimeVersions(t *testing.T) {
 	failed := mk(4, "failed")
 	newest := mk(5, "ready")
 	queued := mk(6, "queued")
+	// The newest finished build failed: its log stays until a newer build finishes.
+	lastFailed := mk(7, "failed")
 
 	if n := retireUnusedRuntimeVersions(app); n != 2 {
 		t.Fatalf("retired %d versions, want the unused ready one and the failed one", n)
@@ -704,11 +706,55 @@ func TestRetireUnusedRuntimeVersions(t *testing.T) {
 		}
 		return r.GetString("status")
 	}
-	if status(inUse) != "ready" || status(inflight) != "ready" || status(newest) != "ready" || status(queued) != "queued" {
-		t.Fatal("retired a version that is in use, in flight, the newest ready, or still building")
+	if status(inUse) != "ready" || status(inflight) != "ready" || status(newest) != "ready" || status(queued) != "queued" || status(lastFailed) != "failed" {
+		t.Fatal("retired a version that is in use, in flight, the newest ready or failed, or still building")
 	}
 	if status(unused) != "retired" || status(failed) != "retired" {
 		t.Fatal("left an unused version in place")
+	}
+
+	// A newer finished build retires the failed one.
+	mk(8, "ready")
+	retireUnusedRuntimeVersions(app)
+	if status(lastFailed) != "retired" {
+		t.Fatal("kept a failed version a newer build replaced")
+	}
+
+	// Its builder is dead: nobody will report the retired templates destroyed.
+	runner, _ = app.FindRecordById("runners", runner.Id)
+	runner.Set("status", "dead")
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := app.FindAllRecords("runtime_versions", dbx.HashExp{"status": "retired"}); len(left) != 0 {
+		t.Fatalf("%d retired versions left after their runner died", len(left))
+	}
+}
+
+func TestDropOrphanedRuntimeVersions(t *testing.T) {
+	app := newApp(t)
+	_, rel, runner := deployFixture(t, app, 1)
+	rv, err := app.FindRecordById("runtime_versions", rel.GetString("runtime_version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(version int, builtBy string) *core.Record {
+		t.Helper()
+		return mustCreate(t, app, "runtime_versions", map[string]any{
+			"runtime": rv.GetString("runtime"), "pool": rv.GetString("pool"), "version": version, "status": "retired",
+			"definition_hash": "h", "snapshot": fmt.Sprintf("templates/x/v%d@ready", version), "built_by": builtBy,
+		})
+	}
+	mine := mk(10, runner.Id)
+	orphan := mk(11, "")
+	if n := dropOrphanedRuntimeVersions(app); n != 1 {
+		t.Fatalf("dropped %d, want only the one without a builder", n)
+	}
+	if _, err := app.FindRecordById("runtime_versions", mine.Id); err != nil {
+		t.Fatal("dropped a version whose runner will still report it destroyed")
+	}
+	if _, err := app.FindRecordById("runtime_versions", orphan.Id); err == nil {
+		t.Fatal("kept a version nobody will report destroyed")
 	}
 }
 
@@ -807,8 +853,10 @@ func TestWeeklyRuntimeRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	job.Run()
-	if len(versions()) != 2 {
-		t.Fatal("a disabled runtime was rebuilt")
+	for _, v := range versions() {
+		if v.GetInt("version") > 2 {
+			t.Fatal("a disabled runtime was rebuilt")
+		}
 	}
 }
 
