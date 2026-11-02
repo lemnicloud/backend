@@ -13,11 +13,12 @@ import (
 type Platform struct {
 	app      core.App
 	notifier *notifier
+	shells   *shellHub
 }
 
 // Register binds every hook and route to app.
 func Register(app core.App) *Platform {
-	p := &Platform{app: app, notifier: newNotifier()}
+	p := &Platform{app: app, notifier: newNotifier(), shells: newShellHub()}
 
 	p.bindRevision()
 	p.bindNames()
@@ -37,6 +38,8 @@ func Register(app core.App) *Platform {
 		se.Router.GET("/api/platform/info", p.info).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/env", requireVerified(p.putEnv)).Bind(apis.RequireAuth("users"))
+		se.Router.POST("/api/services/{id}/shell", requireVerified(p.openShell)).Bind(apis.RequireAuth("users"))
+		se.Router.GET("/api/shells/{ticket}", p.shellUser)
 		se.Router.GET("/api/namespaces/{id}/usage", p.namespaceUsageHandler).Bind(apis.RequireAuth("users"))
 
 		internal := se.Router.Group("/internal")
@@ -51,6 +54,8 @@ func Register(app core.App) *Platform {
 		runner.POST("/releases/{id}/status", p.releaseStatus)
 		runner.POST("/runtime-versions/{id}/status", p.runtimeVersionStatus)
 		runner.POST("/volumes/{id}/status", p.volumeStatus)
+		runner.GET("/shells", p.shellPoll)
+		runner.GET("/shells/{id}", p.shellRunner)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		go p.runEdgeReconciler(ctx)
