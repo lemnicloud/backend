@@ -126,9 +126,15 @@ func TestHandlesAndSlugsShareOneNameSpace(t *testing.T) {
 
 func TestReservedNames(t *testing.T) {
 	app := newApp(t)
-	for _, h := range []string{"admin", "system", "angelbot"} {
+	for _, h := range []string{"admin", "system"} {
 		if _, err := newUser(t, app, h); err == nil {
 			t.Errorf("reserved handle %q was accepted", h)
+		}
+	}
+	// Names starting with "angel" aren't reserved.
+	for _, h := range []string{"angel", "angela"} {
+		if _, err := newUser(t, app, h); err != nil {
+			t.Errorf("handle %q was refused: %v", h, err)
 		}
 	}
 	if _, err := create(t, app, "namespaces", map[string]any{"slug": "www", "kind": "shared"}); err == nil {

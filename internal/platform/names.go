@@ -72,7 +72,7 @@ func webServiceByHost(app core.App, host, domain string) (*core.Record, error) {
 }
 
 func reserved(name string, list []string) bool {
-	return slices.Contains(list, name) || strings.HasPrefix(name, "angel")
+	return slices.Contains(list, name)
 }
 
 func (p *Platform) bindNames() {
