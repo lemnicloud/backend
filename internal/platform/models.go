@@ -74,17 +74,27 @@ func modelRuntime(r *core.Record) ModelRuntime {
 // models lists the tier groups a user can deploy to: those with at least one enabled public
 // tier and one enabled runtime built for their pool.
 func (p *Platform) models(e *core.RequestEvent) error {
-	groups, err := e.App.FindAllRecords("tier_groups")
+	out, err := ListModels(e.App)
 	if err != nil {
 		return err
 	}
-	tiers, err := e.App.FindAllRecords("tiers", dbx.HashExp{"enabled": true, "public": true})
+	return e.JSON(200, out)
+}
+
+// ListModels is the tier groups a user can deploy to. A group is included only when it has
+// an enabled public tier and an enabled runtime built for its pool.
+func ListModels(app core.App) ([]Model, error) {
+	groups, err := app.FindAllRecords("tier_groups")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	runtimes, err := e.App.FindAllRecords("runtimes", dbx.HashExp{"enabled": true})
+	tiers, err := app.FindAllRecords("tiers", dbx.HashExp{"enabled": true, "public": true})
 	if err != nil {
-		return err
+		return nil, err
+	}
+	runtimes, err := app.FindAllRecords("runtimes", dbx.HashExp{"enabled": true})
+	if err != nil {
+		return nil, err
 	}
 	sort.SliceStable(tiers, func(i, j int) bool {
 		a, b := tiers[i], tiers[j]
@@ -132,5 +142,5 @@ func (p *Platform) models(e *core.RequestEvent) error {
 			out = append(out, m)
 		}
 	}
-	return e.JSON(200, out)
+	return out, nil
 }
