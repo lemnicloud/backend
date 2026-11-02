@@ -6,7 +6,9 @@ import (
 	"strconv"
 )
 
-// RenderSizes writes one block per tier group for the landing page. Names and descriptions are escaped.
+// RenderSizes writes one block per tier group for the landing page: the group's name and
+// description, then a card per tier. Names and descriptions are escaped. The class names
+// are also listed in the frontend's landing.html, so its stylesheet includes them.
 func RenderSizes(models []Model) (string, error) {
 	var buf bytes.Buffer
 	if err := sizesTmpl.Execute(&buf, models); err != nil {
@@ -17,4 +19,20 @@ func RenderSizes(models []Model) (string, error) {
 
 var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	"cpu": func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) },
-}).Parse(`{{if not .}}<p class="mt-8 text-muted-foreground">No sizes are turned on yet.</p>{{else}}{{range .}}<div class="mt-10"><h3 class="text-base">{{.Name}}</h3>{{if .Description}}<p class="mt-1 text-sm text-muted-foreground">{{.Description}}</p>{{end}}<div class="mt-4 overflow-x-auto border border-border"><table class="w-full min-w-[32rem] text-sm"><thead class="border-b border-border bg-muted/40 font-mono text-xs"><tr><th scope="col" class="px-4 py-3 text-left font-medium">Size</th><th scope="col" class="px-4 py-3 text-left font-medium">CPU</th><th scope="col" class="px-4 py-3 text-left font-medium">Memory</th><th scope="col" class="px-4 py-3 text-left font-medium">Price</th></tr></thead><tbody class="font-mono">{{range .Tiers}}<tr class="border-b border-border last:border-0"><th scope="row" class="px-4 py-3 text-left font-medium">{{.Name}}</th><td class="px-4 py-3">{{cpu .CPU}}</td><td class="px-4 py-3">{{.MemoryMB}} MB</td><td class="px-4 py-3 text-muted-foreground">Not set</td></tr>{{end}}</tbody></table></div></div>{{end}}{{end}}`))
+	// 512 MB, or 2 GB once it's a whole number of gigabytes.
+	"memory": func(mb int) string {
+		if mb >= 1024 && mb%1024 == 0 {
+			return strconv.Itoa(mb/1024) + " GB"
+		}
+		return strconv.Itoa(mb) + " MB"
+	},
+}).Parse(`{{if not .}}<p class="mt-8 text-muted-foreground">No sizes are offered yet.</p>{{else}}{{range .}}` +
+	`<div class="mt-10">` +
+	`<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 class="text-lg">{{.Name}}</h3>{{if .Description}}<p class="text-sm text-muted-foreground">{{.Description}}</p>{{end}}</div>` +
+	`<div class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{{range .Tiers}}` +
+	`<div class="pixel-corners border border-border bg-background p-4">` +
+	`<div class="font-mono text-sm text-muted-foreground">{{.Name}}</div>` +
+	`<div class="mt-3 text-2xl font-semibold tracking-tight">{{cpu .CPU}} <span class="text-sm font-normal text-muted-foreground">vCPU</span></div>` +
+	`<div class="mt-0.5 text-sm">{{memory .MemoryMB}} memory</div>` +
+	`{{if or .DiskReadMBps .DiskWriteMBps}}<div class="mt-3 border-t border-border pt-3 text-xs text-muted-foreground">Disk{{if .DiskReadMBps}} {{.DiskReadMBps}} MB/s read{{end}}{{if and .DiskReadMBps .DiskWriteMBps}},{{end}}{{if .DiskWriteMBps}} {{.DiskWriteMBps}} MB/s write{{end}}</div>{{end}}` +
+	`</div>{{end}}</div></div>{{end}}{{end}}`))
