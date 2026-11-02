@@ -19,12 +19,18 @@ func RenderSizes(models []Model) (string, error) {
 
 var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	"cpu": func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) },
-	// 512 MB, or 2 GB once it's a whole number of gigabytes.
-	"memory": func(mb int) string {
+	// 512 and MB, or 2 and GB once it's a whole number of gigabytes.
+	"memoryValue": func(mb int) string {
 		if mb >= 1024 && mb%1024 == 0 {
-			return strconv.Itoa(mb/1024) + " GB"
+			return strconv.Itoa(mb / 1024)
 		}
-		return strconv.Itoa(mb) + " MB"
+		return strconv.Itoa(mb)
+	},
+	"memoryUnit": func(mb int) string {
+		if mb >= 1024 && mb%1024 == 0 {
+			return "GB"
+		}
+		return "MB"
 	},
 }).Parse(`{{if not .}}<p class="mt-8 text-muted-foreground">No sizes are offered yet.</p>{{else}}{{range .}}` +
 	`<div class="mt-10">` +
@@ -32,8 +38,14 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	`<div class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{{range .Tiers}}` +
 	`<div class="border border-border bg-background p-4">` +
 	`<div class="font-mono text-sm text-muted-foreground">{{.Name}}</div>` +
-	`<div class="mt-3 text-2xl font-semibold tracking-tight">{{cpu .CPU}} <span class="text-sm font-normal text-muted-foreground">vCPU</span></div>` +
-	`<div class="mt-0.5 text-sm">{{memory .MemoryMB}} memory</div>` +
-	`{{if or .NetUpMbps .NetDownMbps}}<div class="mt-0.5 text-sm">Up to {{if .NetUpMbps}}{{.NetUpMbps}} Mbit/s out{{end}}{{if and .NetUpMbps .NetDownMbps}}, {{end}}{{if .NetDownMbps}}{{.NetDownMbps}} Mbit/s in{{end}}</div>{{end}}` +
-	`{{if or .DiskReadMBps .DiskWriteMBps}}<div class="mt-3 border-t border-border pt-3 text-xs text-muted-foreground">Disk{{if .DiskReadMBps}} {{.DiskReadMBps}} MB/s read{{end}}{{if and .DiskReadMBps .DiskWriteMBps}},{{end}}{{if .DiskWriteMBps}} {{.DiskWriteMBps}} MB/s write{{end}}</div>{{end}}` +
+	// CPU and memory carry the card, at the same size.
+	`<div class="mt-3 flex flex-wrap items-baseline gap-x-5 gap-y-1">` +
+	`<div class="text-2xl font-semibold tracking-tight">{{cpu .CPU}} <span class="text-sm font-normal text-muted-foreground">vCPU</span></div>` +
+	`<div class="text-2xl font-semibold tracking-tight">{{memoryValue .MemoryMB}} <span class="text-sm font-normal text-muted-foreground">{{memoryUnit .MemoryMB}} memory</span></div>` +
+	`</div>` +
+	// Disk and network are secondary, as label and value rows of the same weight.
+	`{{if or .DiskReadMBps .DiskWriteMBps .NetUpMbps .NetDownMbps}}<dl class="mt-3 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground">` +
+	`{{if or .DiskReadMBps .DiskWriteMBps}}<dt class="uppercase tracking-wide">Disk</dt><dd>Up to {{if .DiskReadMBps}}{{.DiskReadMBps}} MB/s read{{end}}{{if and .DiskReadMBps .DiskWriteMBps}} · {{end}}{{if .DiskWriteMBps}}{{.DiskWriteMBps}} MB/s write{{end}}</dd>{{end}}` +
+	`{{if or .NetUpMbps .NetDownMbps}}<dt class="uppercase tracking-wide">Network</dt><dd>Up to {{if .NetUpMbps}}{{.NetUpMbps}} Mbit/s out{{end}}{{if and .NetUpMbps .NetDownMbps}} · {{end}}{{if .NetDownMbps}}{{.NetDownMbps}} Mbit/s in{{end}}</dd>{{end}}` +
+	`</dl>{{end}}` +
 	`</div>{{end}}</div></div>{{end}}{{end}}`))
