@@ -36,7 +36,7 @@ bin/angelcloud-backend superuser upsert you@example.com '<password>' --dir data/
 |---|---|---|
 | `GET /api/platform/info` | user | The services domain, and whether users can create namespaces |
 | `GET /api/platform/models` | user | Tier groups users can deploy to, each with its tiers, its runtimes and its runner pool's id |
-| `GET /api/namespaces/{id}/usage` | user (namespace reader) | The namespace's limits and what its services and volumes are allocated |
+| `GET /api/namespaces/{id}/usage` | user (namespace reader) | The namespace's limits and what its services, volumes and private networks are allocated |
 | `POST /api/services/{id}/deploy` | user (verified namespace writer) | Deploy a service: check out `ref` (default: the service's), run its build script if any, and roll its cells |
 | `PUT /api/services/{id}/env` | user (verified namespace writer) | Replace a service's environment variables; makes one release and rolls its cells |
 | `GET /internal/tls/ask?domain=` | none | Caddy's on-demand TLS check |

@@ -47,6 +47,9 @@ func (p *Platform) bindNetworks() {
 			}
 			return e.Next()
 		}
+		if err := checkNetworkLimits(e.App, r); err != nil {
+			return err
+		}
 		prefix, msg := parseNetworkRange(r.GetString("ip_range"))
 		if msg != "" {
 			return validation.Errors{"ip_range": validation.NewError("validation_ip_range", msg)}

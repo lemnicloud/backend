@@ -37,7 +37,7 @@ func superuserToken(t testing.TB, app core.App) string {
 // setDefaultLimits replaces the default namespace limits with the given keys' values.
 func setDefaultLimits(t testing.TB, app core.App, limits map[string]any) {
 	t.Helper()
-	for _, key := range []string{limitCPUKey, limitMemoryKey, limitStorageKey} {
+	for _, key := range []string{limitCPUKey, limitMemoryKey, limitStorageKey, limitNetworksKey} {
 		if rec, err := app.FindFirstRecordByFilter("platform_config", "key = {:k} && scope = 'global'", map[string]any{"k": key}); err == nil {
 			if err := app.Delete(rec); err != nil {
 				t.Fatal(err)
@@ -54,7 +54,7 @@ func TestDefaultLimitValues(t *testing.T) {
 	for _, bad := range []struct {
 		key   string
 		value any
-	}{{limitCPUKey, "lots"}, {limitCPUKey, -1}, {limitMemoryKey, 1.5}, {limitStorageKey, map[string]any{"mb": 1}}} {
+	}{{limitCPUKey, "lots"}, {limitCPUKey, -1}, {limitMemoryKey, 1.5}, {limitStorageKey, map[string]any{"mb": 1}}, {limitNetworksKey, 1.5}} {
 		if _, err := create(t, app, "platform_config", map[string]any{"key": bad.key, "scope": "global", "value": bad.value}); err == nil {
 			t.Errorf("%s = %v saved", bad.key, bad.value)
 		}
@@ -197,6 +197,31 @@ func TestStorageLimits(t *testing.T) {
 	}
 }
 
+func TestNetworkLimit(t *testing.T) {
+	app := newApp(t)
+	setDefaultLimits(t, app, map[string]any{limitNetworksKey: 1})
+	ns := mustCreate(t, app, "namespaces", map[string]any{"slug": "acme", "kind": "shared"})
+	mustCreate(t, app, "networks", map[string]any{"namespace": ns.Id, "name": "one", "ip_range": "10.10.0.0/16"})
+	if _, err := create(t, app, "networks", map[string]any{"namespace": ns.Id, "name": "two", "ip_range": "10.20.0.0/16"}); err == nil || !strings.Contains(err.Error(), "can have 1 network") {
+		t.Fatalf("a second network: %v", err)
+	}
+
+	ns.Set("network_limit", 2)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	mustCreate(t, app, "networks", map[string]any{"namespace": ns.Id, "name": "two", "ip_range": "10.20.0.0/16"})
+
+	blocked := mustCreate(t, app, "namespaces", map[string]any{"slug": "none", "kind": "shared", "network_limit": -1})
+	if _, err := create(t, app, "networks", map[string]any{"namespace": blocked.Id, "name": "one", "ip_range": "10.10.0.0/16"}); err == nil || !strings.Contains(err.Error(), "can't have a network") {
+		t.Fatalf("a namespace that allows none: %v", err)
+	}
+
+	sys := mustCreate(t, app, "namespaces", map[string]any{"slug": "platform", "kind": "system"})
+	mustCreate(t, app, "networks", map[string]any{"namespace": sys.Id, "name": "one", "ip_range": "10.10.0.0/16"})
+	mustCreate(t, app, "networks", map[string]any{"namespace": sys.Id, "name": "two", "ip_range": "10.20.0.0/16"})
+}
+
 // granted turns creation off and lets alice create shared namespaces anyway.
 func granted(factory func(bool) func(testing.TB) *tests.TestApp) func(testing.TB) *tests.TestApp {
 	return func(t testing.TB) *tests.TestApp {
@@ -316,11 +341,11 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 			Name:            "a user creating a namespace can't give it limits",
 			Method:          http.MethodPost,
 			URL:             "/api/collections/namespaces/records",
-			Body:            strings.NewReader(`{"slug": "beta", "kind": "shared", "limit_cpu": 1000, "limit_storage_mb": -1}`),
+			Body:            strings.NewReader(`{"slug": "beta", "kind": "shared", "limit_cpu": 1000, "limit_storage_mb": -1, "network_limit": 5}`),
 			Headers:         headers,
 			TestAppFactory:  factory(false),
 			ExpectedStatus:  200,
-			ExpectedContent: []string{`"slug":"beta"`, `"limit_cpu":0`, `"limit_storage_mb":0`},
+			ExpectedContent: []string{`"slug":"beta"`, `"limit_cpu":0`, `"limit_storage_mb":0`, `"network_limit":0`},
 		},
 		{
 			Name:            "a namespace owner can't change its limits",
@@ -343,7 +368,7 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 				return app
 			},
 			ExpectedStatus:  200,
-			ExpectedContent: []string{`"limits":{"memory_mb":2048}`, `"used":{"cpu":0,"memory_mb":0,"storage_mb":0}`},
+			ExpectedContent: []string{`"limits":{"memory_mb":2048}`, `"used":{"cpu":0,"memory_mb":0,"storage_mb":0,"networks":0}`},
 		},
 		{
 			Name:            "outsiders don't",

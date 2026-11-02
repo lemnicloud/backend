@@ -18,20 +18,22 @@ import (
 //     be running. Stopped services and builds don't count.
 //   - storage_mb: the sizes of its volumes (thin, so this is what may be written, not
 //     what has been).
+//   - networks: how many private networks it has.
 //
 // Operators set one default for every namespace in platform_config, a plain number per key
-// (namespaces.limit_cpu, namespaces.limit_memory_mb, namespaces.limit_storage_mb), and
-// override any of them on one namespace with its limit_cpu, limit_memory_mb and
-// limit_storage_mb fields: 0 uses the default, -1 allows none, above 0 is its own limit. A
-// limit set in neither place is no limit. System namespaces have none. Only a change that
-// adds to a namespace's allocation is checked, so lowering a limit never breaks what's
-// running.
+// (namespaces.limit_cpu, namespaces.limit_memory_mb, namespaces.limit_storage_mb,
+// namespaces.network_limit), and override any of them on one namespace with its limit_cpu,
+// limit_memory_mb, limit_storage_mb and network_limit fields: 0 uses the default, -1 allows
+// none, above 0 is its own limit. A limit set in neither place is no limit. System
+// namespaces have none. Only a change that adds to a namespace's allocation is checked, so
+// lowering a limit never breaks what's running.
 
 // Limits is a set of namespace limits; nil means no limit.
 type Limits struct {
 	CPU       *float64 `json:"cpu,omitempty"`
 	MemoryMB  *int     `json:"memory_mb,omitempty"`
 	StorageMB *int     `json:"storage_mb,omitempty"`
+	Networks  *int     `json:"networks,omitempty"`
 }
 
 // Usage is what a namespace has allocated against its limits.
@@ -39,12 +41,14 @@ type Usage struct {
 	CPU       float64 `json:"cpu"`
 	MemoryMB  int     `json:"memory_mb"`
 	StorageMB int     `json:"storage_mb"`
+	Networks  int     `json:"networks"`
 }
 
 const (
 	limitCPUKey       = "namespaces.limit_cpu"
 	limitMemoryKey    = "namespaces.limit_memory_mb"
 	limitStorageKey   = "namespaces.limit_storage_mb"
+	limitNetworksKey  = "namespaces.network_limit"
 	userNamespacesKey = "namespaces.user_creation"
 	cpuEpsilon        = 1e-9
 )
@@ -55,8 +59,11 @@ func validateLimitConfig(key, raw string) error {
 	var v float64
 	if err := json.Unmarshal([]byte(raw), &v); err != nil || v < 0 || key != limitCPUKey && v != math.Trunc(v) {
 		msg := "Must be a whole number of MB, 0 or more."
-		if key == limitCPUKey {
+		switch key {
+		case limitCPUKey:
 			msg = "Must be a number of vCPU, 0 or more."
+		case limitNetworksKey:
+			msg = "Must be a whole number, 0 or more."
 		}
 		return validation.Errors{"value": validation.NewError("validation_limit", msg)}
 	}
@@ -98,7 +105,7 @@ func userMayCreateNamespaces(app core.App, user *core.Record) bool {
 }
 
 // namespaceLimitFields are a namespace's own limits: 0 uses the default, -1 allows none.
-var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb"}
+var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "network_limit"}
 
 // namespaceLimits is a namespace's effective limits: the platform default, with the
 // namespace's own limit fields taking precedence one by one.
@@ -118,6 +125,10 @@ func namespaceLimits(app core.App, ns *core.Record) Limits {
 		storage := int(v)
 		l.StorageMB = &storage
 	}
+	if v, ok := configNumber(app, limitNetworksKey); ok {
+		networks := int(v)
+		l.Networks = &networks
+	}
 	if v := ns.GetFloat("limit_cpu"); v != 0 {
 		cpu := max(v, 0)
 		l.CPU = &cpu
@@ -129,6 +140,10 @@ func namespaceLimits(app core.App, ns *core.Record) Limits {
 	if v := ns.GetInt("limit_storage_mb"); v != 0 {
 		storage := max(v, 0)
 		l.StorageMB = &storage
+	}
+	if v := ns.GetInt("network_limit"); v != 0 {
+		networks := max(v, 0)
+		l.Networks = &networks
 	}
 	return l
 }
@@ -169,7 +184,11 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 	if err != nil {
 		return u, err
 	}
-	u.CPU, u.MemoryMB, u.StorageMB = compute.CPU, compute.Memory, storage.MB
+	networks, err := app.CountRecords("networks", dbx.HashExp{"namespace": namespaceID})
+	if err != nil {
+		return u, err
+	}
+	u.CPU, u.MemoryMB, u.StorageMB, u.Networks = compute.CPU, compute.Memory, storage.MB, int(networks)
 	return u, nil
 }
 
@@ -256,6 +275,41 @@ func checkVolumeLimits(app core.App, v *core.Record) error {
 			formatMB(*limit), formatMB(used.StorageMB)))}
 	}
 	return nil
+}
+
+// checkNetworkLimits refuses another private network once the namespace is at its limit.
+func checkNetworkLimits(app core.App, network *core.Record) error {
+	if !network.IsNew() {
+		return nil
+	}
+	ns, err := app.FindRecordById("namespaces", network.GetString("namespace"))
+	if err != nil {
+		return nil // validated elsewhere
+	}
+	limit := namespaceLimits(app, ns).Networks
+	if limit == nil {
+		return nil
+	}
+	used, err := app.CountRecords("networks", dbx.HashExp{"namespace": ns.Id})
+	if err != nil {
+		return err
+	}
+	if used < int64(*limit) {
+		return nil
+	}
+	if *limit == 0 {
+		return validation.Errors{"namespace": validation.NewError("validation_limit_networks", "This namespace can't have a network.")}
+	}
+	return validation.Errors{"namespace": validation.NewError("validation_limit_networks", fmt.Sprintf(
+		"This namespace can have %s, and it already has %s.",
+		formatCount(*limit, "network"), formatCount(int(used), "network")))}
+}
+
+func formatCount(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return strconv.Itoa(n) + " " + noun + "s"
 }
 
 func formatCPU(cpu float64) string {
