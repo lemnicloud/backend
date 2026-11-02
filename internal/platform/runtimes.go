@@ -112,6 +112,16 @@ func validateRuntime(r *core.Record) error {
 	if shell := strings.TrimSpace(r.GetString("shell")); shell != "" && !shellPath(shell) {
 		return validation.Errors{"shell": validation.NewError("validation_invalid", "Must be an absolute path, for example /bin/sh.")}
 	}
+	if raw := strings.TrimSpace(r.GetString("required_mount_path")); raw != "" {
+		if !r.GetBool("application") {
+			return validation.Errors{"required_mount_path": validation.NewError("validation_invalid", "Only an application can require a mount path.")}
+		}
+		cleaned, msg := cleanMountPath(raw)
+		if msg != "" {
+			return validation.Errors{"required_mount_path": validation.NewError("validation_invalid", "Must be a path under /srv, for example data.")}
+		}
+		r.Set("required_mount_path", cleaned)
+	}
 	return nil
 }
 

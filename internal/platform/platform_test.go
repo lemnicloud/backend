@@ -1758,6 +1758,28 @@ func TestApplications(t *testing.T) {
 		db.GetInt("port") != 5432 || db.GetString("type") != "private" {
 		t.Fatalf("application service = %v", db.FieldsData())
 	}
+	// A required mount path is part of the application, not the template, and a volume has to use it.
+	hash := pg.GetString("definition_hash")
+	versionsBefore, _ := app.FindAllRecords("runtime_versions", dbx.HashExp{"runtime": pg.Id})
+	pg.Set("required_mount_path", "/srv/data/")
+	if err := app.Save(pg); err != nil {
+		t.Fatal(err)
+	}
+	if pg.GetString("required_mount_path") != "data" || pg.GetString("definition_hash") != hash {
+		t.Fatalf("required mount path = %q, hash changed %v", pg.GetString("required_mount_path"), pg.GetString("definition_hash") != hash)
+	}
+	if versions, _ := app.FindAllRecords("runtime_versions", dbx.HashExp{"runtime": pg.Id}); len(versions) != len(versionsBefore) {
+		t.Error("setting a required mount path queued a runtime build")
+	}
+	pg.Set("required_mount_path", "../etc")
+	if err := app.Save(pg); err == nil {
+		t.Error("an application accepted a mount path outside /srv")
+	}
+	webRuntime, _ := app.FindRecordById("runtimes", web.GetString("runtime"))
+	webRuntime.Set("required_mount_path", "data")
+	if err := app.Save(webRuntime); err == nil {
+		t.Error("a runtime required a mount path")
+	}
 	// Other services still need a repository, and can't be private.
 	if _, err := create(t, app, "services", map[string]any{"namespace": ns, "name": "norepo", "type": "web", "runtime": web.GetString("runtime"), "tier": tier.Id, "entrypoint": "./x"}); err == nil {
 		t.Error("a service without a repository was accepted")
@@ -1797,4 +1819,8 @@ func TestApplications(t *testing.T) {
 	if cfg, _ := renderCaddyConfig(app, edge); strings.Contains(string(cfg), serviceHost(db.GetString("name"), slugOf(t, app, db.GetString("namespace")), "apps.example")) {
 		t.Error("a private service got a public route")
 	}
+	if _, err := create(t, app, "volumes", map[string]any{"namespace": ns, "name": "wrong", "pool": tierPool(app, tier), "size_mb": 64, "service": db.Id, "mount_path": "uploads"}); err == nil {
+		t.Error("a volume was mounted somewhere other than the application's path")
+	}
+	mustCreate(t, app, "volumes", map[string]any{"namespace": ns, "name": "pgdata", "pool": tierPool(app, tier), "size_mb": 64, "service": db.Id, "mount_path": "data"})
 }

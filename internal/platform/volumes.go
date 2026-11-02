@@ -136,6 +136,9 @@ func validateVolume(app core.App, v *core.Record) error {
 	if msg != "" {
 		return validation.Errors{"mount_path": validation.NewError("validation_mount_path", msg)}
 	}
+	if required := requiredMountPath(app, svc); required != "" && mountPath != required {
+		return validation.Errors{"mount_path": validation.NewError("validation_mount_path", "This application mounts its volume at /srv/"+required+".")}
+	}
 	v.Set("mount_path", mountPath)
 
 	// A service's volumes live together (its one cell mounts them all) and never overlap.
@@ -159,6 +162,24 @@ func validateVolume(app core.App, v *core.Record) error {
 		return validation.Errors{"service": validation.NewError("validation_runner", "This volume lives on a different machine than "+svc.GetString("name")+".")}
 	}
 	return nil
+}
+
+// requiredMountPath is the directory an application's volume has to use, relative to /srv.
+// Empty means the service can mount a volume anywhere under /srv.
+func requiredMountPath(app core.App, svc *core.Record) string {
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil || !rt.GetBool("application") {
+		return ""
+	}
+	raw := strings.TrimSpace(rt.GetString("required_mount_path"))
+	if raw == "" {
+		return ""
+	}
+	cleaned, msg := cleanMountPath(raw)
+	if msg != "" {
+		return ""
+	}
+	return cleaned
 }
 
 // cleanMountPath normalizes a mount path relative to /srv and explains what's wrong with it.
