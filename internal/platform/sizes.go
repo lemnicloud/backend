@@ -44,8 +44,8 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	`<div class="text-2xl font-semibold tracking-tight">{{memoryValue .MemoryMB}} <span class="text-sm font-normal text-muted-foreground">{{memoryUnit .MemoryMB}} memory</span></div>` +
 	`</div>` +
 	// Disk and network are secondary, as label and value rows of the same weight.
-	`{{if or .DiskReadMBps .DiskWriteMBps .NetUpMbps .NetDownMbps}}<dl class="mt-3 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground">` +
+	`{{if or .DiskReadMBps .DiskWriteMBps .NetUpMbps .NetDownMbps}}<dl class="mt-3 grid w-fit grid-cols-[4rem_auto] items-baseline justify-items-start gap-x-3 gap-y-1 border-t border-border pt-3 text-left text-xs text-muted-foreground">` +
 	`{{if or .DiskReadMBps .DiskWriteMBps}}<dt class="uppercase tracking-wide">Disk</dt><dd>Up to {{if .DiskReadMBps}}{{.DiskReadMBps}} MB/s read{{end}}{{if and .DiskReadMBps .DiskWriteMBps}} · {{end}}{{if .DiskWriteMBps}}{{.DiskWriteMBps}} MB/s write{{end}}</dd>{{end}}` +
-	`{{if or .NetUpMbps .NetDownMbps}}<dt class="uppercase tracking-wide">Network</dt><dd>Up to {{if .NetUpMbps}}{{.NetUpMbps}} Mbit/s out{{end}}{{if and .NetUpMbps .NetDownMbps}} · {{end}}{{if .NetDownMbps}}{{.NetDownMbps}} Mbit/s in{{end}}</dd>{{end}}` +
+	`{{if or .NetUpMbps .NetDownMbps}}<dt class="uppercase tracking-wide">Network</dt><dd>Up to {{if .NetDownMbps}}{{.NetDownMbps}} Mbit/s in{{end}}{{if and .NetDownMbps .NetUpMbps}} · {{end}}{{if .NetUpMbps}}{{.NetUpMbps}} Mbit/s out{{end}}</dd>{{end}}` +
 	`</dl>{{end}}` +
 	`</div>{{end}}</div></div>{{end}}{{end}}`))
