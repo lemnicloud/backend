@@ -344,6 +344,11 @@ func withIDPrefix(routes []any, prefix string) []any {
 	return out
 }
 
+// ServicesDomain is the global platform_config value services.domain, or "" when it is unset.
+func ServicesDomain(app core.App) string {
+	return configString(app, "services.domain")
+}
+
 // configString reads a global platform_config value that is a JSON string.
 func configString(app core.App, key string) string {
 	rec, err := app.FindFirstRecordByFilter("platform_config", "key = {:k} && scope = 'global'", dbx.Params{"k": key})

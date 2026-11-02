@@ -1,6 +1,7 @@
 package main
 
 import (
+	"html"
 	"log"
 	"net/http"
 	"os"
@@ -36,8 +37,12 @@ func main() {
 	if consoleDir != "" {
 		app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 			// The console is a single-page app: unknown paths under /app fall back to index.html.
+			// index.html is filled per request so the sample host uses the live services domain.
 			// The public landing page is landing.html, at /.
-			se.Router.GET("/app/{path...}", apis.Static(os.DirFS(consoleDir), true))
+			files := apis.Static(os.DirFS(consoleDir), true)
+			se.Router.GET("/app/{path...}", func(e *core.RequestEvent) error {
+				return serveConsoleOrFile(e, consoleDir, files)
+			})
 			se.Router.GET("/app", func(e *core.RequestEvent) error { return e.Redirect(http.StatusFound, "/app/") })
 			se.Router.GET("/{$}", func(e *core.RequestEvent) error {
 				return serveLanding(e, consoleDir)
@@ -58,7 +63,7 @@ func serveLanding(e *core.RequestEvent, consoleDir string) error {
 	if err != nil {
 		return e.Redirect(http.StatusFound, "/app/")
 	}
-	page := string(raw)
+	page := fillDomain(string(raw), platform.ServicesDomain(e.App))
 	const marker = "<!-- angel-sizes -->"
 	if strings.Contains(page, marker) {
 		models, err := platform.ListModels(e.App)
@@ -73,4 +78,44 @@ func serveLanding(e *core.RequestEvent, consoleDir string) error {
 	}
 	e.Response.Header().Set("Cache-Control", "no-cache")
 	return e.HTML(http.StatusOK, page)
+}
+
+// serveConsoleOrFile serves built assets as files. The console document is index.html,
+// filled on each request, including the SPA fallback for client routes.
+func serveConsoleOrFile(e *core.RequestEvent, consoleDir string, files func(*core.RequestEvent) error) error {
+	if strings.HasSuffix(e.Request.URL.Path, "/index.html") {
+		return e.Redirect(http.StatusMovedPermanently, strings.TrimSuffix(e.Request.URL.Path, "index.html"))
+	}
+	name := filepath.ToSlash(filepath.Clean("/" + e.Request.PathValue("path")))
+	name = strings.TrimPrefix(name, "/")
+	if name != "" && name != "." {
+		full := filepath.Join(consoleDir, filepath.FromSlash(name))
+		rel, err := filepath.Rel(consoleDir, full)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if _, statErr := os.Stat(full); statErr == nil {
+				return files(e)
+			}
+		}
+	}
+	return serveConsole(e, consoleDir)
+}
+
+// serveConsole sends the console document. The sample host's domain comes from platform_config.
+func serveConsole(e *core.RequestEvent, consoleDir string) error {
+	raw, err := os.ReadFile(filepath.Join(consoleDir, "index.html"))
+	if err != nil {
+		return err
+	}
+	e.Response.Header().Set("Cache-Control", "no-cache")
+	return e.HTML(http.StatusOK, fillDomain(string(raw), platform.ServicesDomain(e.App)))
+}
+
+// fillDomain writes the services domain after the sample name my-app--angel.
+// An unset domain leaves the name with no fake suffix.
+func fillDomain(page, domain string) string {
+	suffix := ""
+	if domain != "" {
+		suffix = "." + html.EscapeString(domain)
+	}
+	return strings.ReplaceAll(page, "<!-- angel-domain -->", suffix)
 }
