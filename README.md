@@ -1,6 +1,6 @@
 # angelcloud backend
 
-Control plane built on PocketBase (used as a Go framework): the source of truth for namespaces, services, their cells (one jail each), releases and environment variables, plus the internal API runners use.
+Control plane built on PocketBase (used as a Go framework): the source of truth for namespaces, services, their cells (one jail each), releases and builds, environment variables, volumes, networks, runtimes and tiers, plus the internal API runners use. It also drives the Caddy edge.
 
 Design docs live in the `docs` repository (`architecture.md`, `collections.md`, `namespaces.md`).
 
@@ -10,7 +10,7 @@ Design docs live in the `docs` repository (`architecture.md`, `collections.md`, 
 |---|---|
 | `main.go` | PocketBase app, migrations command, platform hooks |
 | `api/` | Types of the internal API, imported by the runner |
-| `internal/migrations/` | Hand-written Go migrations (the v0 collections) |
+| `internal/migrations/` | Hand-written Go migrations, applied in order when the server starts |
 | `internal/platform/` | Record hooks, the config revision, runner registration, heartbeat and the watch feed |
 
 ## Run
@@ -20,7 +20,7 @@ go run . superuser upsert ops@example.com '<password>'
 go run . serve --http 127.0.0.1:8090
 ```
 
-The PocketBase dashboard is at `/_/`; the platform's operator collections (pools, tiers, runtimes, join tokens) are edited there for now.
+The PocketBase dashboard is at `/_/`. Operators edit the platform's own collections there for now: runner pools, tier groups and tiers, runtimes, join tokens and `platform_config`. They also verify users there (`verified`): only verified users can create or change anything.
 
 ## Deploy with Ansible
 
@@ -34,16 +34,20 @@ bin/angelcloud-backend superuser upsert you@example.com '<password>' --dir data/
 
 | Endpoint | Auth | Purpose |
 |---|---|---|
-| `POST /api/services/{id}/deploy` | user (namespace writer) | Deploy a service: check out `ref` (default: the service's) and roll its cells |
-| `PUT /api/services/{id}/env` | user (namespace writer) | Replace a service's environment variables; makes one release and rolls its cells |
+| `GET /api/platform/info` | user | The services domain, and whether users can create namespaces |
+| `GET /api/platform/models` | user | Tier groups users can deploy to, each with its tiers, its runtimes and its runner pool's id |
+| `GET /api/namespaces/{id}/usage` | user (namespace reader) | The namespace's limits and what its services and volumes are allocated |
+| `POST /api/services/{id}/deploy` | user (verified namespace writer) | Deploy a service: check out `ref` (default: the service's), run its build script if any, and roll its cells |
+| `PUT /api/services/{id}/env` | user (verified namespace writer) | Replace a service's environment variables; makes one release and rolls its cells |
 | `GET /internal/tls/ask?domain=` | none | Caddy's on-demand TLS check |
 | `POST /internal/runners/register` | join token in body | Create a runner identity; returns its name and secret once |
 | `POST /api/collections/runners/auth-with-password` | runner name + secret | PocketBase login for runners |
 | `POST /internal/heartbeat` | runner | Liveness and the revision the runner has applied |
 | `GET /internal/watch?since=<rev>` | runner | Long-poll: the runner's full desired state once the revision is newer than `since`, or 204 after 55s |
 | `POST /internal/cells/{id}/status` | runner | Report a cell's state |
-| `POST /internal/releases/{id}/status` | runner | Report a checkout's result |
-| `POST /internal/runtime-versions/{id}/status` | runner | Report a runtime version build |
+| `POST /internal/releases/{id}/status` | runner | Report a checkout's or build's progress and result, with the build log |
+| `POST /internal/volumes/{id}/status` | runner | Report a volume's state and used space, or that its dataset was destroyed |
+| `POST /internal/runtime-versions/{id}/status` | runner | Report a runtime version build, or that a retired version's dataset was destroyed |
 
 Join tokens are stored as SHA-256 hashes (`token_hash`); create one in the dashboard with the hash of a random token and give the token to the runner's admin.
 
