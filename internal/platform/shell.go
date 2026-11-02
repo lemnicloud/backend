@@ -37,6 +37,7 @@ type shellSession struct {
 	cell     string
 	runner   string
 	workdir  string
+	shell    string
 	created  time.Time
 	user     *websocket.Conn
 	claimed  bool
@@ -52,7 +53,7 @@ func newShellHub() *shellHub {
 
 // open starts a shell for the service. A ticket the console never connected is replaced,
 // so a cancelled open does not block the next one. A connected shell is left as it is.
-func (h *shellHub) open(service, cell, runner, workdir string) (string, error) {
+func (h *shellHub) open(service, cell, runner, workdir, shell string) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.dropStaleLocked()
@@ -72,7 +73,7 @@ func (h *shellHub) open(service, cell, runner, workdir string) (string, error) {
 		return "", err
 	}
 	s := &shellSession{
-		id: hex.EncodeToString(buf), service: service, cell: cell, runner: runner, workdir: workdir,
+		id: hex.EncodeToString(buf), service: service, cell: cell, runner: runner, workdir: workdir, shell: shell,
 		created: time.Now(), attached: make(chan struct{}), done: make(chan struct{}),
 	}
 	h.sessions[s.id] = s
@@ -202,6 +203,14 @@ func (p *Platform) openShell(e *core.RequestEvent) error {
 	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
 		return e.NotFoundError("Service not found.", nil)
 	}
+	rt, err := e.App.FindRecordById("runtimes", svc.GetString("runtime"))
+	shell := ""
+	if err == nil {
+		shell = strings.TrimSpace(rt.GetString("shell"))
+	}
+	if !shellPath(shell) {
+		return e.BadRequestError("This runtime has no shell.", nil)
+	}
 	cells, err := e.App.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "desired_state": "running", "actual_state": "running"})
 	if err != nil {
 		return err
@@ -219,7 +228,7 @@ func (p *Platform) openShell(e *core.RequestEvent) error {
 	if root := strings.Trim(svc.GetString("root_dir"), "/"); root != "" {
 		dir = "/srv/" + root
 	}
-	ticket, err := p.shells.open(svc.Id, cell.Id, cell.GetString("runner"), dir)
+	ticket, err := p.shells.open(svc.Id, cell.Id, cell.GetString("runner"), dir, shell)
 	if err == errShellBusy {
 		return e.Error(http.StatusConflict, err.Error(), nil)
 	}
@@ -267,7 +276,7 @@ func (p *Platform) shellPoll(e *core.RequestEvent) error {
 	if s == nil {
 		return e.NoContent(http.StatusNoContent)
 	}
-	return e.JSON(http.StatusOK, map[string]string{"id": s.id, "cell": s.cell, "workdir": s.workdir})
+	return e.JSON(http.StatusOK, map[string]string{"id": s.id, "cell": s.cell, "workdir": s.workdir, "shell": s.shell})
 }
 
 func (p *Platform) shellRunner(e *core.RequestEvent) error {
@@ -288,6 +297,22 @@ func (p *Platform) shellRunner(e *core.RequestEvent) error {
 	bridgeShells(s.user, conn)
 	p.shells.end(s)
 	return nil
+}
+
+// shellPath is an absolute program path the runner may execute. Empty is not a shell.
+func shellPath(path string) bool {
+	if path == "" || len(path) > 200 || !strings.HasPrefix(path, "/") || strings.Contains(path, "..") {
+		return false
+	}
+	for _, r := range path {
+		switch {
+		case r == '/' || r == '.' || r == '_' || r == '-' || r == '+':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func writeShellError(conn *websocket.Conn, msg string) {

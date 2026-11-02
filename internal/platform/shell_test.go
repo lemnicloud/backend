@@ -38,6 +38,18 @@ func TestShell(t *testing.T) {
 	}
 
 	res, body := post(user)
+	if res.StatusCode != 400 || !strings.Contains(body, "no shell") {
+		t.Fatalf("no shell: %d %s", res.StatusCode, body)
+	}
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Set("shell", "/bin/sh")
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	res, body = post(user)
 	if res.StatusCode != 400 || !strings.Contains(body, "isn't running") {
 		t.Fatalf("stopped service: %d %s", res.StatusCode, body)
 	}
@@ -103,9 +115,9 @@ func TestShell(t *testing.T) {
 		t.Fatalf("poll = %d %s", pollRes.StatusCode, pollBody)
 	}
 	var offer struct {
-		ID, Cell, Workdir string
+		ID, Cell, Workdir, Shell string
 	}
-	if err := json.Unmarshal(pollBody, &offer); err != nil || offer.Cell != low.Id || offer.Workdir != "/srv" {
+	if err := json.Unmarshal(pollBody, &offer); err != nil || offer.Cell != low.Id || offer.Workdir != "/srv" || offer.Shell != "/bin/sh" {
 		t.Fatalf("offer = %s", pollBody)
 	}
 

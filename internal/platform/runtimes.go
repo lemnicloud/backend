@@ -109,6 +109,9 @@ func validateRuntime(r *core.Record) error {
 			return validation.Errors{"required_envs": validation.NewError("validation_invalid", key+"'s description is too long.")}
 		}
 	}
+	if shell := strings.TrimSpace(r.GetString("shell")); shell != "" && !shellPath(shell) {
+		return validation.Errors{"shell": validation.NewError("validation_invalid", "Must be an absolute path, for example /bin/sh.")}
+	}
 	return nil
 }
 
