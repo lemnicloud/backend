@@ -197,6 +197,22 @@ func TestStorageLimits(t *testing.T) {
 	}
 }
 
+// granted turns creation off and lets alice create shared namespaces anyway.
+func granted(factory func(bool) func(testing.TB) *tests.TestApp) func(testing.TB) *tests.TestApp {
+	return func(t testing.TB) *tests.TestApp {
+		app := factory(true)(t)
+		alice, err := app.FindFirstRecordByData("users", "handle", "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		alice.Set("namespace_creator", true)
+		if err := app.Save(alice); err != nil {
+			t.Fatal(err)
+		}
+		return app
+	}
+}
+
 func TestNamespaceCreationAndQuota(t *testing.T) {
 	const acme = "acmenamespace01" // a shared namespace alice owns
 	headers := map[string]string{}
@@ -244,6 +260,25 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 			TestAppFactory:  factory(true),
 			ExpectedStatus:  200,
 			ExpectedContent: []string{`"namespace_creation":false`},
+		},
+		{
+			Name:            "a granted user can create a namespace while creation is off",
+			Method:          http.MethodPost,
+			URL:             "/api/collections/namespaces/records",
+			Body:            strings.NewReader(`{"slug": "beta", "kind": "shared"}`),
+			Headers:         headers,
+			TestAppFactory:  granted(factory),
+			ExpectedStatus:  200,
+			ExpectedContent: []string{`"slug":"beta"`},
+		},
+		{
+			Name:            "the console tells a granted user that creation is on",
+			Method:          http.MethodGet,
+			URL:             "/api/platform/info",
+			Headers:         headers,
+			TestAppFactory:  granted(factory),
+			ExpectedStatus:  200,
+			ExpectedContent: []string{`"namespace_creation":true`},
 		},
 		{
 			Name:            "an operator creates a namespace with its own limit",

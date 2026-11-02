@@ -39,6 +39,20 @@ func (p *Platform) bindNamespaces() {
 		return e.Next()
 	})
 
+	// namespace_creator is an operator grant. A user cannot set it on sign-up or later.
+	keepCreator := func(e *core.RecordRequestEvent) error {
+		if !e.HasSuperuserAuth() {
+			keep := false
+			if orig := e.Record.Original(); orig != nil {
+				keep = orig.GetBool("namespace_creator")
+			}
+			e.Record.Set("namespace_creator", keep)
+		}
+		return e.Next()
+	}
+	p.app.OnRecordCreateRequest("users").BindFunc(keepCreator)
+	p.app.OnRecordUpdateRequest("users").BindFunc(keepCreator)
+
 	// Role fields are derived from memberships; never accept them from the API.
 	// They start as just the creator, which the owner membership below confirms,
 	// so the create response already shows them. Limits are the operators'.
@@ -51,7 +65,7 @@ func (p *Platform) bindNamespaces() {
 			}
 			return e.Next()
 		}
-		if !userNamespacesAllowed(e.App) {
+		if !userMayCreateNamespaces(e.App, e.Auth) {
 			return e.ForbiddenError("Creating namespaces is turned off. Contact your administrator.", nil)
 		}
 		for _, f := range roleFields {

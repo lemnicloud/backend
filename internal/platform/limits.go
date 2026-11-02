@@ -78,13 +78,23 @@ func configNumber(app core.App, key string) (v float64, ok bool) {
 	return v, json.Unmarshal([]byte(configRaw(app, key)), &v) == nil
 }
 
-// userNamespacesAllowed reports whether users may create shared namespaces. Unset means yes.
+// userNamespacesAllowed reports whether every user may create shared namespaces. Unset means yes.
 func userNamespacesAllowed(app core.App) bool {
 	var allowed bool
 	if err := json.Unmarshal([]byte(configRaw(app, userNamespacesKey)), &allowed); err != nil {
 		return true
 	}
 	return allowed
+}
+
+// userMayCreateNamespaces reports whether this user may create a shared namespace.
+// The platform switch allows every user when it is unset or true. When it is false,
+// only a user with namespace_creator set may create one.
+func userMayCreateNamespaces(app core.App, user *core.Record) bool {
+	if userNamespacesAllowed(app) {
+		return true
+	}
+	return user != nil && user.GetBool("namespace_creator")
 }
 
 // namespaceLimitFields are a namespace's own limits: 0 uses the default, -1 allows none.
