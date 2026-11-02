@@ -266,7 +266,7 @@ func TestRuntimeVersionsQueueOnDefinitionChange(t *testing.T) {
 			t.Errorf("accepted required_envs %s", bad)
 		}
 	}
-	rt.Set("required_envs", map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true}})
+	rt.Set("required_envs", map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "immutable": true}})
 	if err := app.Save(rt); err != nil {
 		t.Fatal(err)
 	}
@@ -943,6 +943,74 @@ func TestEnvVars(t *testing.T) {
 	scenario.URL = "/api/services/" + svcID + "/env"
 	scenario.TestAppFactory = func(testing.TB) *tests.TestApp { return app }
 	scenario.Test(t)
+}
+
+func TestImmutableEnvVar(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Set("required_envs", map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "immutable": true, "description": "Used on first start"}})
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Authorization": userToken(t, app, "erin")}
+	put := func(body string) *tests.ApiScenario {
+		return &tests.ApiScenario{
+			Method:                http.MethodPut,
+			URL:                   "/api/services/" + svc.Id + "/env",
+			Body:                  strings.NewReader(body),
+			Headers:               headers,
+			DisableTestAppCleanup: true,
+			TestAppFactory:        func(testing.TB) *tests.TestApp { return app },
+		}
+	}
+	first := put(`{"vars": [{"key": "POSTGRES_PASSWORD", "value": "s3cret", "secret": true}]}`)
+	first.ExpectedStatus = 200
+	first.ExpectedContent = []string{`"changed":true`}
+	first.Test(t)
+	row, err := app.FindFirstRecordByFilter("env_vars", "key = 'POSTGRES_PASSWORD'")
+	if err != nil || !row.GetBool("immutable") || row.GetString("secret_value") != "s3cret" {
+		t.Fatalf("stored password immutable=%v value=%q err=%v", row != nil && row.GetBool("immutable"), row.GetString("secret_value"), err)
+	}
+	changed := put(`{"vars": [{"key": "POSTGRES_PASSWORD", "value": "new", "secret": true}]}`)
+	changed.ExpectedStatus = 400
+	changed.ExpectedContent = []string{"can't be changed after the service is created"}
+	changed.Test(t)
+	kept := put(`{"vars": [{"key": "POSTGRES_PASSWORD", "value": null, "secret": true}, {"key": "LOG_LEVEL", "value": "info"}]}`)
+	kept.ExpectedStatus = 200
+	kept.ExpectedContent = []string{`"changed":true`}
+	kept.Test(t)
+	row, _ = app.FindFirstRecordByFilter("env_vars", "key = 'POSTGRES_PASSWORD'")
+	if row.GetString("secret_value") != "s3cret" {
+		t.Fatalf("password changed to %q", row.GetString("secret_value"))
+	}
+	omitted := put(`{"vars": [{"key": "LOG_LEVEL", "value": "info"}]}`)
+	omitted.ExpectedStatus = 400
+	omitted.ExpectedContent = []string{"This runtime requires POSTGRES_PASSWORD"}
+	omitted.Test(t)
+	rt.Set("required_envs", nil)
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	// The stored flag stays, so the value still cannot be edited.
+	still := put(`{"vars": [{"key": "POSTGRES_PASSWORD", "value": "new", "secret": true}, {"key": "LOG_LEVEL", "value": "info"}]}`)
+	still.ExpectedStatus = 400
+	still.ExpectedContent = []string{"can't be changed after the service is created"}
+	still.Test(t)
+	// It can be removed once the runtime no longer requires it.
+	removed := put(`{"vars": [{"key": "LOG_LEVEL", "value": "info"}]}`)
+	removed.ExpectedStatus = 200
+	removed.ExpectedContent = []string{`"changed":true`}
+	removed.Test(t)
+	if _, err := app.FindFirstRecordByFilter("env_vars", "key = 'POSTGRES_PASSWORD'"); err == nil {
+		t.Fatal("immutable variable was not deleted")
+	}
 }
 
 func TestRepoURLs(t *testing.T) {

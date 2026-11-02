@@ -25,9 +25,11 @@ type runtimeFile struct {
 }
 
 // RequiredEnv is one variable a service on this runtime must set. Secret means the value
-// has to be stored as a secret; the console won't offer it as a plain variable.
+// has to be stored as a secret. Immutable means the value is set when the service is
+// created and cannot be changed afterwards.
 type RequiredEnv struct {
 	Secret      bool   `json:"secret"`
+	Immutable   bool   `json:"immutable,omitzero"`
 	Description string `json:"description,omitempty"`
 }
 
@@ -94,7 +96,7 @@ func validateRuntime(r *core.Record) error {
 	}
 	required, err := parseRequiredEnvs(r.GetString("required_envs"))
 	if err != nil {
-		return validation.Errors{"required_envs": validation.NewError("validation_invalid", "Must be an object of {secret, description}, for example {\"POSTGRES_PASSWORD\": {\"secret\": true}}.")}
+		return validation.Errors{"required_envs": validation.NewError("validation_invalid", "Must be an object of {secret, immutable, description}, for example {\"POSTGRES_PASSWORD\": {\"secret\": true, \"immutable\": true}}.")}
 	}
 	for key, spec := range required {
 		if msg := checkEnvKey(key); msg != "" {

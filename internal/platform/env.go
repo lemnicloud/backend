@@ -57,6 +57,10 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 	if msg := unmetRequiredInputs(e.App, svc, req.Vars); msg != "" {
 		return e.BadRequestError(msg, nil)
 	}
+	required, msg := serviceRequiredEnvs(e.App, svc)
+	if msg != "" {
+		return e.BadRequestError(msg, nil)
+	}
 
 	var changed []string
 	err = e.App.RunInTransaction(func(tx core.App) error {
@@ -70,6 +74,8 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 		}
 		for _, r := range existing {
 			if !seen[r.GetString("key")] {
+				// An immutable variable can be removed. It cannot be edited, and the
+				// flag is never cleared. A required one is already refused above.
 				if err := tx.Delete(r); err != nil {
 					return err
 				}
@@ -82,6 +88,23 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 		}
 		for _, v := range req.Vars {
 			r := byKey[v.Key]
+			if r != nil && envImmutable(r, required) {
+				value := envValue(r)
+				if v.Value != nil {
+					value = *v.Value
+				}
+				if value != envValue(r) || v.Secret != r.GetBool("secret") {
+					return e.BadRequestError(v.Key+" can't be changed after the service is created.", nil)
+				}
+				// The runtime's flag sticks on the row, without rolling the cells.
+				if !r.GetBool("immutable") {
+					r.Set("immutable", true)
+					if err := tx.Save(r); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			if r == nil {
 				if v.Value == nil {
 					return e.BadRequestError(v.Key+" needs a value.", nil)
@@ -90,6 +113,9 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 				r.Set("service", svc.Id)
 				r.Set("namespace", svc.GetString("namespace"))
 				r.Set("key", v.Key)
+				if required[v.Key].Immutable {
+					r.Set("immutable", true)
+				}
 			}
 			before := envValue(r) + strconv.FormatBool(r.GetBool("secret"))
 			value := envValue(r)
@@ -305,6 +331,16 @@ func checkEnvKey(key string) string {
 		return key + " is set by the platform."
 	}
 	return ""
+}
+
+// envImmutable is true when the stored variable is locked, or the runtime now says
+// this required variable is set once and then left alone. The flag is only ever
+// set. Removing the variable is the way to drop it, and only when it is not required.
+func envImmutable(r *core.Record, required map[string]RequiredEnv) bool {
+	if r.GetBool("immutable") {
+		return true
+	}
+	return required[r.GetString("key")].Immutable
 }
 
 func envValue(r *core.Record) string {
