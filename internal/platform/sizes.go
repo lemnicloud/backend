@@ -30,7 +30,7 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	`<div class="mt-10">` +
 	`<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 class="text-lg">{{.Name}}</h3>{{if .Description}}<p class="text-sm text-muted-foreground">{{.Description}}</p>{{end}}</div>` +
 	`<div class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{{range .Tiers}}` +
-	`<div class="pixel-corners border border-border bg-background p-4">` +
+	`<div class="border border-border bg-background p-4">` +
 	`<div class="font-mono text-sm text-muted-foreground">{{.Name}}</div>` +
 	`<div class="mt-3 text-2xl font-semibold tracking-tight">{{cpu .CPU}} <span class="text-sm font-normal text-muted-foreground">vCPU</span></div>` +
 	`<div class="mt-0.5 text-sm">{{memory .MemoryMB}} memory</div>` +
