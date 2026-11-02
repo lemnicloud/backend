@@ -22,8 +22,8 @@ import (
 //
 // Operators set one default for every namespace in platform_config, a plain number per key
 // (namespaces.limit_cpu, namespaces.limit_memory_mb, namespaces.limit_storage_mb,
-// namespaces.network_limit), and override any of them on one namespace with its limit_cpu,
-// limit_memory_mb, limit_storage_mb and network_limit fields: 0 uses the default, -1 allows
+// namespaces.limit_networks), and override any of them on one namespace with its limit_cpu,
+// limit_memory_mb, limit_storage_mb and limit_networks fields: 0 uses the default, -1 allows
 // none, above 0 is its own limit. A limit set in neither place is no limit. System
 // namespaces have none. Only a change that adds to a namespace's allocation is checked, so
 // lowering a limit never breaks what's running.
@@ -48,7 +48,7 @@ const (
 	limitCPUKey       = "namespaces.limit_cpu"
 	limitMemoryKey    = "namespaces.limit_memory_mb"
 	limitStorageKey   = "namespaces.limit_storage_mb"
-	limitNetworksKey  = "namespaces.network_limit"
+	limitNetworksKey  = "namespaces.limit_networks"
 	userNamespacesKey = "namespaces.user_creation"
 	cpuEpsilon        = 1e-9
 )
@@ -105,7 +105,7 @@ func userMayCreateNamespaces(app core.App, user *core.Record) bool {
 }
 
 // namespaceLimitFields are a namespace's own limits: 0 uses the default, -1 allows none.
-var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "network_limit"}
+var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "limit_networks"}
 
 // namespaceLimits is a namespace's effective limits: the platform default, with the
 // namespace's own limit fields taking precedence one by one.
@@ -141,7 +141,7 @@ func namespaceLimits(app core.App, ns *core.Record) Limits {
 		storage := max(v, 0)
 		l.StorageMB = &storage
 	}
-	if v := ns.GetInt("network_limit"); v != 0 {
+	if v := ns.GetInt("limit_networks"); v != 0 {
 		networks := max(v, 0)
 		l.Networks = &networks
 	}

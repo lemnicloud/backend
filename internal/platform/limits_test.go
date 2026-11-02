@@ -206,13 +206,13 @@ func TestNetworkLimit(t *testing.T) {
 		t.Fatalf("a second network: %v", err)
 	}
 
-	ns.Set("network_limit", 2)
+	ns.Set("limit_networks", 2)
 	if err := app.Save(ns); err != nil {
 		t.Fatal(err)
 	}
 	mustCreate(t, app, "networks", map[string]any{"namespace": ns.Id, "name": "two", "ip_range": "10.20.0.0/16"})
 
-	blocked := mustCreate(t, app, "namespaces", map[string]any{"slug": "none", "kind": "shared", "network_limit": -1})
+	blocked := mustCreate(t, app, "namespaces", map[string]any{"slug": "none", "kind": "shared", "limit_networks": -1})
 	if _, err := create(t, app, "networks", map[string]any{"namespace": blocked.Id, "name": "one", "ip_range": "10.10.0.0/16"}); err == nil || !strings.Contains(err.Error(), "can't have a network") {
 		t.Fatalf("a namespace that allows none: %v", err)
 	}
@@ -341,11 +341,11 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 			Name:            "a user creating a namespace can't give it limits",
 			Method:          http.MethodPost,
 			URL:             "/api/collections/namespaces/records",
-			Body:            strings.NewReader(`{"slug": "beta", "kind": "shared", "limit_cpu": 1000, "limit_storage_mb": -1, "network_limit": 5}`),
+			Body:            strings.NewReader(`{"slug": "beta", "kind": "shared", "limit_cpu": 1000, "limit_storage_mb": -1, "limit_networks": 5}`),
 			Headers:         headers,
 			TestAppFactory:  factory(false),
 			ExpectedStatus:  200,
-			ExpectedContent: []string{`"slug":"beta"`, `"limit_cpu":0`, `"limit_storage_mb":0`, `"network_limit":0`},
+			ExpectedContent: []string{`"slug":"beta"`, `"limit_cpu":0`, `"limit_storage_mb":0`, `"limit_networks":0`},
 		},
 		{
 			Name:            "a namespace owner can't change its limits",
@@ -458,7 +458,7 @@ func TestTierNetwork(t *testing.T) {
 				continue
 			}
 			listed++
-			if ti.NetUpMBps != 100 || ti.NetDownMBps != 40 {
+			if ti.NetUpMbps != 100 || ti.NetDownMbps != 40 {
 				t.Fatalf("model tier = %+v", ti)
 			}
 		}
@@ -468,7 +468,7 @@ func TestTierNetwork(t *testing.T) {
 	}
 
 	// An empty direction is unlimited, and stays out of the models payload.
-	b, _ := json.Marshal(ModelTier{NetDownMBps: 40})
+	b, _ := json.Marshal(ModelTier{NetDownMbps: 40})
 	if !strings.Contains(string(b), `"net_down_mbps":40`) || strings.Contains(string(b), "net_up_mbps") {
 		t.Fatalf("model tier = %s", b)
 	}
