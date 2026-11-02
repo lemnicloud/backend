@@ -30,6 +30,10 @@ type ModelTier struct {
 	// Disk I/O limits per cell; zero (left out) means no limit.
 	DiskReadMBps  int `json:"disk_read_mbps,omitempty"`
 	DiskWriteMBps int `json:"disk_write_mbps,omitempty"`
+	// Network caps per cell, in Mbit/s, for the internet and the load balancer.
+	// Private networks aren't capped. Zero (left out) means no limit.
+	NetUpMBps   int `json:"net_up_mbps,omitempty"`
+	NetDownMBps int `json:"net_down_mbps,omitempty"`
 }
 
 type ModelRuntime struct {
@@ -139,6 +143,7 @@ func ListModels(app core.App) ([]Model, error) {
 				m.Tiers = append(m.Tiers, ModelTier{
 					ID: t.Id, Name: t.GetString("name"), CPU: t.GetFloat("cpu"), MemoryMB: t.GetInt("memory_mb"),
 					DiskReadMBps: t.GetInt("disk_read_mbps"), DiskWriteMBps: t.GetInt("disk_write_mbps"),
+					NetUpMBps: t.GetInt("net_up_mbps"), NetDownMBps: t.GetInt("net_down_mbps"),
 				})
 			}
 		}

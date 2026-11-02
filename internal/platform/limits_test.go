@@ -420,6 +420,60 @@ func TestTierDiskIO(t *testing.T) {
 	}
 }
 
+func TestTierNetwork(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	tier, err := app.FindRecordById("tiers", svc.GetString("tier"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier.Set("net_up_mbps", 100)
+	tier.Set("net_down_mbps", 40)
+	if err := app.Save(tier); err != nil {
+		t.Fatal(err)
+	}
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	cell, err := app.FindFirstRecordByData("cells", "service", svc.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var placed map[string]float64
+	if err := json.Unmarshal([]byte(cell.GetString("placed_resources")), &placed); err != nil {
+		t.Fatal(err)
+	}
+	if placed["net_up_mbps"] != 100 || placed["net_down_mbps"] != 40 {
+		t.Fatalf("placed resources = %v", placed)
+	}
+
+	models, err := ListModels(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed int
+	for _, m := range models {
+		for _, ti := range m.Tiers {
+			if ti.ID != tier.Id {
+				continue
+			}
+			listed++
+			if ti.NetUpMBps != 100 || ti.NetDownMBps != 40 {
+				t.Fatalf("model tier = %+v", ti)
+			}
+		}
+	}
+	if listed != 1 {
+		t.Fatalf("tier listed %d times", listed)
+	}
+
+	// An empty direction is unlimited, and stays out of the models payload.
+	b, _ := json.Marshal(ModelTier{NetDownMBps: 40})
+	if !strings.Contains(string(b), `"net_down_mbps":40`) || strings.Contains(string(b), "net_up_mbps") {
+		t.Fatalf("model tier = %s", b)
+	}
+}
+
 func TestDeleteNamespace(t *testing.T) {
 	const acme = "acmenamespace01"
 	headers := map[string]string{}

@@ -415,8 +415,9 @@ func (p *Platform) bindDeploys() {
 	})
 }
 
-// tierResources is what a cell or build gets from its tier, for the runner's rctl rules.
-// Cells keep it as placed_resources, so editing a tier never changes running cells.
+// tierResources is what a cell or build gets from its tier: rctl rules, and the network
+// caps the runner applies with dummynet. Cells keep it as placed_resources, so editing
+// a tier never changes running cells. Zero network fields mean that direction is unlimited.
 func tierResources(tier *core.Record) json.RawMessage {
 	b, _ := json.Marshal(map[string]any{
 		"cpu":             tier.GetFloat("cpu"),
@@ -425,6 +426,8 @@ func tierResources(tier *core.Record) json.RawMessage {
 		"max_open_files":  tier.GetInt("max_open_files"),
 		"disk_read_mbps":  tier.GetInt("disk_read_mbps"),
 		"disk_write_mbps": tier.GetInt("disk_write_mbps"),
+		"net_up_mbps":     tier.GetInt("net_up_mbps"),
+		"net_down_mbps":   tier.GetInt("net_down_mbps"),
 	})
 	return b
 }
