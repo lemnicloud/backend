@@ -86,6 +86,13 @@ func (p *Platform) bindNames() {
 		}
 	}
 	p.app.OnRecordValidate("users").BindFunc(check("handle", reservedSlugs))
+	p.app.OnRecordValidate("services").BindFunc(func(e *core.RecordEvent) error {
+		// The pattern says the same; this says why.
+		if n := len(e.Record.GetString("name")); n > 0 && n < 3 {
+			return validation.Errors{"name": validation.NewError("validation_short_name", "Use at least 3 characters.")}
+		}
+		return e.Next()
+	})
 	p.app.OnRecordValidate("services").BindFunc(check("name", reservedServiceNames))
 	p.app.OnRecordValidate("namespaces").BindFunc(func(e *core.RecordEvent) error {
 		// A personal namespace's slug is its user's handle, already checked on the user.

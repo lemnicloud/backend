@@ -1213,17 +1213,30 @@ func TestServiceHost(t *testing.T) {
 	// A single hyphen can sit in either part. "--" keeps the two addresses apart.
 	acme := mustCreate(t, app, "namespaces", map[string]any{"slug": "acme", "kind": "shared"})
 	dashed := mustCreate(t, app, "namespaces", map[string]any{"slug": "app-acme", "kind": "shared"})
-	shared := map[string]any{"namespace": acme.Id, "name": "my-app", "type": "web", "repo_url": "https://git.example.com/hello.git",
+	shared := map[string]any{"namespace": acme.Id, "name": "web-app", "type": "web", "repo_url": "https://git.example.com/hello.git",
 		"runtime": svc.GetString("runtime"), "entrypoint": "./bin/hello", "tier": svc.GetString("tier")}
 	first := mustCreate(t, app, "services", shared)
 	shared["namespace"] = dashed.Id
-	shared["name"] = "my"
+	shared["name"] = "web"
 	second := mustCreate(t, app, "services", shared)
-	if got, _ := webServiceByHost(app, serviceHost("my-app", "acme", domain), domain); got == nil || got.Id != first.Id {
-		t.Fatalf("my-app--acme resolved to %v", got)
+	if got, _ := webServiceByHost(app, serviceHost("web-app", "acme", domain), domain); got == nil || got.Id != first.Id {
+		t.Fatalf("web-app--acme resolved to %v", got)
 	}
-	if got, _ := webServiceByHost(app, serviceHost("my", "app-acme", domain), domain); got == nil || got.Id != second.Id {
-		t.Fatalf("my--app-acme resolved to %v", got)
+	if got, _ := webServiceByHost(app, serviceHost("web", "app-acme", domain), domain); got == nil || got.Id != second.Id {
+		t.Fatalf("web--app-acme resolved to %v", got)
+	}
+
+	// Two characters would put "--" at the label's 3rd and 4th, the "xn--" form.
+	shared["name"] = "db"
+	if _, err := create(t, app, "services", shared); err == nil || !strings.Contains(err.Error(), "at least 3") {
+		t.Errorf("a 2-character name: %v", err)
+	}
+	if _, _, ok := splitServiceLabel("db--acme"); ok {
+		t.Error("db--acme was read as a service hostname")
+	}
+	shared["name"] = "dbx"
+	if _, err := create(t, app, "services", shared); err != nil {
+		t.Errorf("a 3-character name: %v", err)
 	}
 	if _, err := create(t, app, "namespaces", map[string]any{"slug": "a--b", "kind": "shared"}); err == nil {
 		t.Error("a slug containing -- was accepted")
@@ -1664,7 +1677,7 @@ func TestApplications(t *testing.T) {
 	ns := web.GetString("namespace")
 
 	// The application's command wins, there's no repository, and the port is private.
-	db := mustCreate(t, app, "services", map[string]any{"namespace": ns, "name": "db", "type": "web", "runtime": pg.Id, "tier": tier.Id,
+	db := mustCreate(t, app, "services", map[string]any{"namespace": ns, "name": "pgdb", "type": "web", "runtime": pg.Id, "tier": tier.Id,
 		"entrypoint": "rm -rf /", "repo_url": "https://git.example.com/x.git", "build_script": "make"})
 	db, _ = app.FindRecordById("services", db.Id)
 	if db.GetString("entrypoint") != "/usr/local/bin/angel-postgres" || db.GetString("repo_url") != "" || db.GetString("build_script") != "" ||

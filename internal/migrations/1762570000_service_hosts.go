@@ -12,7 +12,8 @@ func init() {
 }
 
 func serviceHostsUp(app core.App) error {
-	return setServiceNames(app, ServiceName, 38, "idx_services_name", "idx_services_namespace_name", "namespace, name")
+	// The name pattern as it was then; see 1762600000 for the current one.
+	return setServiceNames(app, `^[a-z0-9]([a-z0-9-]{0,35}[a-z0-9])?$`, 38, "idx_services_name", "idx_services_namespace_name", "namespace, name")
 }
 
 func serviceHostsDown(app core.App) error {

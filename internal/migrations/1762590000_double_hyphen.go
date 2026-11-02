@@ -13,7 +13,8 @@ func init() {
 }
 
 func doubleHyphenUp(app core.App) error {
-	if err := setTextLimit(app, "services", "name", ServiceName, 37); err != nil {
+	// The name pattern as it was then; see 1762600000 for the current one.
+	if err := setTextLimit(app, "services", "name", `^[a-z0-9]([a-z0-9-]{0,35}[a-z0-9])?$`, 37); err != nil {
 		return err
 	}
 	if err := setTextLimit(app, "namespaces", "slug", Slug, 24); err != nil {
