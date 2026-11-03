@@ -133,10 +133,12 @@ type Release struct {
 // Cell is one cell placed on this runner: the smallest unit of deployment, one jail
 // running one release of a service.
 type Cell struct {
-	ID              string          `json:"id"`
-	ServiceID       string          `json:"service_id"`
-	ServiceName     string          `json:"service_name"`
-	NamespaceID     string          `json:"namespace_id"`
+	ID          string `json:"id"`
+	ServiceID   string `json:"service_id"`
+	ServiceName string `json:"service_name"`
+	NamespaceID string `json:"namespace_id"`
+	// VictoriaLogs AccountID for this namespace. ProjectID is 0. 0 means unassigned.
+	LogAccountID    int             `json:"log_account_id"`
 	Slot            int             `json:"slot"`
 	DesiredState    string          `json:"desired_state"`
 	ReleaseID       string          `json:"release_id"`

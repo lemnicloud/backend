@@ -2,7 +2,6 @@ package platform
 
 import (
 	"errors"
-	"slices"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -10,8 +9,8 @@ import (
 
 var roleFields = []string{"readers", "writers", "admins"}
 
-// Set by the backend when it sets up the namespace's Grafana org.
-var grafanaFields = []string{"grafana_org_id"}
+// Set by the backend, never by an API client.
+var backendNamespaceFields = []string{"grafana_org_id", "logs_account_id"}
 
 func (p *Platform) bindNamespaces() {
 	// Every user gets a personal namespace, created in the same transaction as the user.
@@ -67,6 +66,9 @@ func (p *Platform) bindNamespaces() {
 			for _, f := range roleFields {
 				e.Record.Set(f, nil)
 			}
+			for _, f := range backendNamespaceFields {
+				e.Record.Set(f, nil)
+			}
 			return e.Next()
 		}
 		if !userMayCreateNamespaces(e.App, e.Auth) {
@@ -78,7 +80,7 @@ func (p *Platform) bindNamespaces() {
 		for _, f := range namespaceLimitFields {
 			e.Record.Set(f, 0)
 		}
-		for _, f := range grafanaFields {
+		for _, f := range backendNamespaceFields {
 			e.Record.Set(f, nil)
 		}
 		return e.App.RunInTransaction(func(txApp core.App) error {
@@ -94,11 +96,23 @@ func (p *Platform) bindNamespaces() {
 		for _, f := range roleFields {
 			e.Record.Set(f, e.Record.Original().Get(f))
 		}
+		for _, f := range backendNamespaceFields {
+			e.Record.Set(f, e.Record.Original().Get(f))
+		}
 		if !e.HasSuperuserAuth() {
-			for _, f := range slices.Concat(namespaceLimitFields, grafanaFields) {
+			for _, f := range namespaceLimitFields {
 				e.Record.Set(f, e.Record.Original().Get(f))
 			}
 		}
+		return e.Next()
+	})
+	// logs_account_id is the namespace's VictoriaLogs tenant. Assigned once, on create.
+	p.app.OnRecordCreate("namespaces").BindFunc(func(e *core.RecordEvent) error {
+		account, err := nextLogAccount(e.App)
+		if err != nil {
+			return err
+		}
+		e.Record.Set("logs_account_id", account)
 		return e.Next()
 	})
 	p.app.OnRecordValidate("namespaces").BindFunc(func(e *core.RecordEvent) error {
@@ -181,6 +195,14 @@ func (p *Platform) bindNamespaces() {
 	p.app.OnRecordCreateExecute("namespace_members").BindFunc(sync)
 	p.app.OnRecordUpdateExecute("namespace_members").BindFunc(sync)
 	p.app.OnRecordDeleteExecute("namespace_members").BindFunc(sync)
+}
+
+// nextLogAccount takes the next VictoriaLogs AccountID. One statement, so two creates
+// can't get the same number. 0 is never handed out.
+func nextLogAccount(app core.App) (int, error) {
+	var account int
+	err := app.DB().NewQuery(`UPDATE log_account SET next = next + 1 WHERE id = 1 RETURNING next - 1`).Row(&account)
+	return account, err
 }
 
 func createPersonalNamespace(app core.App, user *core.Record) error {

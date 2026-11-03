@@ -66,6 +66,25 @@ func serviceLogQuery(search string) string {
 	return `_msg:~` + strconv.Quote("(?i)"+regexp.QuoteMeta(search))
 }
 
+// logTenant is the namespace's VictoriaLogs AccountID. Tenant 0 holds logs from before
+// tenants existed, and a service must not read it.
+func logTenant(e *core.RequestEvent, svc *core.Record) (int, error) {
+	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil {
+		return 0, e.NotFoundError("Service not found.", nil)
+	}
+	account := ns.GetInt("logs_account_id")
+	if account < 1 {
+		return 0, e.Error(http.StatusServiceUnavailable, "Service logs are unavailable.", nil)
+	}
+	return account, nil
+}
+
+func setLogTenant(req *http.Request, account int) {
+	req.Header.Set("AccountID", strconv.Itoa(account))
+	req.Header.Set("ProjectID", "0")
+}
+
 func victoriaLogValues(serviceID, search string) url.Values {
 	filter, _ := json.Marshal(map[string]string{"service_id": serviceID})
 	return url.Values{
@@ -101,6 +120,10 @@ func (p *Platform) serviceLogs(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
+	account, err := logTenant(e, svc)
+	if err != nil {
+		return err
+	}
 	values := victoriaLogValues(svc.Id, search)
 	values.Set("start", "-"+rangeValue)
 	values.Set("limit", strconv.Itoa(limit))
@@ -110,6 +133,7 @@ func (p *Platform) serviceLogs(e *core.RequestEvent) error {
 	if err != nil {
 		return e.Error(http.StatusServiceUnavailable, "Service logs are unavailable.", nil)
 	}
+	setLogTenant(req, account)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return e.Error(http.StatusServiceUnavailable, "Service logs are unavailable.", nil)
@@ -183,12 +207,17 @@ func (p *Platform) tailServiceLogs(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
+	account, err := logTenant(e, svc)
+	if err != nil {
+		return err
+	}
 	values := victoriaLogValues(svc.Id, search)
 	values.Set("start_offset", "10s")
 	req, err := http.NewRequestWithContext(e.Request.Context(), http.MethodGet, base+"/select/logsql/tail?"+values.Encode(), nil)
 	if err != nil {
 		return e.Error(http.StatusServiceUnavailable, "Live service logs are unavailable.", nil)
 	}
+	setLogTenant(req, account)
 	// VictoriaLogs answers a tail only once it has a first line, so the stream opens (and
 	// keeps alive) before asking: a quiet service would otherwise leave the request hanging.
 	// A failure after this point ends the stream, and the console reconnects.

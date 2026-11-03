@@ -172,11 +172,16 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 			if err != nil {
 				continue
 			}
+			account := 0
+			if ns, err := tx.FindRecordById("namespaces", cell.GetString("namespace")); err == nil {
+				account = ns.GetInt("logs_account_id")
+			}
 			c := api.Cell{
 				ID:              cell.Id,
 				ServiceID:       svc.Id,
 				ServiceName:     svc.GetString("name"),
 				NamespaceID:     cell.GetString("namespace"),
+				LogAccountID:    account,
 				Slot:            cell.GetInt("slot"),
 				DesiredState:    cell.GetString("desired_state"),
 				ReleaseID:       rel.Id,

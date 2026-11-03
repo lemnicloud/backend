@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,13 +18,15 @@ func TestVictoriaLogQueryIsEscapedAndServiceScoped(t *testing.T) {
 	app := newApp(t)
 	svc, _, _ := deployFixture(t, app, 1)
 	var mu sync.Mutex
-	var gotQuery, gotFilter, gotStart, gotLimit string
+	var gotQuery, gotFilter, gotStart, gotLimit, gotAccount, gotProject string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		gotQuery = r.URL.Query().Get("query")
 		gotFilter = r.URL.Query().Get("extra_stream_filters")
 		gotStart = r.URL.Query().Get("start")
 		gotLimit = r.URL.Query().Get("limit")
+		gotAccount = r.Header.Get("AccountID")
+		gotProject = r.Header.Get("ProjectID")
 		mu.Unlock()
 		io.WriteString(w, `{"_time":"2026-11-03T10:00:01.5Z","_msg":"second","log_id":"two","level":"error","release_id":"r2","cell_id":"c2","stream":"combined","truncated":true}`+"\n")
 		io.WriteString(w, `{"_time":"2026-11-03T10:00:01Z","_msg":"first","log_id":"one","level":"info","release_id":"r1","cell_id":"c1","stream":"combined"}`+"\n")
@@ -76,6 +79,13 @@ func TestVictoriaLogQueryIsEscapedAndServiceScoped(t *testing.T) {
 	}
 	if gotStart != "-1h" || gotLimit != "25" {
 		t.Errorf("start=%q limit=%q", gotStart, gotLimit)
+	}
+	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAccount != strconv.Itoa(ns.GetInt("logs_account_id")) || gotProject != "0" || ns.GetInt("logs_account_id") < 1 {
+		t.Errorf("tenant AccountID=%q ProjectID=%q namespace=%d", gotAccount, gotProject, ns.GetInt("logs_account_id"))
 	}
 }
 
@@ -147,10 +157,11 @@ func TestServiceLogTailForwardsSSEAndCancelsUpstream(t *testing.T) {
 	app := newApp(t)
 	svc, _, _ := deployFixture(t, app, 1)
 	canceled := make(chan struct{})
-	var gotFilter, gotOffset string
+	var gotFilter, gotOffset, gotAccount string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotFilter = r.URL.Query().Get("extra_stream_filters")
 		gotOffset = r.URL.Query().Get("start_offset")
+		gotAccount = r.Header.Get("AccountID")
 		io.WriteString(w, `{"_time":"2026-11-03T10:00:00Z","_msg":"live","log_id":"live-1","level":"info","release_id":"r1","cell_id":"c1","stream":"combined"}`+"\n")
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
@@ -178,8 +189,42 @@ func TestServiceLogTailForwardsSSEAndCancelsUpstream(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("VictoriaLogs request was not canceled with the client request")
 	}
-	if gotFilter != `{"service_id":"`+svc.Id+`"}` || gotOffset != "10s" {
-		t.Fatalf("tail filter=%q offset=%q", gotFilter, gotOffset)
+	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotFilter != `{"service_id":"`+svc.Id+`"}` || gotOffset != "10s" || gotAccount != strconv.Itoa(ns.GetInt("logs_account_id")) {
+		t.Fatalf("tail filter=%q offset=%q account=%q", gotFilter, gotOffset, gotAccount)
+	}
+}
+
+func TestLogAccountIsAssignedOnce(t *testing.T) {
+	app := newApp(t)
+	erin, err := newUser(t, app, "erin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ada, err := newUser(t, app, "ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ := app.FindFirstRecordByData("namespaces", "personal_for", erin.Id)
+	second, _ := app.FindFirstRecordByData("namespaces", "personal_for", ada.Id)
+	if first.GetInt("logs_account_id") < 1 || second.GetInt("logs_account_id") < 1 || first.GetInt("logs_account_id") == second.GetInt("logs_account_id") {
+		t.Fatalf("accounts %d and %d", first.GetInt("logs_account_id"), second.GetInt("logs_account_id"))
+	}
+	kept := first.GetInt("logs_account_id")
+	scenario := tests.ApiScenario{
+		Name: "an API update cannot change the log account", Method: http.MethodPatch,
+		URL: "/api/collections/namespaces/records/" + first.Id, Body: strings.NewReader(`{"display_name":"renamed","logs_account_id":999}`),
+		Headers: map[string]string{"Authorization": superuserToken(t, app)}, ExpectedStatus: http.StatusOK,
+		ExpectedContent: []string{`"display_name":"renamed"`, `"logs_account_id":` + strconv.Itoa(kept)},
+		DisableTestAppCleanup: true, TestAppFactory: func(testing.TB) *tests.TestApp { return app },
+	}
+	scenario.Test(t)
+	first, _ = app.FindRecordById("namespaces", first.Id)
+	if first.GetInt("logs_account_id") != kept || first.GetString("display_name") != "renamed" {
+		t.Fatalf("account=%d name=%q", first.GetInt("logs_account_id"), first.GetString("display_name"))
 	}
 }
 
