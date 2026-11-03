@@ -44,8 +44,6 @@ func Register(app core.App) *Platform {
 		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/env", requireVerified(p.putEnv)).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/shell", requireVerified(p.openShell)).Bind(apis.RequireAuth("users"))
-		se.Router.GET("/api/services/{id}/logs", p.serviceLogs).Bind(apis.RequireAuth("users"))
-		se.Router.GET("/api/services/{id}/logs/tail", p.tailServiceLogs).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/shells/{ticket}", p.shellUser)
 		se.Router.GET("/api/namespaces/{id}/usage", p.namespaceUsageHandler).Bind(apis.RequireAuth("users"))
 		// The console's token comes in the form body: the monitoring frame can't send headers.
