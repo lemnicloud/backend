@@ -11,7 +11,7 @@ import (
 var roleFields = []string{"readers", "writers", "admins"}
 
 // Set by the backend when it sets up the namespace's Grafana org.
-var grafanaFields = []string{"grafana_org_id", "grafana_datasource_uid"}
+var grafanaFields = []string{"grafana_org_id"}
 
 func (p *Platform) bindNamespaces() {
 	// Every user gets a personal namespace, created in the same transaction as the user.

@@ -152,10 +152,11 @@ func (p *Platform) openMonitoring(e *core.RequestEvent) error {
 		return err
 	}
 	http.SetCookie(e.Response, &http.Cookie{Name: monitoringCookie, Value: token, Path: "/", HttpOnly: true, Secure: true})
+	// No var-datasource: the dashboard's datasource variable falls back to the org's only
+	// Prometheus datasource.
 	loc := fmt.Sprintf(
-		"/d/%s/angelcloud-service?orgId=%d&from=now-6h&to=now&timezone=browser&var-datasource=%s&var-service_id=%s&kiosk&_dash.hideVariables&_dash.hideLinks&refresh=1m",
-		url.PathEscape(cfg.dashboardUID), ns.GetInt("grafana_org_id"),
-		url.QueryEscape(ns.GetString("grafana_datasource_uid")), url.QueryEscape(svc.Id))
+		"/d/%s/angelcloud-service?orgId=%d&from=now-6h&to=now&timezone=browser&var-service_id=%s&kiosk&_dash.hideVariables&_dash.hideLinks&refresh=1m",
+		url.PathEscape(cfg.dashboardUID), ns.GetInt("grafana_org_id"), url.QueryEscape(svc.Id))
 	if theme := e.Request.PostFormValue("theme"); theme == "light" || theme == "dark" {
 		loc += "&theme=" + theme
 	}
@@ -219,16 +220,14 @@ func provisionGrafana(ctx context.Context, app core.App, cfg grafanaConfig, ns *
 	if err != nil {
 		return fmt.Errorf("org: %w", err)
 	}
-	ds, err := ensureGrafanaDatasource(ctx, cfg, org, ns.Id, ns.GetString("grafana_datasource_uid"))
-	if err != nil {
-		return fmt.Errorf("datasource: %w", err)
-	}
-	if org != ns.GetInt("grafana_org_id") || ds != ns.GetString("grafana_datasource_uid") {
+	if org != ns.GetInt("grafana_org_id") {
 		ns.Set("grafana_org_id", org)
-		ns.Set("grafana_datasource_uid", ds)
 		if err := app.Save(ns); err != nil {
 			return err
 		}
+	}
+	if err := ensureGrafanaDatasource(ctx, cfg, org, ns.Id); err != nil {
+		return fmt.Errorf("datasource: %w", err)
 	}
 	if err := syncGrafanaDashboard(ctx, cfg, org); err != nil {
 		return fmt.Errorf("dashboard: %w", err)
@@ -269,9 +268,9 @@ func ensureGrafanaOrg(ctx context.Context, cfg grafanaConfig, namespaceID string
 	return created.OrgID, err
 }
 
-// ensureGrafanaDatasource makes the org's VictoriaMetrics datasource match the config and
-// returns its uid. Every query through it carries extra_label=namespace_id=<namespace>.
-func ensureGrafanaDatasource(ctx context.Context, cfg grafanaConfig, org int, namespaceID, uid string) (string, error) {
+// ensureGrafanaDatasource makes the org's VictoriaMetrics datasource, found by name, match
+// the config. Every query through it carries extra_label=namespace_id=<namespace>.
+func ensureGrafanaDatasource(ctx context.Context, cfg grafanaConfig, org int, namespaceID string) error {
 	body := map[string]any{
 		"name":      grafanaDatasourceName,
 		"type":      "prometheus",
@@ -280,30 +279,18 @@ func ensureGrafanaDatasource(ctx context.Context, cfg grafanaConfig, org int, na
 		"isDefault": true,
 		"jsonData":  map[string]any{"customQueryParameters": "extra_label=namespace_id=" + namespaceID},
 	}
-	if uid != "" {
-		body["uid"] = uid
-		err := cfg.do(ctx, http.MethodPut, "/api/datasources/uid/"+url.PathEscape(uid), org, body, nil)
-		if !isGrafanaStatus(err, http.StatusNotFound) {
-			return uid, err
-		}
+	var found struct {
+		UID string `json:"uid"`
 	}
-	var created struct {
-		Datasource struct {
-			UID string `json:"uid"`
-		} `json:"datasource"`
+	err := cfg.do(ctx, http.MethodGet, "/api/datasources/name/"+url.PathEscape(grafanaDatasourceName), org, nil, &found)
+	if isGrafanaStatus(err, http.StatusNotFound) {
+		return cfg.do(ctx, http.MethodPost, "/api/datasources", org, body, nil)
 	}
-	err := cfg.do(ctx, http.MethodPost, "/api/datasources", org, body, &created)
-	if isGrafanaStatus(err, http.StatusConflict) {
-		var found struct {
-			UID string `json:"uid"`
-		}
-		if err := cfg.do(ctx, http.MethodGet, "/api/datasources/name/"+url.PathEscape(grafanaDatasourceName), org, nil, &found); err != nil {
-			return "", err
-		}
-		body["uid"] = found.UID
-		return found.UID, cfg.do(ctx, http.MethodPut, "/api/datasources/uid/"+url.PathEscape(found.UID), org, body, nil)
+	if err != nil {
+		return err
 	}
-	return created.Datasource.UID, err
+	body["uid"] = found.UID
+	return cfg.do(ctx, http.MethodPut, "/api/datasources/uid/"+url.PathEscape(found.UID), org, body, nil)
 }
 
 // syncGrafanaDashboard copies the main org's dashboard into org, under the same uid,
