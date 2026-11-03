@@ -25,7 +25,7 @@ func TestVictoriaLogQueryIsEscapedAndServiceScoped(t *testing.T) {
 		gotStart = r.URL.Query().Get("start")
 		gotLimit = r.URL.Query().Get("limit")
 		mu.Unlock()
-		io.WriteString(w, `{"_time":"2026-11-03T10:00:02Z","_msg":"second","log_id":"two","level":"error","release_id":"r2","cell_id":"c2","stream":"combined","truncated":true}`+"\n")
+		io.WriteString(w, `{"_time":"2026-11-03T10:00:01.5Z","_msg":"second","log_id":"two","level":"error","release_id":"r2","cell_id":"c2","stream":"combined","truncated":true}`+"\n")
 		io.WriteString(w, `{"_time":"2026-11-03T10:00:01Z","_msg":"first","log_id":"one","level":"info","release_id":"r1","cell_id":"c1","stream":"combined"}`+"\n")
 	}))
 	defer server.Close()
@@ -52,6 +52,9 @@ func TestVictoriaLogQueryIsEscapedAndServiceScoped(t *testing.T) {
 			}
 			if len(body.Items) != 2 || body.Items[0].ID != "one" || body.Items[1].ID != "two" {
 				t.Fatalf("logs are not oldest-to-newest: %+v", body.Items)
+			}
+			if body.Items[0].Time != "2026-11-03T10:00:01.000000000Z" || body.Items[1].Time != "2026-11-03T10:00:01.500000000Z" {
+				t.Fatalf("times are not fixed-width: %q %q", body.Items[0].Time, body.Items[1].Time)
 			}
 		},
 	}

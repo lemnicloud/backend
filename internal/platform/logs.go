@@ -157,8 +157,14 @@ func normalizeVictoriaLog(raw map[string]any) serviceLog {
 		return value
 	}
 	truncated, _ := raw["truncated"].(bool)
+	// VictoriaLogs drops trailing zeros from the fraction. A fixed width keeps the time
+	// sortable as text, here and in the console.
+	logTime := stringField("_time")
+	if t, err := time.Parse(time.RFC3339Nano, logTime); err == nil {
+		logTime = t.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+	}
 	return serviceLog{
-		ID: stringField("log_id"), Time: stringField("_time"), Message: stringField("_msg"),
+		ID: stringField("log_id"), Time: logTime, Message: stringField("_msg"),
 		Level: stringField("level"), ReleaseID: stringField("release_id"), CellID: stringField("cell_id"),
 		Stream: stringField("stream"), Truncated: truncated,
 	}
