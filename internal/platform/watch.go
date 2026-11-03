@@ -231,6 +231,7 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				ID:           v.Id,
 				NamespaceID:  v.GetString("namespace"),
 				SizeMB:       v.GetInt("size_mb"),
+				ServiceID:    v.GetString("service"),
 				DesiredState: v.GetString("desired_state"),
 			})
 		}

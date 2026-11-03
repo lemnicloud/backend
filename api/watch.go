@@ -48,6 +48,8 @@ type Volume struct {
 	ID          string `json:"id"`
 	NamespaceID string `json:"namespace_id"`
 	SizeMB      int    `json:"size_mb"`
+	// The service it's attached to, if any.
+	ServiceID string `json:"service_id,omitempty"`
 	// "present", or "deleted": destroy the dataset, then report it destroyed.
 	DesiredState string `json:"desired_state"`
 }
