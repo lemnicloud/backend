@@ -157,7 +157,7 @@ func (p *Platform) openMonitoring(e *core.RequestEvent) error {
 	// No var-datasource: the dashboard's datasource variable falls back to the org's only
 	// Prometheus datasource.
 	loc := fmt.Sprintf(
-		"/d/%s/angelcloud-service?orgId=%d&from=now-6h&to=now&timezone=browser&var-service_id=%s&kiosk&_dash.hideVariables&_dash.hideLinks&refresh=1m",
+		"/d/%s/angelcloud-service?orgId=%d&from=now-1h&to=now&timezone=browser&var-service_id=%s&kiosk&_dash.hideLinks&refresh=1m",
 		url.PathEscape(cfg.dashboardUID), ns.GetInt("grafana_org_id"), url.QueryEscape(svc.Id))
 	if theme := e.Request.PostFormValue("theme"); theme == "light" || theme == "dark" {
 		loc += "&theme=" + theme
