@@ -4,6 +4,7 @@ package platform
 
 import (
 	"context"
+	"sync"
 
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
@@ -14,6 +15,9 @@ type Platform struct {
 	app      core.App
 	notifier *notifier
 	shells   *shellHub
+
+	// Serializes Grafana setup, so two first visits don't both create a namespace's org.
+	monitoringMu sync.Mutex
 }
 
 // Register binds every hook and route to app.
@@ -32,6 +36,7 @@ func Register(app core.App) *Platform {
 	p.bindVerified()
 	p.bindDeploys()
 	p.bindEdges()
+	p.bindMonitoring()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		se.Router.POST("/api/services/{id}/deploy", requireVerified(p.deploy)).Bind(apis.RequireAuth("users"))
@@ -41,6 +46,9 @@ func Register(app core.App) *Platform {
 		se.Router.POST("/api/services/{id}/shell", requireVerified(p.openShell)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/shells/{ticket}", p.shellUser)
 		se.Router.GET("/api/namespaces/{id}/usage", p.namespaceUsageHandler).Bind(apis.RequireAuth("users"))
+		// The console's token comes in the form body: the monitoring frame can't send headers.
+		se.Router.POST("/api/monitoring/services/{id}", p.openMonitoring)
+		se.Router.GET("/api/monitoring/verify", p.verifyMonitoring)
 
 		internal := se.Router.Group("/internal")
 		internal.POST("/runners/register", p.registerRunner)

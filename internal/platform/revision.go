@@ -29,8 +29,12 @@ var revisionIgnoredFields = map[string][]string{
 
 func (p *Platform) bindRevision() {
 	bump := func(e *core.RecordEvent) error {
+		skip := !affectsRunners(e.Record)
 		if err := e.Next(); err != nil {
 			return err
+		}
+		if skip {
+			return nil
 		}
 		return bumpRevision(e.App)
 	}
@@ -51,6 +55,14 @@ func (p *Platform) bindRevision() {
 	p.app.OnRecordAfterCreateSuccess(watchedCollections...).BindFunc(notify)
 	p.app.OnRecordAfterUpdateSuccess(watchedCollections...).BindFunc(notify)
 	p.app.OnRecordAfterDeleteSuccess(watchedCollections...).BindFunc(notify)
+}
+
+// affectsRunners is false for platform_config keys runners never get, before and after the change.
+func affectsRunners(r *core.Record) bool {
+	if r.Collection().Name != "platform_config" {
+		return true
+	}
+	return runnerConfigKey(r.GetString("key")) || (!r.IsNew() && runnerConfigKey(r.Original().GetString("key")))
 }
 
 // changesDesiredState reports whether an update touches anything besides ignored fields.

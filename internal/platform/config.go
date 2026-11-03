@@ -39,6 +39,12 @@ func (p *Platform) bindPlatformConfig() {
 	})
 }
 
+// runnerConfigKey reports whether runners get a platform_config key. monitoring.* keys,
+// the Grafana password among them, stay in the backend.
+func runnerConfigKey(key string) bool {
+	return !strings.HasPrefix(key, "monitoring.")
+}
+
 // validateAgainstSchema checks a JSON value against a JSON Schema; an empty schema accepts anything.
 func validateAgainstSchema(schema, value string) error {
 	if schema == "" || schema == "null" {

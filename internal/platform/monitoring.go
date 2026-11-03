@@ -1,0 +1,379 @@
+package platform
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/types"
+)
+
+// Monitoring embeds a Grafana dashboard in the console. The monitoring host's Caddy sends
+// POST /angelcloud/<service> here, and asks verify on every Grafana request that carries
+// the session cookie. Grafana trusts the Remote-User header from Caddy (auth.proxy).
+const (
+	monitoringCookie      = "angelcloud_grafana_session"
+	monitoringSessionTTL  = 12 * time.Hour
+	grafanaMainOrg        = 1
+	grafanaDatasourceName = "VictoriaMetrics"
+)
+
+type grafanaConfig struct {
+	url, user, password, datasourceURL, dashboardUID string
+}
+
+// loadGrafanaConfig reads the monitoring.* platform_config keys. ok is false when any is unset.
+func loadGrafanaConfig(app core.App) (c grafanaConfig, ok bool) {
+	c = grafanaConfig{
+		url:           strings.TrimRight(configString(app, "monitoring.grafana_url"), "/"),
+		user:          configString(app, "monitoring.grafana_user"),
+		password:      configString(app, "monitoring.grafana_password"),
+		datasourceURL: configString(app, "monitoring.datasource_url"),
+		dashboardUID:  configString(app, "monitoring.dashboard_uid"),
+	}
+	return c, c.url != "" && c.user != "" && c.password != "" && c.datasourceURL != "" && c.dashboardUID != ""
+}
+
+// grafanaLogin is the Grafana user, and the org name, of a namespace.
+func grafanaLogin(namespaceID string) string {
+	return "angelcloud-ns-" + namespaceID
+}
+
+type grafanaError struct {
+	status int
+	body   string
+}
+
+func (e *grafanaError) Error() string {
+	return fmt.Sprintf("grafana: %d %s", e.status, e.body)
+}
+
+func isGrafanaStatus(err error, status int) bool {
+	var ge *grafanaError
+	return errors.As(err, &ge) && ge.status == status
+}
+
+var grafanaHTTP = &http.Client{Timeout: 15 * time.Second}
+
+// do calls Grafana's HTTP API as the admin, in org when org > 0. body and out may be nil.
+func (c grafanaConfig) do(ctx context.Context, method, path string, org int, body, out any) error {
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.url+path, r)
+	if err != nil {
+		return err
+	}
+	req.SetBasicAuth(c.user, c.password)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if org > 0 {
+		req.Header.Set("X-Grafana-Org-Id", strconv.Itoa(org))
+	}
+	resp, err := grafanaHTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		return &grafanaError{resp.StatusCode, strings.TrimSpace(string(raw))}
+	}
+	if out != nil {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+func (p *Platform) bindMonitoring() {
+	p.app.OnRecordAfterDeleteSuccess("namespaces").BindFunc(func(e *core.RecordEvent) error {
+		if org := e.Record.GetInt("grafana_org_id"); org > 0 {
+			go deleteGrafanaTenant(e.App, org, e.Record.Id)
+		}
+		return e.Next()
+	})
+}
+
+// openMonitoring checks the console's token, sets up the namespace's Grafana org,
+// starts a session and sends the frame on to the dashboard.
+func (p *Platform) openMonitoring(e *core.RequestEvent) error {
+	cfg, ok := loadGrafanaConfig(e.App)
+	if !ok {
+		return e.NotFoundError("Monitoring isn't set up.", nil)
+	}
+	user, err := e.App.FindAuthRecordByToken(e.Request.PostFormValue("token"), core.TokenTypeAuth)
+	if err != nil || user.Collection().Name != "users" {
+		return e.ForbiddenError("You can't view this service.", nil)
+	}
+	svc, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
+	if err != nil {
+		return e.ForbiddenError("You can't view this service.", nil)
+	}
+	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), user.Id) {
+		return e.ForbiddenError("You can't view this service.", nil)
+	}
+
+	p.monitoringMu.Lock()
+	err = provisionGrafana(e.Request.Context(), e.App, cfg, ns)
+	p.monitoringMu.Unlock()
+	if err != nil {
+		e.App.Logger().Error("monitoring: grafana setup failed", "namespace", ns.Id, "error", err)
+		return e.InternalServerError("Monitoring is unavailable. Try again later.", nil)
+	}
+
+	token, err := newMonitoringSession(e.App, user.Id, ns.Id)
+	if err != nil {
+		return err
+	}
+	http.SetCookie(e.Response, &http.Cookie{Name: monitoringCookie, Value: token, Path: "/", HttpOnly: true, Secure: true})
+	return e.Redirect(http.StatusSeeOther, fmt.Sprintf(
+		"/d/%s/angelcloud-service?orgId=%d&from=now-6h&to=now&timezone=browser&var-datasource=%s&var-service_id=%s&kiosk&_dash.hideVariables&_dash.hideLinks&refresh=1m",
+		url.PathEscape(cfg.dashboardUID), ns.GetInt("grafana_org_id"),
+		url.QueryEscape(ns.GetString("grafana_datasource_uid")), url.QueryEscape(svc.Id)))
+}
+
+// verifyMonitoring is Caddy's forward_auth check: 200 with Remote-User for a live session
+// whose user still reads the namespace, 401 (and a cleared cookie) otherwise.
+func (p *Platform) verifyMonitoring(e *core.RequestEvent) error {
+	deny := func() error {
+		http.SetCookie(e.Response, &http.Cookie{Name: monitoringCookie, Path: "/", HttpOnly: true, Secure: true, MaxAge: -1})
+		return e.UnauthorizedError("", nil)
+	}
+	c, err := e.Request.Cookie(monitoringCookie)
+	if err != nil || c.Value == "" {
+		return deny()
+	}
+	s, err := e.App.FindFirstRecordByData("monitoring_sessions", "token_hash", hashSessionToken(c.Value))
+	if err != nil || s.GetDateTime("expires").Time().Before(time.Now()) {
+		return deny()
+	}
+	ns, err := e.App.FindRecordById("namespaces", s.GetString("namespace"))
+	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), s.GetString("user")) {
+		return deny()
+	}
+	e.Response.Header().Set("Remote-User", grafanaLogin(ns.Id))
+	return e.NoContent(http.StatusOK)
+}
+
+func hashSessionToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// newMonitoringSession stores a session and returns its cookie value. Expired sessions go first.
+func newMonitoringSession(app core.App, userID, namespaceID string) (string, error) {
+	if _, err := app.DB().Delete("monitoring_sessions", dbx.NewExp("expires < {:now}", dbx.Params{"now": types.NowDateTime().String()})).Execute(); err != nil {
+		return "", err
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(buf)
+	col, err := app.FindCollectionByNameOrId("monitoring_sessions")
+	if err != nil {
+		return "", err
+	}
+	s := core.NewRecord(col)
+	s.Set("token_hash", hashSessionToken(token))
+	s.Set("user", userID)
+	s.Set("namespace", namespaceID)
+	s.Set("expires", time.Now().Add(monitoringSessionTTL))
+	return token, app.Save(s)
+}
+
+// provisionGrafana gets or creates the namespace's org, datasource, dashboard copy and
+// Viewer user. Each step is idempotent, so a failed run is finished by the next one.
+func provisionGrafana(ctx context.Context, app core.App, cfg grafanaConfig, ns *core.Record) error {
+	org, err := ensureGrafanaOrg(ctx, cfg, ns.Id, ns.GetInt("grafana_org_id"))
+	if err != nil {
+		return fmt.Errorf("org: %w", err)
+	}
+	ds, err := ensureGrafanaDatasource(ctx, cfg, org, ns.Id, ns.GetString("grafana_datasource_uid"))
+	if err != nil {
+		return fmt.Errorf("datasource: %w", err)
+	}
+	if org != ns.GetInt("grafana_org_id") || ds != ns.GetString("grafana_datasource_uid") {
+		ns.Set("grafana_org_id", org)
+		ns.Set("grafana_datasource_uid", ds)
+		if err := app.Save(ns); err != nil {
+			return err
+		}
+	}
+	if err := syncGrafanaDashboard(ctx, cfg, org); err != nil {
+		return fmt.Errorf("dashboard: %w", err)
+	}
+	if err := ensureGrafanaUser(ctx, cfg, org, grafanaLogin(ns.Id)); err != nil {
+		return fmt.Errorf("user: %w", err)
+	}
+	return nil
+}
+
+// ensureGrafanaOrg returns the namespace's org id. A stored id counts only if that org
+// still exists under the namespace's name.
+func ensureGrafanaOrg(ctx context.Context, cfg grafanaConfig, namespaceID string, id int) (int, error) {
+	name := grafanaLogin(namespaceID)
+	if id > 0 {
+		var org struct {
+			Name string `json:"name"`
+		}
+		err := cfg.do(ctx, http.MethodGet, "/api/orgs/"+strconv.Itoa(id), 0, nil, &org)
+		if err == nil && org.Name == name {
+			return id, nil
+		}
+		if err != nil && !isGrafanaStatus(err, http.StatusNotFound) {
+			return 0, err
+		}
+	}
+	var created struct {
+		OrgID int `json:"orgId"`
+	}
+	err := cfg.do(ctx, http.MethodPost, "/api/orgs", 0, map[string]string{"name": name}, &created)
+	if isGrafanaStatus(err, http.StatusConflict) {
+		var found struct {
+			ID int `json:"id"`
+		}
+		err = cfg.do(ctx, http.MethodGet, "/api/orgs/name/"+url.PathEscape(name), 0, nil, &found)
+		return found.ID, err
+	}
+	return created.OrgID, err
+}
+
+// ensureGrafanaDatasource makes the org's VictoriaMetrics datasource match the config and
+// returns its uid. Every query through it carries extra_label=namespace_id=<namespace>.
+func ensureGrafanaDatasource(ctx context.Context, cfg grafanaConfig, org int, namespaceID, uid string) (string, error) {
+	body := map[string]any{
+		"name":      grafanaDatasourceName,
+		"type":      "prometheus",
+		"access":    "proxy",
+		"url":       cfg.datasourceURL,
+		"isDefault": true,
+		"jsonData":  map[string]any{"customQueryParameters": "extra_label=namespace_id=" + namespaceID},
+	}
+	if uid != "" {
+		body["uid"] = uid
+		err := cfg.do(ctx, http.MethodPut, "/api/datasources/uid/"+url.PathEscape(uid), org, body, nil)
+		if !isGrafanaStatus(err, http.StatusNotFound) {
+			return uid, err
+		}
+	}
+	var created struct {
+		Datasource struct {
+			UID string `json:"uid"`
+		} `json:"datasource"`
+	}
+	err := cfg.do(ctx, http.MethodPost, "/api/datasources", org, body, &created)
+	if isGrafanaStatus(err, http.StatusConflict) {
+		var found struct {
+			UID string `json:"uid"`
+		}
+		if err := cfg.do(ctx, http.MethodGet, "/api/datasources/name/"+url.PathEscape(grafanaDatasourceName), org, nil, &found); err != nil {
+			return "", err
+		}
+		body["uid"] = found.UID
+		return found.UID, cfg.do(ctx, http.MethodPut, "/api/datasources/uid/"+url.PathEscape(found.UID), org, body, nil)
+	}
+	return created.Datasource.UID, err
+}
+
+// syncGrafanaDashboard copies the main org's dashboard into org, under the same uid,
+// when the copy is missing or differs from the source.
+func syncGrafanaDashboard(ctx context.Context, cfg grafanaConfig, org int) error {
+	path := "/api/dashboards/uid/" + url.PathEscape(cfg.dashboardUID)
+	var src, cur struct {
+		Dashboard map[string]any `json:"dashboard"`
+	}
+	if err := cfg.do(ctx, http.MethodGet, path, grafanaMainOrg, nil, &src); err != nil {
+		return err
+	}
+	err := cfg.do(ctx, http.MethodGet, path, org, nil, &cur)
+	if err != nil && !isGrafanaStatus(err, http.StatusNotFound) {
+		return err
+	}
+	for _, d := range []map[string]any{src.Dashboard, cur.Dashboard} {
+		delete(d, "id")
+		delete(d, "version")
+	}
+	if err == nil && reflect.DeepEqual(src.Dashboard, cur.Dashboard) {
+		return nil
+	}
+	return cfg.do(ctx, http.MethodPost, "/api/dashboards/db", org, map[string]any{"dashboard": src.Dashboard, "overwrite": true}, nil)
+}
+
+// ensureGrafanaUser makes login a Viewer of org, with org as its default. Its password is
+// random and thrown away: the user only ever signs in through Caddy's Remote-User header.
+func ensureGrafanaUser(ctx context.Context, cfg grafanaConfig, org int, login string) error {
+	var user struct {
+		ID int `json:"id"`
+	}
+	err := cfg.do(ctx, http.MethodGet, "/api/users/lookup?loginOrEmail="+url.QueryEscape(login), 0, nil, &user)
+	if isGrafanaStatus(err, http.StatusNotFound) {
+		pw := make([]byte, 32)
+		if _, err := rand.Read(pw); err != nil {
+			return err
+		}
+		err = cfg.do(ctx, http.MethodPost, "/api/admin/users", 0,
+			map[string]any{"name": login, "login": login, "password": hex.EncodeToString(pw), "OrgId": org}, &user)
+	}
+	if err != nil {
+		return err
+	}
+	viewer := map[string]string{"loginOrEmail": login, "role": "Viewer"}
+	err = cfg.do(ctx, http.MethodPost, fmt.Sprintf("/api/orgs/%d/users", org), 0, viewer, nil)
+	if isGrafanaStatus(err, http.StatusConflict) {
+		err = cfg.do(ctx, http.MethodPatch, fmt.Sprintf("/api/orgs/%d/users/%d", org, user.ID), 0, map[string]string{"role": "Viewer"}, nil)
+	}
+	if err != nil {
+		return err
+	}
+	return cfg.do(ctx, http.MethodPost, fmt.Sprintf("/api/users/%d/using/%d", user.ID, org), 0, nil, nil)
+}
+
+// deleteGrafanaTenant removes a deleted namespace's org and user. Failures are logged only.
+func deleteGrafanaTenant(app core.App, org int, namespaceID string) {
+	cfg, ok := loadGrafanaConfig(app)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := cfg.do(ctx, http.MethodDelete, "/api/orgs/"+strconv.Itoa(org), 0, nil, nil); err != nil && !isGrafanaStatus(err, http.StatusNotFound) {
+		app.Logger().Error("monitoring: deleting grafana org failed", "namespace", namespaceID, "org", org, "error", err)
+	}
+	var user struct {
+		ID int `json:"id"`
+	}
+	err := cfg.do(ctx, http.MethodGet, "/api/users/lookup?loginOrEmail="+url.QueryEscape(grafanaLogin(namespaceID)), 0, nil, &user)
+	if err == nil {
+		err = cfg.do(ctx, http.MethodDelete, "/api/admin/users/"+strconv.Itoa(user.ID), 0, nil, nil)
+	}
+	if err != nil && !isGrafanaStatus(err, http.StatusNotFound) {
+		app.Logger().Error("monitoring: deleting grafana user failed", "namespace", namespaceID, "error", err)
+	}
+}

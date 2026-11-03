@@ -57,6 +57,7 @@ func (p *Platform) info(e *core.RequestEvent) error {
 	return e.JSON(200, map[string]any{
 		"services_domain":    configString(e.App, "services.domain"),
 		"namespace_creation": userMayCreateNamespaces(e.App, e.Auth),
+		"monitoring_url":     configString(e.App, "monitoring.public_url"),
 	})
 }
 

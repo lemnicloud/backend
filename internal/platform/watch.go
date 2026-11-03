@@ -89,6 +89,9 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				return err
 			}
 			for _, r := range recs {
+				if !runnerConfigKey(r.GetString("key")) {
+					continue
+				}
 				s.Config[r.GetString("key")] = rawJSON(r, "value")
 			}
 		}

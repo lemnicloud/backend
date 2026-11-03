@@ -2,12 +2,16 @@ package platform
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
 var roleFields = []string{"readers", "writers", "admins"}
+
+// Set by the backend when it sets up the namespace's Grafana org.
+var grafanaFields = []string{"grafana_org_id", "grafana_datasource_uid"}
 
 func (p *Platform) bindNamespaces() {
 	// Every user gets a personal namespace, created in the same transaction as the user.
@@ -74,6 +78,9 @@ func (p *Platform) bindNamespaces() {
 		for _, f := range namespaceLimitFields {
 			e.Record.Set(f, 0)
 		}
+		for _, f := range grafanaFields {
+			e.Record.Set(f, nil)
+		}
 		return e.App.RunInTransaction(func(txApp core.App) error {
 			e.App = txApp
 			if err := e.Next(); err != nil {
@@ -88,7 +95,7 @@ func (p *Platform) bindNamespaces() {
 			e.Record.Set(f, e.Record.Original().Get(f))
 		}
 		if !e.HasSuperuserAuth() {
-			for _, f := range namespaceLimitFields {
+			for _, f := range slices.Concat(namespaceLimitFields, grafanaFields) {
 				e.Record.Set(f, e.Record.Original().Get(f))
 			}
 		}
