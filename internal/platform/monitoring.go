@@ -152,10 +152,14 @@ func (p *Platform) openMonitoring(e *core.RequestEvent) error {
 		return err
 	}
 	http.SetCookie(e.Response, &http.Cookie{Name: monitoringCookie, Value: token, Path: "/", HttpOnly: true, Secure: true})
-	return e.Redirect(http.StatusSeeOther, fmt.Sprintf(
+	loc := fmt.Sprintf(
 		"/d/%s/angelcloud-service?orgId=%d&from=now-6h&to=now&timezone=browser&var-datasource=%s&var-service_id=%s&kiosk&_dash.hideVariables&_dash.hideLinks&refresh=1m",
 		url.PathEscape(cfg.dashboardUID), ns.GetInt("grafana_org_id"),
-		url.QueryEscape(ns.GetString("grafana_datasource_uid")), url.QueryEscape(svc.Id)))
+		url.QueryEscape(ns.GetString("grafana_datasource_uid")), url.QueryEscape(svc.Id))
+	if theme := e.Request.PostFormValue("theme"); theme == "light" || theme == "dark" {
+		loc += "&theme=" + theme
+	}
+	return e.Redirect(http.StatusSeeOther, loc)
 }
 
 // verifyMonitoring is Caddy's forward_auth check: 200 with Remote-User for a live session
