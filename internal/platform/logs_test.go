@@ -179,3 +179,31 @@ func TestServiceLogTailForwardsSSEAndCancelsUpstream(t *testing.T) {
 		t.Fatalf("tail filter=%q offset=%q", gotFilter, gotOffset)
 	}
 }
+
+func TestServiceLogTailOpensBeforeFirstLine(t *testing.T) {
+	app := newApp(t)
+	svc, _, _ := deployFixture(t, app, 1)
+	// Like VictoriaLogs for a quiet service: no response at all until a line arrives.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	mustCreate(t, app, "platform_config", map[string]any{"key": logsVictoriaURLKey, "scope": "global", "value": server.URL})
+
+	scenario := tests.ApiScenario{
+		Name:                  "a quiet tail still opens the stream",
+		Method:                http.MethodGet,
+		URL:                   "/api/services/" + svc.Id + "/logs/tail",
+		Headers:               map[string]string{"Authorization": userToken(t, app, "erin")},
+		ExpectedStatus:        http.StatusOK,
+		Timeout:               100 * time.Millisecond,
+		DisableTestAppCleanup: true,
+		TestAppFactory:        func(testing.TB) *tests.TestApp { return app },
+		AfterTestFunc: func(t testing.TB, _ *tests.TestApp, res *http.Response) {
+			if got := res.Header.Get("Content-Type"); got != "text/event-stream" {
+				t.Fatalf("Content-Type = %q", got)
+			}
+		},
+	}
+	scenario.Test(t)
+}

@@ -183,15 +183,9 @@ func (p *Platform) tailServiceLogs(e *core.RequestEvent) error {
 	if err != nil {
 		return e.Error(http.StatusServiceUnavailable, "Live service logs are unavailable.", nil)
 	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return e.Error(http.StatusServiceUnavailable, "Live service logs are unavailable.", nil)
-	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		res.Body.Close()
-		return e.Error(http.StatusServiceUnavailable, "Live service logs are unavailable.", nil)
-	}
-	defer res.Body.Close()
+	// VictoriaLogs answers a tail only once it has a first line, so the stream opens (and
+	// keeps alive) before asking: a quiet service would otherwise leave the request hanging.
+	// A failure after this point ends the stream, and the console reconnects.
 	e.Response.Header().Set("Content-Type", "text/event-stream")
 	e.Response.Header().Set("Cache-Control", "no-store")
 	e.Response.Header().Set("X-Accel-Buffering", "no")
@@ -207,6 +201,19 @@ func (p *Platform) tailServiceLogs(e *core.RequestEvent) error {
 	lines := make(chan scanResult)
 	go func() {
 		defer close(lines)
+		res, err := http.DefaultClient.Do(req)
+		if err == nil && (res.StatusCode < 200 || res.StatusCode >= 300) {
+			res.Body.Close()
+			err = fmt.Errorf("victorialogs tail: %s", res.Status)
+		}
+		if err != nil {
+			select {
+			case lines <- scanResult{err: err}:
+			case <-e.Request.Context().Done():
+			}
+			return
+		}
+		defer res.Body.Close()
 		scanner := bufio.NewScanner(res.Body)
 		scanner.Buffer(make([]byte, 64<<10), 1<<20)
 		for scanner.Scan() {
