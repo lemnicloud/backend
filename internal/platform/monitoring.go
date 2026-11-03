@@ -27,10 +27,12 @@ import (
 // POST /angelcloud/<service> here, and asks verify on every Grafana request that carries
 // the session cookie. Grafana trusts the Remote-User header from Caddy (auth.proxy).
 const (
-	monitoringCookie      = "angelcloud_grafana_session"
-	monitoringSessionTTL  = 12 * time.Hour
-	grafanaMainOrg        = 1
-	grafanaDatasourceName = "VictoriaMetrics"
+	monitoringCookie          = "angelcloud_grafana_session"
+	monitoringSessionTTL      = 12 * time.Hour
+	grafanaMainOrg            = 1
+	grafanaDatasourceName     = "VictoriaMetrics"
+	grafanaLogsDatasourceName = "VictoriaLogs"
+	grafanaLogsDatasourceType = "victoriametrics-logs-datasource"
 )
 
 type grafanaConfig struct {
@@ -229,6 +231,9 @@ func provisionGrafana(ctx context.Context, app core.App, cfg grafanaConfig, ns *
 	if err := ensureGrafanaDatasource(ctx, cfg, org, ns.Id); err != nil {
 		return fmt.Errorf("datasource: %w", err)
 	}
+	if err := ensureGrafanaLogsDatasource(ctx, app, cfg, org, ns); err != nil {
+		return fmt.Errorf("logs datasource: %w", err)
+	}
 	if err := syncGrafanaDashboard(ctx, cfg, org); err != nil {
 		return fmt.Errorf("dashboard: %w", err)
 	}
@@ -271,18 +276,46 @@ func ensureGrafanaOrg(ctx context.Context, cfg grafanaConfig, namespaceID string
 // ensureGrafanaDatasource makes the org's VictoriaMetrics datasource, found by name, match
 // the config. Every query through it carries extra_label=namespace_id=<namespace>.
 func ensureGrafanaDatasource(ctx context.Context, cfg grafanaConfig, org int, namespaceID string) error {
-	body := map[string]any{
+	return ensureGrafanaDatasourceByName(ctx, cfg, org, grafanaDatasourceName, map[string]any{
 		"name":      grafanaDatasourceName,
 		"type":      "prometheus",
 		"access":    "proxy",
 		"url":       cfg.datasourceURL,
 		"isDefault": true,
 		"jsonData":  map[string]any{"customQueryParameters": "extra_label=namespace_id=" + namespaceID},
+	})
+}
+
+// ensureGrafanaLogsDatasource makes the org's VictoriaLogs datasource, found by name.
+// Its queries carry this namespace's tenant, so the org cannot read another namespace's logs.
+// Tenant 0 holds logs from before tenants, and is never attached. No logs URL means no datasource.
+func ensureGrafanaLogsDatasource(ctx context.Context, app core.App, cfg grafanaConfig, org int, ns *core.Record) error {
+	logsURL := strings.TrimRight(configString(app, logsVictoriaURLKey), "/")
+	account := ns.GetInt("logs_account_id")
+	if logsURL == "" || account < 1 {
+		return nil
 	}
+	return ensureGrafanaDatasourceByName(ctx, cfg, org, grafanaLogsDatasourceName, map[string]any{
+		"name":      grafanaLogsDatasourceName,
+		"type":      grafanaLogsDatasourceType,
+		"access":    "proxy",
+		"url":       logsURL,
+		"isDefault": false,
+		"jsonData": map[string]any{
+			"multitenancyHeaders": map[string]string{
+				"AccountID": strconv.Itoa(account),
+				"ProjectID": "0",
+			},
+		},
+	})
+}
+
+// ensureGrafanaDatasourceByName updates the org's datasource of this name, or creates it.
+func ensureGrafanaDatasourceByName(ctx context.Context, cfg grafanaConfig, org int, name string, body map[string]any) error {
 	var found struct {
 		UID string `json:"uid"`
 	}
-	err := cfg.do(ctx, http.MethodGet, "/api/datasources/name/"+url.PathEscape(grafanaDatasourceName), org, nil, &found)
+	err := cfg.do(ctx, http.MethodGet, "/api/datasources/name/"+url.PathEscape(name), org, nil, &found)
 	if isGrafanaStatus(err, http.StatusNotFound) {
 		return cfg.do(ctx, http.MethodPost, "/api/datasources", org, body, nil)
 	}
