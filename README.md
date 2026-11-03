@@ -34,9 +34,11 @@ bin/angelcloud-backend superuser upsert you@example.com '<password>' --dir data/
 
 | Endpoint | Auth | Purpose |
 |---|---|---|
-| `GET /api/platform/info` | user | The services domain, whether users can create namespaces, and the monitoring host (`monitoring_url`) |
+| `GET /api/platform/info` | user | The services domain, whether users can create namespaces, the monitoring host (`monitoring_url`), and whether service logs are configured (`logs_available`) |
 | `GET /api/platform/models` | user | Tier groups users can deploy to, each with its tiers, its runtimes and its runner pool's id |
 | `GET /api/namespaces/{id}/usage` | user (namespace reader) | The namespace's limits and what its services, volumes and private networks are allocated |
+| `GET /api/services/{id}/logs?range=15m&q=&limit=500` | user (namespace reader) | Read normalized service logs from VictoriaLogs; ranges are `15m`, `1h`, `6h` or `24h` |
+| `GET /api/services/{id}/logs/tail?q=` | user (namespace reader) | Stream live service logs from VictoriaLogs as server-sent events |
 | `POST /api/services/{id}/deploy` | user (verified namespace writer) | Deploy a service: check out `ref` (default: the service's), run its build script if any, and roll its cells |
 | `PUT /api/services/{id}/env` | user (verified namespace writer) | Replace a service's environment variables; makes one release and rolls its cells |
 | `POST /api/monitoring/services/{id}` | user token in the form body (`token`), namespace reader | Set up the namespace's Grafana org, start a monitoring session (cookie `angelcloud_grafana_session`) and redirect to the dashboard. Reached through the monitoring host's Caddy as `POST /angelcloud/{id}`. See `monitoring.md` in the docs repository |

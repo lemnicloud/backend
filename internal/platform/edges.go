@@ -58,6 +58,7 @@ func (p *Platform) info(e *core.RequestEvent) error {
 		"services_domain":    configString(e.App, "services.domain"),
 		"namespace_creation": userMayCreateNamespaces(e.App, e.Auth),
 		"monitoring_url":     configString(e.App, "monitoring.public_url"),
+		"logs_available":     configString(e.App, logsVictoriaURLKey) != "",
 	})
 }
 
@@ -75,7 +76,7 @@ func (p *Platform) tlsAsk(e *core.RequestEvent) error {
 func (p *Platform) runEdgeReconciler(ctx context.Context) {
 	ticker := time.NewTicker(edgeResync)
 	defer ticker.Stop()
-	for {
+	for ctx.Err() == nil {
 		changed := p.notifier.wait()
 		p.reconcileEdges(ctx)
 		select {
@@ -93,6 +94,9 @@ func (p *Platform) reconcileEdges(ctx context.Context) {
 		return
 	}
 	for _, edge := range edges {
+		if ctx.Err() != nil {
+			return
+		}
 		rev, _ := CurrentRevision(p.app)
 		cfg, err := renderCaddyConfig(p.app, edge)
 		if err == nil {

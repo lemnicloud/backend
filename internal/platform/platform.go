@@ -44,6 +44,8 @@ func Register(app core.App) *Platform {
 		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/env", requireVerified(p.putEnv)).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/shell", requireVerified(p.openShell)).Bind(apis.RequireAuth("users"))
+		se.Router.GET("/api/services/{id}/logs", p.serviceLogs).Bind(apis.RequireAuth("users"))
+		se.Router.GET("/api/services/{id}/logs/tail", p.tailServiceLogs).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/shells/{ticket}", p.shellUser)
 		se.Router.GET("/api/namespaces/{id}/usage", p.namespaceUsageHandler).Bind(apis.RequireAuth("users"))
 		// The console's token comes in the form body: the monitoring frame can't send headers.
@@ -66,9 +68,16 @@ func Register(app core.App) *Platform {
 		runner.GET("/shells/{id}", p.shellRunner)
 
 		ctx, cancel := context.WithCancel(context.Background())
-		go p.runEdgeReconciler(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.runEdgeReconciler(ctx)
+		}()
 		app.OnTerminate().BindFunc(func(te *core.TerminateEvent) error {
 			cancel()
+			// PocketBase clears its database handles downstream of this hook.
+			// Cancellation alone doesn't stop an in-flight reconciliation.
+			<-done
 			return te.Next()
 		})
 

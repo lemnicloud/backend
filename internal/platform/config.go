@@ -2,6 +2,7 @@ package platform
 
 import (
 	"encoding/json"
+	"net/url"
 	"strings"
 
 	validation "github.com/pocketbase/ozzo-validation/v4"
@@ -12,6 +13,14 @@ import (
 func (p *Platform) bindPlatformConfig() {
 	// Invalid config never gets saved, so it never gets a revision.
 	p.app.OnRecordValidate("platform_config").BindFunc(func(e *core.RecordEvent) error {
+		if e.Record.GetString("key") == logsVictoriaURLKey {
+			if e.Record.GetString("scope") != "global" {
+				return validation.Errors{"scope": validation.NewError("validation_global", "Service logging can only be configured globally.")}
+			}
+			if err := validateVictoriaLogsURL(e.Record.GetString("value")); err != nil {
+				return validation.Errors{"value": validation.NewError("validation_url", err.Error())}
+			}
+		}
 		if err := validateAgainstSchema(e.Record.GetString("schema"), e.Record.GetString("value")); err != nil {
 			return validation.Errors{"value": validation.NewError("validation_schema", err.Error())}
 		}
@@ -37,6 +46,20 @@ func (p *Platform) bindPlatformConfig() {
 		e.Record.Set("version", e.Record.Original().GetInt("version")+1)
 		return e.Next()
 	})
+}
+
+const logsVictoriaURLKey = "logs.victorialogs_url"
+
+func validateVictoriaLogsURL(raw string) error {
+	var value string
+	if err := json.Unmarshal([]byte(raw), &value); err != nil || value == "" {
+		return validation.NewError("validation_url", "Must be a non-empty JSON string containing an HTTP(S) base URL.")
+	}
+	u, err := url.Parse(value)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return validation.NewError("validation_url", "Must be an HTTP(S) base URL without credentials, query, or fragment.")
+	}
+	return nil
 }
 
 // runnerConfigKey reports whether runners get a platform_config key. monitoring.* keys,
