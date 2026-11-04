@@ -3,6 +3,7 @@ package platform
 import (
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 
 	validation "github.com/pocketbase/ozzo-validation/v4"
@@ -13,6 +14,14 @@ import (
 func (p *Platform) bindPlatformConfig() {
 	// Invalid config never gets saved, so it never gets a revision.
 	p.app.OnRecordValidate("platform_config").BindFunc(func(e *core.RecordEvent) error {
+		if e.Record.GetString("key") == edgeServiceProxyKey {
+			if e.Record.GetString("scope") != "global" {
+				return validation.Errors{"scope": validation.NewError("validation_global", "The service proxy can only be configured globally.")}
+			}
+			if err := validateServiceProxy(e.Record.GetString("value")); err != nil {
+				return validation.Errors{"value": err}
+			}
+		}
 		if e.Record.GetString("key") == logsVictoriaURLKey {
 			if e.Record.GetString("scope") != "global" {
 				return validation.Errors{"scope": validation.NewError("validation_global", "Service logging can only be configured globally.")}
@@ -49,6 +58,24 @@ func (p *Platform) bindPlatformConfig() {
 }
 
 const logsVictoriaURLKey = "logs.victorialogs_url"
+
+func validateServiceProxy(raw string) error {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil || obj == nil {
+		return validation.NewError("validation_object", "Must be a JSON object.")
+	}
+	var reserved []string
+	for key := range obj {
+		if serviceProxyReserved[key] {
+			reserved = append(reserved, key)
+		}
+	}
+	slices.Sort(reserved)
+	if len(reserved) > 0 {
+		return validation.NewError("validation_reserved", "The backend sets these fields: "+strings.Join(reserved, ", ")+".")
+	}
+	return nil
+}
 
 func validateVictoriaLogsURL(raw string) error {
 	var value string

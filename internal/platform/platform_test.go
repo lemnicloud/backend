@@ -725,6 +725,107 @@ func TestCaddyAccessLogsCentralized(t *testing.T) {
 	}
 }
 
+func TestEdgeServiceProxy(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	if len(cells) != 1 {
+		t.Fatalf("cells = %d", len(cells))
+	}
+	setCellState(t, app, cells[0], "running", "100.96.1.9")
+	idle := mustCreate(t, app, "services", map[string]any{
+		"namespace": svc.GetString("namespace"), "name": "idle", "type": "web",
+		"repo_url": "https://git.example.com/idle.git", "runtime": svc.GetString("runtime"),
+		"entrypoint": "./idle", "tier": svc.GetString("tier"),
+	})
+	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})
+	mustCreate(t, app, "platform_config", map[string]any{"key": "edge.tls_ask_url", "scope": "global", "value": "http://127.0.0.1:3000/internal/tls/ask"})
+	mustCreate(t, app, "platform_config", map[string]any{
+		"key": edgeServiceProxyKey, "scope": "global",
+		"value": map[string]any{"flush_interval": -1, "transport": map[string]any{"versions": []any{"1.1"}}},
+	})
+	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge1", "admin_url": "http://127.0.0.1:2019"})
+	raw, err := renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					Routes []struct {
+						ID     string            `json:"@id"`
+						Handle []json.RawMessage `json:"handle"`
+					} `json:"routes"`
+				} `json:"servers"`
+			} `json:"http"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var running, stopped int
+	for _, server := range doc.Apps.HTTP.Servers {
+		for _, route := range server.Routes {
+			var last map[string]any
+			if len(route.Handle) == 0 {
+				continue
+			}
+			if err := json.Unmarshal(route.Handle[len(route.Handle)-1], &last); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case strings.Contains(route.ID, svc.Id):
+				running++
+				if last["handler"] != "reverse_proxy" || last["flush_interval"] != float64(-1) {
+					t.Fatalf("proxy = %v", last)
+				}
+				transport, _ := last["transport"].(map[string]any)
+				versions, _ := transport["versions"].([]any)
+				if len(versions) != 1 || versions[0] != "1.1" {
+					t.Fatalf("transport = %v", last["transport"])
+				}
+				if _, ok := last["upstreams"]; !ok {
+					t.Fatal("upstreams missing")
+				}
+				if _, ok := last["headers"]; !ok {
+					t.Fatal("headers missing")
+				}
+			case strings.Contains(route.ID, idle.Id):
+				stopped++
+				if last["handler"] != "static_response" || last["flush_interval"] != nil {
+					t.Fatalf("idle = %v", last)
+				}
+			}
+		}
+	}
+	if running != 2 || stopped != 2 {
+		t.Fatalf("running routes %d, idle routes %d", running, stopped)
+	}
+
+	proxy, err := app.FindFirstRecordByFilter("platform_config", "key = {:k} && scope = 'global'", dbx.Params{"k": edgeServiceProxyKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.Set("scope", "runner:nope")
+	if err := app.Save(proxy); err == nil {
+		t.Fatal("accepted a runner-scoped service proxy")
+	}
+	proxy, _ = app.FindRecordById("platform_config", proxy.Id)
+	proxy.Set("value", []any{"no"})
+	if err := app.Save(proxy); err == nil {
+		t.Fatal("accepted a non-object service proxy")
+	}
+	proxy, _ = app.FindRecordById("platform_config", proxy.Id)
+	proxy.Set("value", map[string]any{"upstreams": []any{}, "handler": "static_response"})
+	if err := app.Save(proxy); err == nil {
+		t.Fatal("accepted reserved proxy fields")
+	}
+}
+
 func TestRequiredEnvs(t *testing.T) {
 	app := newApp(t)
 	svc, rel, _ := deployFixture(t, app, 1)

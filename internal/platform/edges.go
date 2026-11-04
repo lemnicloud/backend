@@ -33,8 +33,20 @@ const edgeResync = 30 * time.Second
 // directory on the edge host avoids baking a host filesystem layout into the backend.
 const caddyLogDir = "{env.ANGEL_CADDY_LOG_DIR}"
 
+// edgeServiceProxyKey is extra fields merged into every running service's reverse_proxy.
+const edgeServiceProxyKey = "edge.service_proxy"
+
+// serviceProxyReserved are the reverse_proxy fields the backend renders itself.
+var serviceProxyReserved = map[string]bool{
+	"handler":        true,
+	"upstreams":      true,
+	"headers":        true,
+	"load_balancing": true,
+	"health_checks":  true,
+}
+
 var (
-	edgePlatformConfigKeys = []string{"services.domain", "console.host", "edge.tls_ask_url", "edge.tls_issuer"}
+	edgePlatformConfigKeys = []string{"services.domain", "console.host", "edge.tls_ask_url", "edge.tls_issuer", edgeServiceProxyKey}
 	edgeConfigFields       = map[string][]string{
 		"edges": {
 			"admin_url", "admin_block", "tls_certificate", "tls_key", "trusted_proxies",
@@ -363,6 +375,11 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 				},
 				"health_checks": map[string]any{"passive": map[string]any{"fail_duration": "10s", "max_fails": 3}},
 			}
+			extra, err := configObject(app, edgeServiceProxyKey)
+			if err != nil {
+				return nil, err
+			}
+			applyServiceProxy(handle, extra)
 		}
 		routes = append(routes, map[string]any{
 			"@id":   "svc-" + svc.Id,
@@ -519,6 +536,38 @@ func withIDPrefix(routes []any, prefix string) []any {
 // ServicesDomain is the global platform_config value services.domain, or "" when it is unset.
 func ServicesDomain(app core.App) string {
 	return configString(app, "services.domain")
+}
+
+// applyServiceProxy adds operator fields onto a rendered reverse_proxy.
+// Fields the backend already set are left as rendered.
+func applyServiceProxy(handle, extra map[string]any) {
+	for key, value := range extra {
+		if serviceProxyReserved[key] {
+			continue
+		}
+		if _, exists := handle[key]; exists {
+			continue
+		}
+		handle[key] = value
+	}
+}
+
+// configObject reads a global platform_config value that is a JSON object.
+// A missing key is a nil map. A value that is not an object is an error.
+func configObject(app core.App, key string) (map[string]any, error) {
+	rec, err := app.FindFirstRecordByFilter("platform_config", "key = {:k} && scope = 'global'", dbx.Params{"k": key})
+	if err != nil {
+		return nil, nil
+	}
+	raw := rec.GetString("value")
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil || obj == nil {
+		return nil, fmt.Errorf("platform_config %s must be a JSON object", key)
+	}
+	return obj, nil
 }
 
 // configString reads a global platform_config value that is a JSON string.
