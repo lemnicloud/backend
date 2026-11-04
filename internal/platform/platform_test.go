@@ -1142,6 +1142,10 @@ func TestEnvVars(t *testing.T) {
 			if rel.GetString("reason") != "env" || rel.GetString("commit_sha") != "abc123" || rel.GetInt("env_version") != 1 {
 				t.Errorf("env release = reason %q commit %q env_version %d", rel.GetString("reason"), rel.GetString("commit_sha"), rel.GetInt("env_version"))
 			}
+			current, _ := app.FindRecordById("releases", rel.GetString("tree"))
+			if rel.GetString("dataset") != "none" || rel.GetString("tree") == "" || rel.GetString("tree") == rel.Id || current.GetString("commit_sha") != "abc123" {
+				t.Errorf("env release should mount the running checkout, dataset %q tree %q", rel.GetString("dataset"), rel.GetString("tree"))
+			}
 			secret, _ := app.FindFirstRecordByFilter("env_vars", "key = 'API_TOKEN'")
 			if secret.GetString("value") != "" || secret.GetString("secret_value") != "s3cret" {
 				t.Error("a secret's value must only live in the hidden field")

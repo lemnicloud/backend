@@ -164,6 +164,13 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 					return err
 				}
 			}
+			if curID := svc.GetString("release"); curID != "" && curID != r.Id {
+				if cur, err := tx.FindRecordById("releases", curID); err == nil {
+					if tree := releaseTree(cur); tree != "" && tree != r.Id {
+						release.CloneFrom = tree
+					}
+				}
+			}
 			s.Releases = append(s.Releases, release)
 		}
 
@@ -209,6 +216,9 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 					c.Application = rt.GetBool("application")
 				}
 			}
+			if !c.Application {
+				c.TreeID = releaseTree(rel)
+			}
 			if c.Env, err = serviceEnv(tx, svc, rel, runtimeEnvs); err != nil {
 				return err
 			}
@@ -253,10 +263,85 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 			})
 		}
 
+		if err := fillRepoState(tx, s, runner.Id); err != nil {
+			return err
+		}
+
 		out = s
 		return nil
 	})
 	return out, err
+}
+
+// fillRepoState tells the runner which repository datasets it holds, which caps to set,
+// and which release datasets to destroy.
+func fillRepoState(tx core.App, s *api.WatchResponse, runnerID string) error {
+	type info struct {
+		ns   string
+		tree string
+		app  bool
+	}
+	services := map[string]info{}
+	note := func(svc *core.Record, tree string) {
+		cur := services[svc.Id]
+		cur.ns = svc.GetString("namespace")
+		if tree != "" {
+			cur.tree = tree
+		}
+		if rtID := svc.GetString("runtime"); rtID != "" {
+			if rt, err := tx.FindRecordById("runtimes", rtID); err == nil && rt.GetBool("application") {
+				cur.app = true
+				cur.tree = ""
+			}
+		}
+		services[svc.Id] = cur
+	}
+	for _, c := range s.Cells {
+		svc, err := tx.FindRecordById("services", c.ServiceID)
+		if err != nil {
+			continue
+		}
+		note(svc, c.TreeID)
+	}
+	rels, err := tx.FindRecordsByFilter("releases",
+		"runner = {:r} && (dataset = 'drop' || status = 'queued' || status = 'checking_out' || status = 'building' || status = 'ready')",
+		"", 0, 0, dbx.Params{"r": runnerID})
+	if err != nil {
+		return err
+	}
+	for _, rel := range rels {
+		svc, err := tx.FindRecordById("services", rel.GetString("service"))
+		if err != nil {
+			continue
+		}
+		if rel.GetString("dataset") == "drop" {
+			s.Drops = append(s.Drops, api.RepoDrop{ID: rel.Id, NamespaceID: svc.GetString("namespace"), ServiceID: svc.Id})
+			note(svc, "")
+			continue
+		}
+		switch rel.GetString("status") {
+		case "queued", "checking_out", "building":
+			note(svc, releaseTree(rel))
+		case "ready":
+			if svc.GetString("release") == rel.Id {
+				note(svc, releaseTree(rel))
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for id, svc := range services {
+		s.Repos = append(s.Repos, api.Repo{NamespaceID: svc.ns, ServiceID: id, TreeID: svc.tree, Application: svc.app})
+		if svc.ns == "" || seen[svc.ns] {
+			continue
+		}
+		seen[svc.ns] = true
+		ns, err := tx.FindRecordById("namespaces", svc.ns)
+		if err != nil {
+			continue
+		}
+		s.Quotas = append(s.Quotas, api.NamespaceQuota{NamespaceID: ns.Id, Bytes: repoQuotaBytes(namespaceLimits(tx, ns).RepoQuotaMB)})
+	}
+	return nil
 }
 
 func cellNetwork(app core.App, cell *core.Record) (*core.Record, netip.Prefix, bool) {

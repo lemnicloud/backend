@@ -127,6 +127,9 @@ func (p *Platform) heartbeat(e *core.RequestEvent) error {
 	r := e.Auth
 	r.Set("last_heartbeat", types.NowDateTime())
 	r.Set("applied_revision", hb.AppliedRevision)
+	if hb.RepoUsage != nil {
+		r.Set("repo_usage", hb.RepoUsage)
+	}
 	if r.GetString("status") == "registering" || r.GetString("status") == "dead" {
 		r.Set("status", "ready")
 	}
@@ -176,6 +179,9 @@ func (p *Platform) cellStatus(e *core.RequestEvent) error {
 		if err := e.App.Delete(cell); err != nil {
 			return err
 		}
+		if err := retireReleaseDatasets(e.App, serviceID); err != nil {
+			return err
+		}
 	}
 	// A cell that became healthy may let an old cell in its slot retire.
 	if err := reconcileCells(e.App, serviceID); err != nil {
@@ -193,8 +199,19 @@ func (p *Platform) releaseStatus(e *core.RequestEvent) error {
 		return err
 	}
 	var s api.ReleaseStatus
-	if err := e.BindBody(&s); err != nil || !slices.Contains([]string{"checking_out", "building", "ready", "failed"}, s.Status) {
+	if err := e.BindBody(&s); err != nil {
 		return e.BadRequestError("Invalid status.", err)
+	}
+	// The checkout is gone. The release's status stays as it was.
+	if s.DatasetGone && s.Status == "" {
+		rel.Set("dataset", "gone")
+		if err := e.App.Save(rel); err != nil {
+			return err
+		}
+		return e.NoContent(204)
+	}
+	if !slices.Contains([]string{"checking_out", "building", "ready", "failed"}, s.Status) {
+		return e.BadRequestError("Invalid status.", nil)
 	}
 	startedBuilding := s.Status == "building" && rel.GetString("status") != "building"
 	rel.Set("status", s.Status)
@@ -205,8 +222,16 @@ func (p *Platform) releaseStatus(e *core.RequestEvent) error {
 	if s.Status == "ready" {
 		rel.Set("checked_out_at", types.NowDateTime())
 	}
+	if s.DatasetGone {
+		rel.Set("dataset", "gone")
+	}
 	if err := e.App.Save(rel); err != nil {
 		return err
+	}
+	if s.Status == "failed" {
+		if err := retireReleaseDatasets(e.App, rel.GetString("service")); err != nil {
+			return err
+		}
 	}
 	if startedBuilding {
 		deps, _ := e.App.FindAllRecords("deployments", dbx.HashExp{"release": rel.Id, "status": "checking_out"})

@@ -179,6 +179,10 @@ func envRelease(app core.App, serviceID, userID string, changed []string) (*core
 		for _, r := range releases {
 			version = max(version, r.GetInt("version"))
 		}
+		tree := current.GetString("tree")
+		if tree == "" && current.GetString("dataset") != "none" {
+			tree = current.Id
+		}
 		rel, err := newRecord(tx, "releases", map[string]any{
 			"service":         svc.Id,
 			"namespace":       svc.GetString("namespace"),
@@ -195,6 +199,8 @@ func envRelease(app core.App, serviceID, userID string, changed []string) (*core
 			"runner":          current.GetString("runner"),
 			"env_version":     svc.GetInt("env_version"),
 			"reason":          "env",
+			"tree":            tree,
+			"dataset":         "none", // same checkout as the release it was copied from
 			"checked_out_at":  types.NowDateTime(),
 		})
 		if err != nil {

@@ -35,7 +35,7 @@ func (p *Platform) bindPlatformConfig() {
 		}
 		// Namespace limits and the namespace switch have a fixed shape.
 		switch e.Record.GetString("key") {
-		case limitCPUKey, limitMemoryKey, limitStorageKey, limitNetworksKey:
+		case limitCPUKey, limitMemoryKey, limitStorageKey, limitNetworksKey, limitRepoKey:
 			if err := validateLimitConfig(e.Record.GetString("key"), e.Record.GetString("value")); err != nil {
 				return err
 			}

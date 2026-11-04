@@ -19,14 +19,16 @@ import (
 //   - storage_mb: the sizes of its volumes (thin, so this is what may be written, not
 //     what has been).
 //   - networks: how many private networks it has.
+//   - repo_quota_mb: the cap on the namespace's repository datasets. The runner sets it
+//     as the ZFS quota of repos/<namespace>. It is not checked when a service is saved.
 //
 // Operators set one default for every namespace in platform_config, a plain number per key
 // (namespaces.limit_cpu, namespaces.limit_memory_mb, namespaces.limit_storage_mb,
-// namespaces.limit_networks), and override any of them on one namespace with its limit_cpu,
-// limit_memory_mb, limit_storage_mb and limit_networks fields: 0 uses the default, -1 allows
-// none, above 0 is its own limit. A limit set in neither place is no limit. System
-// namespaces have none. Only a change that adds to a namespace's allocation is checked, so
-// lowering a limit never breaks what's running.
+// namespaces.limit_networks, namespaces.limit_repo_mb), and override any of them on one
+// namespace with its limit_cpu, limit_memory_mb, limit_storage_mb, limit_networks and
+// repo_quota_mb fields: 0 uses the default, -1 allows none, above 0 is its own limit. A
+// limit set in neither place is no limit. System namespaces have none. Only a change that
+// adds to a namespace's allocation is checked, so lowering a limit never breaks what's running.
 
 // Limits is a set of namespace limits; nil means no limit.
 type Limits struct {
@@ -34,6 +36,8 @@ type Limits struct {
 	MemoryMB  *int     `json:"memory_mb,omitempty"`
 	StorageMB *int     `json:"storage_mb,omitempty"`
 	Networks  *int     `json:"networks,omitempty"`
+	// RepoQuotaMB caps the namespace's repository datasets, in MB.
+	RepoQuotaMB *int `json:"repo_quota_mb,omitempty"`
 }
 
 // Usage is what a namespace has allocated against its limits.
@@ -44,6 +48,8 @@ type Usage struct {
 	Networks  int     `json:"networks"`
 	// CreditsPerHour is what the running services cost an hour at their tiers' rates.
 	CreditsPerHour float64 `json:"credits_per_hour"`
+	// RepoMB is how much repository disk the namespace uses, rounded up to the next MB.
+	RepoMB int `json:"repo_mb"`
 }
 
 const (
@@ -51,6 +57,7 @@ const (
 	limitMemoryKey    = "namespaces.limit_memory_mb"
 	limitStorageKey   = "namespaces.limit_storage_mb"
 	limitNetworksKey  = "namespaces.limit_networks"
+	limitRepoKey      = "namespaces.limit_repo_mb"
 	userNamespacesKey = "namespaces.user_creation"
 	cpuEpsilon        = 1e-9
 )
@@ -66,6 +73,8 @@ func validateLimitConfig(key, raw string) error {
 			msg = "Must be a number of vCPU, 0 or more."
 		case limitNetworksKey:
 			msg = "Must be a whole number, 0 or more."
+		case limitRepoKey:
+			msg = "Must be a whole number of MB, 0 or more."
 		}
 		return validation.Errors{"value": validation.NewError("validation_limit", msg)}
 	}
@@ -108,7 +117,7 @@ func userMayCreateNamespaces(app core.App, user *core.Record) bool {
 
 // namespaceLimitFields are a namespace's own limits: 0 uses the default, -1 allows none.
 // credits is not one of them. 0 is an empty balance and a negative number is debt.
-var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "limit_networks"}
+var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "limit_networks", "repo_quota_mb"}
 
 // namespaceLimits is a namespace's effective limits: the platform default, with the
 // namespace's own limit fields taking precedence one by one.
@@ -148,7 +157,24 @@ func namespaceLimits(app core.App, ns *core.Record) Limits {
 		networks := max(v, 0)
 		l.Networks = &networks
 	}
+	if v, ok := configNumber(app, limitRepoKey); ok {
+		repo := int(v)
+		l.RepoQuotaMB = &repo
+	}
+	if v := ns.GetInt("repo_quota_mb"); v != 0 {
+		repo := max(v, 0)
+		l.RepoQuotaMB = &repo
+	}
 	return l
+}
+
+// repoQuotaBytes is the resolved repository cap in bytes. Nil means no cap.
+func repoQuotaBytes(mb *int) *int64 {
+	if mb == nil {
+		return nil
+	}
+	b := int64(*mb) << 20
+	return &b
 }
 
 // validateNamespaceLimits refuses a limit field below 0 other than -1, such as -0.5.
@@ -194,7 +220,32 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 		return u, err
 	}
 	u.CPU, u.MemoryMB, u.StorageMB, u.Networks, u.CreditsPerHour = compute.CPU, compute.Memory, storage.MB, int(networks), compute.Credits
-	return u, nil
+	u.RepoMB, err = namespaceRepoMB(app, namespaceID)
+	return u, err
+}
+
+// namespaceRepoMB sums the repository bytes runners have reported for one namespace,
+// skipping dead runners, and rounds up to the next MB.
+func namespaceRepoMB(app core.App, namespaceID string) (int, error) {
+	runners, err := app.FindAllRecords("runners")
+	if err != nil {
+		return 0, err
+	}
+	var bytes int64
+	for _, r := range runners {
+		if r.GetString("status") == "dead" {
+			continue
+		}
+		var usage map[string]int64
+		if err := r.UnmarshalJSONField("repo_usage", &usage); err != nil {
+			continue
+		}
+		bytes += usage[namespaceID]
+	}
+	if bytes <= 0 {
+		return 0, nil
+	}
+	return int((bytes + (1 << 20) - 1) >> 20), nil
 }
 
 // serviceAllocation is the CPU and memory a service takes from its namespace.

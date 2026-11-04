@@ -26,6 +26,9 @@ type RegisterResponse struct {
 // Heartbeat is sent periodically by every runner.
 type Heartbeat struct {
 	AppliedRevision int64 `json:"applied_revision"`
+	// RepoUsage is zfs used, in bytes, of repos/<namespace> on this runner, plus any
+	// checkout still at the old repos/<service> path. Omitted until the runner has measured.
+	RepoUsage map[string]int64 `json:"repo_usage,omitempty"`
 }
 
 // WatchResponse is the full desired state for one runner at one revision.
@@ -41,6 +44,36 @@ type WatchResponse struct {
 	Networks []NetworkDNS `json:"networks"`
 	// Volumes that live on this runner, attached or not.
 	Volumes []Volume `json:"volumes"`
+	// Quotas cap repos/<namespace> on this runner. A missing Bytes is no cap.
+	Quotas []NamespaceQuota `json:"quotas,omitempty"`
+	// Repos are the services whose checkouts live on this runner.
+	Repos []Repo `json:"repos,omitempty"`
+	// Drops are release datasets this runner should destroy.
+	Drops []RepoDrop `json:"drops,omitempty"`
+}
+
+// NamespaceQuota is the repository cap for one namespace, in bytes.
+// A nil Bytes is no cap. 0 allows nothing.
+type NamespaceQuota struct {
+	NamespaceID string `json:"namespace_id"`
+	Bytes       *int64 `json:"bytes,omitempty"`
+}
+
+// Repo is one service whose checkout lives on this runner.
+type Repo struct {
+	NamespaceID string `json:"namespace_id"`
+	ServiceID   string `json:"service_id"`
+	// TreeID is the release whose dataset the service's current cells mount.
+	// Empty for an application, which has no checkout.
+	TreeID      string `json:"tree_id,omitempty"`
+	Application bool   `json:"application,omitempty"`
+}
+
+// RepoDrop is a release dataset the runner should destroy, then report gone.
+type RepoDrop struct {
+	ID          string `json:"id"`
+	NamespaceID string `json:"namespace_id"`
+	ServiceID   string `json:"service_id"`
 }
 
 // Volume is a namespace's volume on this runner: a ZFS dataset under volumes/<namespace>/<id>.
@@ -137,6 +170,8 @@ type Release struct {
 	RuntimeVersion string            `json:"runtime_version_id,omitempty"`
 	BuildEnv       map[string]string `json:"build_env,omitempty"`
 	BuildResources json.RawMessage   `json:"build_resources,omitempty"`
+	// CloneFrom is the release dataset to clone for this checkout, when one exists.
+	CloneFrom string `json:"clone_from,omitempty"`
 }
 
 // Cell is one cell placed on this runner: the smallest unit of deployment, one jail
@@ -147,10 +182,12 @@ type Cell struct {
 	ServiceName string `json:"service_name"`
 	NamespaceID string `json:"namespace_id"`
 	// VictoriaLogs AccountID for this namespace. ProjectID is 0. 0 means unassigned.
-	LogAccountID    int             `json:"log_account_id"`
-	Slot            int             `json:"slot"`
-	DesiredState    string          `json:"desired_state"`
-	ReleaseID       string          `json:"release_id"`
+	LogAccountID int    `json:"log_account_id"`
+	Slot         int    `json:"slot"`
+	DesiredState string `json:"desired_state"`
+	ReleaseID    string `json:"release_id"`
+	// TreeID is the release dataset mounted at /srv. Empty for an application.
+	TreeID          string          `json:"tree_id,omitempty"`
 	CommitSHA       string          `json:"commit_sha"`
 	RuntimeVersion  string          `json:"runtime_version_id"`
 	RootDir         string          `json:"root_dir"`
@@ -181,4 +218,6 @@ type ReleaseStatus struct {
 	Status    string `json:"status"` // checking_out, building, ready or failed
 	CommitSHA string `json:"commit_sha,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// DatasetGone means this release's checkout dataset has been destroyed.
+	DatasetGone bool `json:"dataset_gone,omitempty"`
 }

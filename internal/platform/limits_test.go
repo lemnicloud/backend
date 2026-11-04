@@ -37,7 +37,7 @@ func superuserToken(t testing.TB, app core.App) string {
 // setDefaultLimits replaces the default namespace limits with the given keys' values.
 func setDefaultLimits(t testing.TB, app core.App, limits map[string]any) {
 	t.Helper()
-	for _, key := range []string{limitCPUKey, limitMemoryKey, limitStorageKey, limitNetworksKey} {
+	for _, key := range []string{limitCPUKey, limitMemoryKey, limitStorageKey, limitNetworksKey, limitRepoKey} {
 		if rec, err := app.FindFirstRecordByFilter("platform_config", "key = {:k} && scope = 'global'", map[string]any{"k": key}); err == nil {
 			if err := app.Delete(rec); err != nil {
 				t.Fatal(err)
@@ -54,7 +54,7 @@ func TestDefaultLimitValues(t *testing.T) {
 	for _, bad := range []struct {
 		key   string
 		value any
-	}{{limitCPUKey, "lots"}, {limitCPUKey, -1}, {limitMemoryKey, 1.5}, {limitStorageKey, map[string]any{"mb": 1}}, {limitNetworksKey, 1.5}} {
+	}{{limitCPUKey, "lots"}, {limitCPUKey, -1}, {limitMemoryKey, 1.5}, {limitStorageKey, map[string]any{"mb": 1}}, {limitNetworksKey, 1.5}, {limitRepoKey, 1.5}} {
 		if _, err := create(t, app, "platform_config", map[string]any{"key": bad.key, "scope": "global", "value": bad.value}); err == nil {
 			t.Errorf("%s = %v saved", bad.key, bad.value)
 		}
@@ -353,11 +353,11 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 			Name:            "a user creating a namespace can't give it limits",
 			Method:          http.MethodPost,
 			URL:             "/api/collections/namespaces/records",
-			Body:            strings.NewReader(`{"slug": "beta", "kind": "shared", "limit_cpu": 1000, "limit_storage_mb": -1, "limit_networks": 5}`),
+			Body:            strings.NewReader(`{"slug": "beta", "kind": "shared", "limit_cpu": 1000, "limit_storage_mb": -1, "limit_networks": 5, "repo_quota_mb": 99}`),
 			Headers:         headers,
 			TestAppFactory:  factory(false),
 			ExpectedStatus:  200,
-			ExpectedContent: []string{`"slug":"beta"`, `"limit_cpu":0`, `"limit_storage_mb":0`, `"limit_networks":0`},
+			ExpectedContent: []string{`"slug":"beta"`, `"limit_cpu":0`, `"limit_storage_mb":0`, `"limit_networks":0`, `"repo_quota_mb":0`},
 		},
 		{
 			Name:            "a namespace owner can't change its limits",
@@ -380,7 +380,7 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 				return app
 			},
 			ExpectedStatus:  200,
-			ExpectedContent: []string{`"limits":{"memory_mb":2048}`, `"used":{"cpu":0,"memory_mb":0,"storage_mb":0,"networks":0,"credits_per_hour":0}`},
+			ExpectedContent: []string{`"limits":{"memory_mb":2048}`, `"used":{"cpu":0,"memory_mb":0,"storage_mb":0,"networks":0,"credits_per_hour":0,"repo_mb":0}`},
 		},
 		{
 			Name:            "outsiders don't",
@@ -576,5 +576,76 @@ func TestDeleteNamespace(t *testing.T) {
 	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
 	if msg := namespaceDeleteBlocker(app, ns.Id); !strings.Contains(msg, "services first") {
 		t.Fatalf("blocker with a service = %q", msg)
+	}
+}
+
+func TestRepoQuota(t *testing.T) {
+	app := newApp(t)
+	svc, current, runner := deployFixture(t, app, 1)
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	if got := namespaceLimits(app, ns).RepoQuotaMB; got != nil {
+		t.Fatalf("unset quota = %v", *got)
+	}
+	setDefaultLimits(t, app, map[string]any{limitRepoKey: 2048})
+	if got := namespaceLimits(app, ns).RepoQuotaMB; got == nil || *got != 2048 {
+		t.Fatalf("default quota = %v", got)
+	}
+	ns.Set("repo_quota_mb", -1)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	if got := namespaceLimits(app, ns).RepoQuotaMB; got == nil || *got != 0 {
+		t.Fatalf("quota of none = %v", got)
+	}
+	ns.Set("repo_quota_mb", 512)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	if got := namespaceLimits(app, ns).RepoQuotaMB; got == nil || *got != 512 {
+		t.Fatalf("namespace quota = %v", got)
+	}
+	if b := repoQuotaBytes(namespaceLimits(app, ns).RepoQuotaMB); b == nil || *b != 512<<20 {
+		t.Fatalf("quota bytes = %v", b)
+	}
+
+	runner.Set("repo_usage", map[string]int64{ns.Id: 1500000})
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := namespaceUsage(app, ns.Id, "", ""); err != nil || u.RepoMB != 2 {
+		t.Fatalf("repo usage = %+v, %v", u, err)
+	}
+	runner.Set("status", "dead")
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := namespaceUsage(app, ns.Id, "", ""); err != nil || u.RepoMB != 0 {
+		t.Fatalf("a dead runner still counted: %+v, %v", u, err)
+	}
+
+	// The running release's checkout stays. A finished release nothing mounts is dropped.
+	// One that is still being prepared stays too.
+	if err := setRelease(app, svc.Id, current); err != nil {
+		t.Fatal(err)
+	}
+	current.Set("dataset", "keep")
+	current.Set("tree", current.Id)
+	if err := app.Save(current); err != nil {
+		t.Fatal(err)
+	}
+	old := mustCreate(t, app, "releases", map[string]any{"service": svc.Id, "namespace": ns.Id, "version": 2, "status": "ready", "runner": runner.Id, "dataset": "keep"})
+	old.Set("tree", old.Id)
+	if err := app.Save(old); err != nil {
+		t.Fatal(err)
+	}
+	preparing := mustCreate(t, app, "releases", map[string]any{"service": svc.Id, "namespace": ns.Id, "version": 3, "status": "checking_out", "runner": runner.Id, "dataset": "keep"})
+	if err := retireReleaseDatasets(app, svc.Id); err != nil {
+		t.Fatal(err)
+	}
+	current, _ = app.FindRecordById("releases", current.Id)
+	old, _ = app.FindRecordById("releases", old.Id)
+	preparing, _ = app.FindRecordById("releases", preparing.Id)
+	if current.GetString("dataset") != "keep" || preparing.GetString("dataset") != "keep" || old.GetString("dataset") != "drop" {
+		t.Fatalf("datasets = current %s, preparing %s, old %s", current.GetString("dataset"), preparing.GetString("dataset"), old.GetString("dataset"))
 	}
 }

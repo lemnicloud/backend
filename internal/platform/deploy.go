@@ -78,6 +78,10 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 		for _, r := range releases {
 			version = max(version, r.GetInt("version"))
 		}
+		dataset := "keep"
+		if appName != "" {
+			dataset = "none" // an application has no checkout
+		}
 		rel, err := newRecord(tx, "releases", map[string]any{
 			"service":         svc.Id,
 			"namespace":       svc.GetString("namespace"),
@@ -93,9 +97,16 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 			"runner":          runner.Id,
 			"env_version":     svc.GetInt("env_version"),
 			"reason":          "deploy",
+			"dataset":         dataset,
 		})
 		if err != nil {
 			return err
+		}
+		if dataset == "keep" {
+			rel.Set("tree", rel.Id)
+			if err := tx.Save(rel); err != nil {
+				return err
+			}
 		}
 		release = rel
 		deployment, err = newRecord(tx, "deployments", map[string]any{
@@ -127,6 +138,73 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 type deployEvent struct {
 	At      string `json:"at"`
 	Message string `json:"message"`
+}
+
+// releaseTree is the release whose checkout dataset cells of rel mount.
+// A release with no dataset of its own (an environment release, an application) keeps
+// that on tree. An older release, from before per-release checkouts, is its own id.
+func releaseTree(rel *core.Record) string {
+	if rel == nil {
+		return ""
+	}
+	if t := rel.GetString("tree"); t != "" {
+		return t
+	}
+	if rel.GetString("dataset") == "none" {
+		return ""
+	}
+	return rel.Id
+}
+
+// retireReleaseDatasets marks checkouts nothing mounts any more for destruction.
+// The current tree, a cell's tree, and a checkout still being prepared stay.
+func retireReleaseDatasets(app core.App, serviceID string) error {
+	svc, err := app.FindRecordById("services", serviceID)
+	if err != nil {
+		return nil
+	}
+	keep := map[string]bool{}
+	if id := svc.GetString("release"); id != "" {
+		if rel, err := app.FindRecordById("releases", id); err == nil {
+			if t := releaseTree(rel); t != "" {
+				keep[t] = true
+			}
+		}
+	}
+	cells, err := app.FindAllRecords("cells", dbx.HashExp{"service": serviceID})
+	if err != nil {
+		return err
+	}
+	for _, c := range cells {
+		rel, err := app.FindRecordById("releases", c.GetString("release"))
+		if err != nil {
+			continue
+		}
+		if t := releaseTree(rel); t != "" {
+			keep[t] = true
+		}
+	}
+	rels, err := app.FindAllRecords("releases", dbx.HashExp{"service": serviceID})
+	if err != nil {
+		return err
+	}
+	for _, r := range rels {
+		if r.GetString("dataset") != "keep" {
+			continue
+		}
+		switch r.GetString("status") {
+		case "queued", "checking_out", "building":
+			continue
+		}
+		if keep[r.Id] {
+			continue
+		}
+		r.Set("dataset", "drop")
+		if err := app.Save(r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func newRecord(app core.App, collection string, fields map[string]any) (*core.Record, error) {
