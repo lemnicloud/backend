@@ -52,6 +52,7 @@ var (
 			"admin_url", "admin_block", "tls_certificate", "tls_key", "trusted_proxies",
 			"client_ip_header", "console_upstream", "tls_dns_provider", "acme_email",
 		},
+		"domains":    {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted"},
 		"services":   {"namespace", "name", "type", "port"},
 		"cells":      {"service", "desired_state", "actual_state", "ip", "ready_at"},
 		"namespaces": {"slug", "logs_account_id"},
@@ -95,7 +96,7 @@ func (p *Platform) bindEdges() {
 		}
 		return e.Next()
 	}
-	collections := []string{"platform_config", "edges", "services", "cells", "namespaces"}
+	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains"}
 	p.app.OnRecordAfterCreateSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterDeleteSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterUpdateSuccess(collections...).BindFunc(updated)
@@ -106,7 +107,7 @@ func edgeRecordAffectsConfig(app core.App, r *core.Record) bool {
 	switch r.Collection().Name {
 	case "platform_config":
 		return edgePlatformConfigRecord(r) || edgePlatformConfigRecord(orig)
-	case "edges", "namespaces":
+	case "edges", "namespaces", "domains":
 		return true
 	case "services":
 		return r.GetString("type") == "web" || (orig != nil && orig.GetString("type") == "web")
@@ -160,7 +161,15 @@ func (p *Platform) info(e *core.RequestEvent) error {
 
 // tlsAsk is Caddy's on-demand TLS permission check: 200 only for hostnames of web services.
 func (p *Platform) tlsAsk(e *core.RequestEvent) error {
-	svc, err := webServiceByHost(e.App, e.Request.URL.Query().Get("domain"), configString(e.App, "services.domain"))
+	host := strings.TrimSuffix(strings.ToLower(e.Request.URL.Query().Get("domain")), ".")
+	if d, err := e.App.FindFirstRecordByData("domains", "hostname", host); err == nil {
+		// Uploaded certificates replace issuance; Caddy must not fall back to ACME for them.
+		if domainActive(e.App, d) && d.GetString("certificate_mode") != "uploaded" {
+			return e.NoContent(200)
+		}
+		return e.NotFoundError("", nil)
+	}
+	svc, err := webServiceByHost(e.App, host, configString(e.App, "services.domain"))
 	if err != nil || svc == nil {
 		return e.NotFoundError("", nil)
 	}
@@ -306,6 +315,25 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	}
 
 	var routes []any
+	domains, err := app.FindAllRecords("domains")
+	if err != nil {
+		return nil, err
+	}
+	customByService := map[string][]*core.Record{}
+	var active []*core.Record
+	var customHosts []string
+	for _, d := range domains {
+		if domainActive(app, d) {
+			customByService[d.GetString("service")] = append(customByService[d.GetString("service")], d)
+			active = append(active, d)
+			if d.GetString("certificate_mode") != "uploaded" {
+				customHosts = append(customHosts, d.GetString("hostname"))
+			}
+		}
+	}
+	slices.Sort(customHosts)
+	slices.SortFunc(active, func(a, b *core.Record) int { return strings.Compare(a.GetString("hostname"), b.GetString("hostname")) })
+	uploadedPairs, uploadedPolicies, uploadedHosts := uploadedCertificateTLS(app, active)
 	services, err := app.FindAllRecords("services", dbx.HashExp{"type": "web"})
 	if err != nil {
 		return nil, err
@@ -354,6 +382,23 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			return nil, fmt.Errorf("service %s has no namespace", svc.GetString("name"))
 		}
 		host := serviceHost(svc.GetString("name"), ns.slug, domain)
+		hosts := []string{host}
+		for _, d := range customByService[svc.Id] {
+			hosts = append(hosts, d.GetString("hostname"))
+			routes = append(routes, map[string]any{
+				"@id":   "domain-probe-" + d.Id,
+				"match": []any{map[string]any{"host": []string{d.GetString("hostname")}, "path": []string{domainProbePath}}},
+				"handle": []any{
+					map[string]any{"handler": "log_append", "key": "logs_account_id", "value": fmt.Sprint(ns.logsAccount)},
+					map[string]any{"handler": "log_append", "key": "namespace_id", "value": svc.GetString("namespace")},
+					map[string]any{"handler": "log_append", "key": "service_id", "value": svc.Id},
+					map[string]any{"handler": "log_append", "key": "service_name", "value": svc.GetString("name")},
+					map[string]any{"handler": "static_response", "status_code": 200, "body": d.Id},
+				},
+				"terminal": true,
+			})
+		}
+		slices.Sort(hosts)
 		var handle map[string]any
 		if len(upstreams) == 0 {
 			handle = map[string]any{"handler": "static_response", "status_code": 503, "body": "service not running\n"}
@@ -383,7 +428,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		}
 		routes = append(routes, map[string]any{
 			"@id":   "svc-" + svc.Id,
-			"match": []any{map[string]any{"host": []string{host}}},
+			"match": []any{map[string]any{"host": hosts}},
 			"handle": []any{
 				map[string]any{"handler": "log_append", "key": "logs_account_id", "value": fmt.Sprint(ns.logsAccount)},
 				map[string]any{"handler": "log_append", "key": "namespace_id", "value": svc.GetString("namespace")},
@@ -485,6 +530,54 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 				"policies":  []any{map[string]any{"issuers": []any{issuer}, "on_demand": true}},
 				"on_demand": map[string]any{"permission": map[string]any{"module": "http", "endpoint": askURL}},
 			},
+		}
+		servers["https"] = https
+	}
+
+	if len(customHosts) > 0 || len(uploadedHosts) > 0 {
+		tlsApp, ok := apps["tls"].(map[string]any)
+		if !ok {
+			tlsApp = map[string]any{}
+			apps["tls"] = tlsApp
+		}
+		certificates, ok := tlsApp["certificates"].(map[string]any)
+		if !ok {
+			certificates = map[string]any{}
+			tlsApp["certificates"] = certificates
+		}
+		if len(customHosts) > 0 {
+			askURL := configString(app, "edge.tls_ask_url")
+			if askURL == "" {
+				return nil, errors.New("custom domains require edge.tls_ask_url")
+			}
+			// Custom names always use public ACME, independently of platform DNS credentials
+			// or development/internal issuers. Specific policy precedes any catch-all.
+			automation, ok := tlsApp["automation"].(map[string]any)
+			if !ok {
+				automation = map[string]any{}
+				tlsApp["automation"] = automation
+			}
+			issuer := map[string]any{"module": "acme"}
+			if email := edge.GetString("acme_email"); email != "" {
+				issuer["email"] = email
+			}
+			policies, _ := automation["policies"].([]any)
+			automation["policies"] = append([]any{map[string]any{"subjects": customHosts, "issuers": []any{issuer}, "on_demand": true}}, policies...)
+			automation["on_demand"] = map[string]any{"permission": map[string]any{"module": "http", "endpoint": askURL}}
+			names, _ := certificates["automate"].([]string)
+			certificates["automate"] = append(names, customHosts...)
+		}
+		// Uploaded keys travel inline over the loopback admin API, so Caddy (a different
+		// user) needs no access to backend files. Caddy's autosave keeps them, like its own ACME keys.
+		if len(uploadedPairs) > 0 {
+			certificates["load_pem"] = uploadedPairs
+		}
+		https["tls_connection_policies"] = append(uploadedPolicies, map[string]any{})
+		switch auto, ok := https["automatic_https"].(map[string]any); {
+		case !ok:
+			https["automatic_https"] = map[string]any{"disable": true}
+		case auto["disable"] != true && len(uploadedHosts) > 0:
+			auto["skip_certificates"] = uploadedHosts
 		}
 		servers["https"] = https
 	}

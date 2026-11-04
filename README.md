@@ -41,7 +41,13 @@ bin/angelcloud-backend superuser upsert you@example.com '<password>' --dir data/
 | `PUT /api/services/{id}/env` | user (verified namespace writer) | Replace a service's environment variables; makes one release and rolls its cells |
 | `POST /api/monitoring/services/{id}` | user token in the form body (`token`), namespace reader | Set up the namespace's Grafana org, copy the PocketBase token and namespace into HttpOnly cookies, and redirect to the dashboard. Reached through the monitoring host's Caddy as `POST /angelcloud/{id}`. See `monitoring.md` in the docs repository |
 | `GET /api/monitoring/verify` | PocketBase token and namespace cookies | Caddy `forward_auth` for Grafana: 200 with `Remote-User`, or 401 |
-| `GET /internal/tls/ask?domain=` | none | Caddy's on-demand TLS check |
+| `POST /api/services/{id}/domains` | verified namespace admin | Add a custom subdomain with a CNAME to the service hostname |
+| `POST /api/services/{id}/domains/{domain}/check` | verified namespace admin | Verify DNS (30-second cooldown) |
+| `PUT /api/services/{id}/domains/{domain}/verification` | verified namespace admin | Choose CNAME or TXT ownership verification |
+| `PUT /api/services/{id}/domains/{domain}/certificate` | verified namespace admin | Upload a PEM certificate chain and private key for the domain |
+| `DELETE /api/services/{id}/domains/{domain}/certificate` | verified namespace admin | Delete the uploaded certificate and return to automatic HTTPS |
+| `DELETE /api/services/{id}/domains/{domain}` | verified namespace admin | Remove a custom-domain binding |
+| `GET /internal/tls/ask?domain=` | none | Permit platform web hostnames and verified custom domains using automatic HTTPS |
 | `POST /internal/runners/register` | join token in body | Create a runner identity; returns its name and secret once |
 | `POST /api/collections/runners/auth-with-password` | runner name + secret | PocketBase login for runners |
 | `POST /internal/heartbeat` | runner | Liveness and the revision the runner has applied |

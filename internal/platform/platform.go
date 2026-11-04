@@ -37,10 +37,17 @@ func Register(app core.App) *Platform {
 	p.bindVerified()
 	p.bindDeploys()
 	p.bindEdges()
+	p.bindDomains()
 	p.bindMonitoring()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		se.Router.POST("/api/services/{id}/deploy", requireVerified(p.deploy)).Bind(apis.RequireAuth("users"))
+		se.Router.POST("/api/services/{id}/domains", requireVerified(p.createDomain)).Bind(apis.RequireAuth("users"))
+		se.Router.PUT("/api/services/{id}/domains/{domain}/verification", requireVerified(p.setDomainVerification)).Bind(apis.RequireAuth("users"))
+		se.Router.PUT("/api/services/{id}/domains/{domain}/certificate", requireVerified(p.putDomainCertificate)).Bind(apis.RequireAuth("users"))
+		se.Router.DELETE("/api/services/{id}/domains/{domain}/certificate", requireVerified(p.automaticDomainCertificate)).Bind(apis.RequireAuth("users"))
+		se.Router.POST("/api/services/{id}/domains/{domain}/check", requireVerified(p.checkDomain)).Bind(apis.RequireAuth("users"))
+		se.Router.DELETE("/api/services/{id}/domains/{domain}", requireVerified(p.deleteDomain)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/platform/info", p.info).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/env", requireVerified(p.putEnv)).Bind(apis.RequireAuth("users"))
@@ -67,6 +74,8 @@ func Register(app core.App) *Platform {
 		runner.GET("/shells/{id}", p.shellRunner)
 
 		ctx, cancel := context.WithCancel(context.Background())
+		domainDone := make(chan struct{})
+		go func() { defer close(domainDone); p.runDomainChecks(ctx) }()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -77,6 +86,7 @@ func Register(app core.App) *Platform {
 			// PocketBase clears its database handles downstream of this hook.
 			// Cancellation alone doesn't stop an in-flight reconciliation.
 			<-done
+			<-domainDone
 			return te.Next()
 		})
 
