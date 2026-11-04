@@ -367,6 +367,7 @@ func serviceEnv(app core.App, svc, rel *core.Record, runtimeEnvs map[string]stri
 	if port := rel.GetInt("port"); port > 0 {
 		env["PORT"] = strconv.Itoa(port)
 	}
+	env["ANGEL_SERVICE_ID"] = svc.Id
 	env["ANGEL_SERVICE_NAME"] = svc.GetString("name")
 	env["ANGEL_RELEASE_VERSION"] = strconv.Itoa(rel.GetInt("version"))
 	env["ANGEL_GIT_COMMIT"] = rel.GetString("commit_sha")

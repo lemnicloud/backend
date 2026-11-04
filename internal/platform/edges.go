@@ -29,6 +29,10 @@ var (
 // How often every edge is checked even without a revision change, to undo drift.
 const edgeResync = 30 * time.Second
 
+// The supplied Caddy services set this to the installation's log directory. Keeping the
+// directory on the edge host avoids baking a host filesystem layout into the backend.
+const caddyLogDir = "{env.ANGEL_CADDY_LOG_DIR}"
+
 var (
 	edgePlatformConfigKeys = []string{"services.domain", "console.host", "edge.tls_ask_url", "edge.tls_issuer"}
 	edgeConfigFields       = map[string][]string{
@@ -38,7 +42,7 @@ var (
 		},
 		"services":   {"namespace", "name", "type", "port"},
 		"cells":      {"service", "desired_state", "actual_state", "ip", "ready_at"},
-		"namespaces": {"slug"},
+		"namespaces": {"slug", "logs_account_id"},
 	}
 )
 
@@ -298,10 +302,37 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	slugs := map[string]string{}
-	for _, ns := range namespaces {
-		slugs[ns.Id] = ns.GetString("slug")
+	type namespaceInfo struct {
+		slug        string
+		logsAccount int
 	}
+	namespaceByID := map[string]namespaceInfo{}
+	for _, ns := range namespaces {
+		namespaceByID[ns.Id] = namespaceInfo{slug: ns.GetString("slug"), logsAccount: ns.GetInt("logs_account_id")}
+	}
+	loggerNames := map[string]string{}
+	accessLogs := map[string]any{
+		// Runtime and admin logs stay in Caddy's process log; access logs go only to
+		// the namespace files below.
+		"default": map[string]any{"exclude": []string{"http.log.access"}},
+	}
+	addAccessLog := func(account int) string {
+		if account < 1 {
+			account = 0
+		}
+		name := fmt.Sprintf("ns-%d", account)
+		if _, exists := accessLogs[name]; !exists {
+			accessLogs[name] = map[string]any{
+				"include": []string{"http.log.access." + name},
+				"writer": map[string]any{
+					"output":   "file",
+					"filename": fmt.Sprintf("%s/caddy-ns-%d.log", caddyLogDir, account),
+				},
+			}
+		}
+		return name
+	}
+	defaultAccessLogger := addAccessLog(0)
 	for _, svc := range services {
 		// Route to every cell its runner reports running and healthy, old or new release:
 		// during a rollout both serve until the old ones are stopped.
@@ -316,11 +347,12 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			}
 			upstreams = append(upstreams, map[string]string{"dial": fmt.Sprintf("%s:%d", c.GetString("ip"), svc.GetInt("port"))})
 		}
-		slug := slugs[svc.GetString("namespace")]
-		if slug == "" {
+		ns, ok := namespaceByID[svc.GetString("namespace")]
+		if !ok || ns.slug == "" {
 			return nil, fmt.Errorf("service %s has no namespace", svc.GetString("name"))
 		}
-		host := serviceHost(svc.GetString("name"), slug, domain)
+		host := serviceHost(svc.GetString("name"), ns.slug, domain)
+		loggerNames[host] = addAccessLog(ns.logsAccount)
 		var handle map[string]any
 		if len(upstreams) == 0 {
 			handle = map[string]any{"handler": "static_response", "status_code": 503, "body": "service not running\n"}
@@ -328,6 +360,11 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			handle = map[string]any{
 				"handler":   "reverse_proxy",
 				"upstreams": upstreams,
+				// Set, rather than add, the service identity so a client cannot spoof it.
+				"headers": map[string]any{"request": map[string]any{"set": map[string]any{
+					"X-Angel-Service-Name": []string{svc.GetString("name")},
+					"X-Angel-Service-Id":   []string{svc.Id},
+				}}},
 				// A cell can stop a moment before Caddy drops it from the upstreams (during a
 				// rollout); retrying another cell for a few seconds hides that from clients.
 				"load_balancing": map[string]any{
@@ -368,12 +405,17 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		"handle": []any{map[string]any{"handler": "static_response", "status_code": 404, "body": "no such service\n"}},
 	}
 
+	serverLogs := map[string]any{
+		"default_logger_name": defaultAccessLogger,
+		"logger_names":        loggerNames,
+	}
 	servers := map[string]any{
 		// Plain HTTP on :80 serves the same routes, for clients that don't trust the internal CA.
 		"http": map[string]any{
 			"listen":          []string{":80"},
 			"routes":          withIDPrefix(append(slices.Clone(routes), notFound), "http-"),
 			"automatic_https": map[string]any{"disable": true},
+			"logs":            serverLogs,
 		},
 	}
 	apps := map[string]any{"http": map[string]any{"servers": servers}}
@@ -381,6 +423,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	https := map[string]any{
 		"listen": []string{":443"},
 		"routes": withIDPrefix(append(slices.Clone(routes), notFound), "https-"),
+		"logs":   serverLogs,
 	}
 	cert, key := edge.GetString("tls_certificate"), edge.GetString("tls_key")
 	dnsProvider := edge.GetString("tls_dns_provider")
@@ -448,7 +491,8 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		}
 	}
 
-	return json.Marshal(map[string]any{"admin": admin, "apps": apps})
+	logging := map[string]any{"logs": accessLogs}
+	return json.Marshal(map[string]any{"admin": admin, "apps": apps, "logging": logging})
 }
 
 // coveredBy reports whether host is one label under domain, so the domain's wildcard covers it.

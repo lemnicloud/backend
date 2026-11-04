@@ -181,4 +181,16 @@ func TestOnlyEdgeRelevantChangesWakeEdgeReconciler(t *testing.T) {
 		t.Fatal("cell diagnostics woke the edge reconciler")
 	default:
 	}
+
+	edgeChanged = p.edgeNotifier.wait()
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	ns.Set("logs_account_id", ns.GetInt("logs_account_id")+100)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-edgeChanged:
+	default:
+		t.Fatal("namespace log account did not wake the edge reconciler")
+	}
 }

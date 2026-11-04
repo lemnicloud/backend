@@ -564,7 +564,8 @@ func TestCellsRollWithoutDowntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snap.Cells) != 2 || snap.Cells[0].Env["PORT"] != "3000" || snap.Cells[0].Env["GREETING"] != "from the runtime" || snap.Cells[0].Env["ANGEL_CELL_ID"] == "" {
+	if len(snap.Cells) != 2 || snap.Cells[0].Env["PORT"] != "3000" || snap.Cells[0].Env["GREETING"] != "from the runtime" ||
+		snap.Cells[0].Env["ANGEL_SERVICE_ID"] != svc.Id || snap.Cells[0].Env["ANGEL_CELL_ID"] == "" {
 		t.Fatalf("snapshot cells = %+v", snap.Cells)
 	}
 
@@ -613,13 +614,91 @@ func TestCellsRollWithoutDowntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"` + serviceHost("hello", slugOf(t, app, svc.GetString("namespace")), "192-168-64-10.sslip.io") + `"`, `"dial":"100.96.1.9:3000"`, `"listen":"127.0.0.1:2019"`, `":443"`, `"module":"internal"`} {
+	nsRecord, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	accessLogger := fmt.Sprintf("ns-%d", nsRecord.GetInt("logs_account_id"))
+	for _, want := range []string{
+		`"` + serviceHost("hello", slugOf(t, app, svc.GetString("namespace")), "192-168-64-10.sslip.io") + `"`,
+		`"dial":"100.96.1.9:3000"`, `"listen":"127.0.0.1:2019"`, `":443"`, `"module":"internal"`,
+		`"X-Angel-Service-Name":["hello"]`, `"X-Angel-Service-Id":["` + svc.Id + `"]`,
+		`"filename":"{env.ANGEL_CADDY_LOG_DIR}/caddy-` + accessLogger + `.log"`,
+		`"include":["http.log.access.` + accessLogger + `"]`, `"default_logger_name":"ns-0"`,
+	} {
 		if !strings.Contains(string(cfg), want) {
 			t.Errorf("caddy config is missing %s", want)
 		}
 	}
 	if strings.Count(string(cfg), `"@id":"http-svc-`+svc.Id+`"`) != 1 || strings.Count(string(cfg), `"@id":"https-svc-`+svc.Id+`"`) != 1 {
 		t.Error("route @ids must be unique across servers")
+	}
+}
+
+func TestCaddyAccessLogsSplitByNamespace(t *testing.T) {
+	app := newApp(t)
+	first, _, _ := deployFixture(t, app, 1)
+	firstNS, _ := app.FindRecordById("namespaces", first.GetString("namespace"))
+	secondUser, _ := newUser(t, app, "frank")
+	secondNS, _ := app.FindFirstRecordByData("namespaces", "personal_for", secondUser.Id)
+	second := mustCreate(t, app, "services", map[string]any{
+		"namespace": secondNS.Id, "name": "second", "type": "web", "repo_url": "https://git.example.com/second.git",
+		"runtime": first.GetString("runtime"), "entrypoint": "./second", "tier": first.GetString("tier"),
+	})
+	sameAccount := mustCreate(t, app, "services", map[string]any{
+		"namespace": firstNS.Id, "name": "sibling", "type": "web", "repo_url": "https://git.example.com/sibling.git",
+		"runtime": first.GetString("runtime"), "entrypoint": "./sibling", "tier": first.GetString("tier"),
+	})
+	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})
+	mustCreate(t, app, "platform_config", map[string]any{"key": "edge.tls_ask_url", "scope": "global", "value": "http://127.0.0.1:3000/internal/tls/ask"})
+	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge1", "admin_url": "http://127.0.0.1:2019"})
+
+	raw, err := renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Logging struct {
+			Logs map[string]struct {
+				Include []string          `json:"include"`
+				Exclude []string          `json:"exclude"`
+				Writer  map[string]string `json:"writer"`
+			} `json:"logs"`
+		} `json:"logging"`
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					Logs struct {
+						DefaultLoggerName string            `json:"default_logger_name"`
+						LoggerNames       map[string]string `json:"logger_names"`
+					} `json:"logs"`
+				} `json:"servers"`
+			} `json:"http"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Logging.Logs) != 4 { // default, ns-0 and the two active namespace accounts
+		t.Fatalf("logs = %v", cfg.Logging.Logs)
+	}
+	if got := cfg.Logging.Logs["default"].Exclude; len(got) != 1 || got[0] != "http.log.access" {
+		t.Fatalf("default excludes = %v", got)
+	}
+	for _, account := range []int{0, firstNS.GetInt("logs_account_id"), secondNS.GetInt("logs_account_id")} {
+		name := fmt.Sprintf("ns-%d", account)
+		log, ok := cfg.Logging.Logs[name]
+		if !ok || len(log.Include) != 1 || log.Include[0] != "http.log.access."+name ||
+			log.Writer["filename"] != fmt.Sprintf("{env.ANGEL_CADDY_LOG_DIR}/caddy-%s.log", name) {
+			t.Errorf("%s log = %+v", name, log)
+		}
+	}
+	wantHosts := map[string]string{
+		serviceHost(first.GetString("name"), firstNS.GetString("slug"), "apps.example"):       fmt.Sprintf("ns-%d", firstNS.GetInt("logs_account_id")),
+		serviceHost(sameAccount.GetString("name"), firstNS.GetString("slug"), "apps.example"): fmt.Sprintf("ns-%d", firstNS.GetInt("logs_account_id")),
+		serviceHost(second.GetString("name"), secondNS.GetString("slug"), "apps.example"):     fmt.Sprintf("ns-%d", secondNS.GetInt("logs_account_id")),
+	}
+	for serverName, server := range cfg.Apps.HTTP.Servers {
+		if server.Logs.DefaultLoggerName != "ns-0" || !maps.Equal(server.Logs.LoggerNames, wantHosts) {
+			t.Errorf("%s logs = default %q, hosts %v", serverName, server.Logs.DefaultLoggerName, server.Logs.LoggerNames)
+		}
 	}
 }
 
