@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"html/template"
 	"strconv"
+	"strings"
 )
 
 // RenderSizes writes one block per tier group for the landing page: the group's name and
@@ -32,6 +33,9 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 		}
 		return "MB"
 	},
+	// Stored credits are millionths of a dollar. A month is 30 days.
+	"perHour":  func(stored float64) string { return formatDollars(stored / 1000000) },
+	"perMonth": func(stored float64) string { return formatDollars(stored * 24 * 30 / 1000000) },
 }).Parse(`{{if not .}}<p class="mt-8 text-muted-foreground">No sizes are offered yet.</p>{{else}}{{range .}}` +
 	`<div class="mt-10">` +
 	`<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 class="text-lg">{{.Name}}</h3>{{if .Description}}<p class="text-sm text-muted-foreground">{{.Description}}</p>{{end}}</div>` +
@@ -43,9 +47,22 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	`<div class="text-2xl font-semibold tracking-tight">{{cpu .CPU}} <span class="text-sm font-normal text-muted-foreground">vCPU</span></div>` +
 	`<div class="text-2xl font-semibold tracking-tight">{{memoryValue .MemoryMB}} <span class="text-sm font-normal text-muted-foreground">{{memoryUnit .MemoryMB}} memory</span></div>` +
 	`</div>` +
+	`<div class="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">{{if .CreditsPerHour}}` +
+	`<span class="text-lg font-semibold">${{perMonth .CreditsPerHour}}<span class="text-sm font-normal text-muted-foreground">/month</span></span>` +
+	`<span class="text-xs text-muted-foreground">${{perHour .CreditsPerHour}}/hour</span>` +
+	`{{else}}<span class="text-lg font-semibold">Free</span>{{end}}</div>` +
 	// Disk and network are secondary, as label and value rows of the same weight.
 	`{{if or .DiskReadMBps .DiskWriteMBps .NetUpMbps .NetDownMbps}}<dl class="mt-3 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground">` +
 	`{{if or .DiskReadMBps .DiskWriteMBps}}<dt class="uppercase tracking-wide">Disk</dt><dd>Up to {{if .DiskReadMBps}}{{.DiskReadMBps}} MB/s read{{end}}{{if and .DiskReadMBps .DiskWriteMBps}} · {{end}}{{if .DiskWriteMBps}}{{.DiskWriteMBps}} MB/s write{{end}}</dd>{{end}}` +
 	`{{if or .NetUpMbps .NetDownMbps}}<dt class="uppercase tracking-wide">Network</dt><dd>Up to {{if .NetUpMbps}}{{.NetUpMbps}} Mbit/s out{{end}}{{if and .NetUpMbps .NetDownMbps}} · {{end}}{{if .NetDownMbps}}{{.NetDownMbps}} Mbit/s in{{end}}</dd>{{end}}` +
 	`</dl>{{end}}` +
 	`</div>{{end}}</div></div>{{end}}{{end}}`))
+
+// formatDollars keeps at least 2 decimals and at most 6, dropping trailing zeros past the second.
+func formatDollars(v float64) string {
+	s := strings.TrimRight(strconv.FormatFloat(v, 'f', 6, 64), "0")
+	if i := strings.IndexByte(s, '.'); len(s)-i < 3 {
+		s += strings.Repeat("0", 3-(len(s)-i))
+	}
+	return s
+}
