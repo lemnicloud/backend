@@ -55,6 +55,24 @@ func (p *Platform) bindRevision() {
 	p.app.OnRecordAfterCreateSuccess(watchedCollections...).BindFunc(notify)
 	p.app.OnRecordAfterUpdateSuccess(watchedCollections...).BindFunc(notify)
 	p.app.OnRecordAfterDeleteSuccess(watchedCollections...).BindFunc(notify)
+
+	// namespaces is not watched as a whole: credits change on every charge. The repository
+	// cap is the one field runners apply, so only that change wakes them.
+	p.app.OnRecordUpdateExecute("namespaces").BindFunc(func(e *core.RecordEvent) error {
+		if e.Record.Original().GetInt("limit_repo_mb") == e.Record.GetInt("limit_repo_mb") {
+			return e.Next()
+		}
+		if err := e.Next(); err != nil {
+			return err
+		}
+		return bumpRevision(e.App)
+	})
+	p.app.OnRecordAfterUpdateSuccess("namespaces").BindFunc(func(e *core.RecordEvent) error {
+		if e.Record.Original().GetInt("limit_repo_mb") != e.Record.GetInt("limit_repo_mb") {
+			p.notifier.notify()
+		}
+		return e.Next()
+	})
 }
 
 // affectsRunners is false for platform_config keys runners never get, before and after the change.

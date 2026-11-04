@@ -19,14 +19,14 @@ import (
 //   - storage_mb: the sizes of its volumes (thin, so this is what may be written, not
 //     what has been).
 //   - networks: how many private networks it has.
-//   - repo_quota_mb: the cap on the namespace's repository datasets. The runner sets it
+//   - limit_repo_mb: the cap on the namespace's repository datasets. The runner sets it
 //     as the ZFS quota of repos/<namespace>. It is not checked when a service is saved.
 //
 // Operators set one default for every namespace in platform_config, a plain number per key
 // (namespaces.limit_cpu, namespaces.limit_memory_mb, namespaces.limit_storage_mb,
 // namespaces.limit_networks, namespaces.limit_repo_mb), and override any of them on one
 // namespace with its limit_cpu, limit_memory_mb, limit_storage_mb, limit_networks and
-// repo_quota_mb fields: 0 uses the default, -1 allows none, above 0 is its own limit. A
+// limit_repo_mb fields: 0 uses the default, -1 allows none, above 0 is its own limit. A
 // limit set in neither place is no limit. System namespaces have none. Only a change that
 // adds to a namespace's allocation is checked, so lowering a limit never breaks what's running.
 
@@ -37,7 +37,7 @@ type Limits struct {
 	StorageMB *int     `json:"storage_mb,omitempty"`
 	Networks  *int     `json:"networks,omitempty"`
 	// RepoQuotaMB caps the namespace's repository datasets, in MB.
-	RepoQuotaMB *int `json:"repo_quota_mb,omitempty"`
+	RepoQuotaMB *int `json:"limit_repo_mb,omitempty"`
 }
 
 // Usage is what a namespace has allocated against its limits.
@@ -117,7 +117,7 @@ func userMayCreateNamespaces(app core.App, user *core.Record) bool {
 
 // namespaceLimitFields are a namespace's own limits: 0 uses the default, -1 allows none.
 // credits is not one of them. 0 is an empty balance and a negative number is debt.
-var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "limit_networks", "repo_quota_mb"}
+var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "limit_networks", "limit_repo_mb"}
 
 // namespaceLimits is a namespace's effective limits: the platform default, with the
 // namespace's own limit fields taking precedence one by one.
@@ -161,7 +161,7 @@ func namespaceLimits(app core.App, ns *core.Record) Limits {
 		repo := int(v)
 		l.RepoQuotaMB = &repo
 	}
-	if v := ns.GetInt("repo_quota_mb"); v != 0 {
+	if v := ns.GetInt("limit_repo_mb"); v != 0 {
 		repo := max(v, 0)
 		l.RepoQuotaMB = &repo
 	}

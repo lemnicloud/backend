@@ -353,11 +353,11 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 			Name:            "a user creating a namespace can't give it limits",
 			Method:          http.MethodPost,
 			URL:             "/api/collections/namespaces/records",
-			Body:            strings.NewReader(`{"slug": "beta", "kind": "shared", "limit_cpu": 1000, "limit_storage_mb": -1, "limit_networks": 5, "repo_quota_mb": 99}`),
+			Body:            strings.NewReader(`{"slug": "beta", "kind": "shared", "limit_cpu": 1000, "limit_storage_mb": -1, "limit_networks": 5, "limit_repo_mb": 99}`),
 			Headers:         headers,
 			TestAppFactory:  factory(false),
 			ExpectedStatus:  200,
-			ExpectedContent: []string{`"slug":"beta"`, `"limit_cpu":0`, `"limit_storage_mb":0`, `"limit_networks":0`, `"repo_quota_mb":0`},
+			ExpectedContent: []string{`"slug":"beta"`, `"limit_cpu":0`, `"limit_storage_mb":0`, `"limit_networks":0`, `"limit_repo_mb":0`},
 		},
 		{
 			Name:            "a namespace owner can't change its limits",
@@ -590,16 +590,29 @@ func TestRepoQuota(t *testing.T) {
 	if got := namespaceLimits(app, ns).RepoQuotaMB; got == nil || *got != 2048 {
 		t.Fatalf("default quota = %v", got)
 	}
-	ns.Set("repo_quota_mb", -1)
+	ns.Set("limit_repo_mb", -1)
 	if err := app.Save(ns); err != nil {
 		t.Fatal(err)
 	}
 	if got := namespaceLimits(app, ns).RepoQuotaMB; got == nil || *got != 0 {
 		t.Fatalf("quota of none = %v", got)
 	}
-	ns.Set("repo_quota_mb", 512)
+	before := revision(t, app)
+	ns, _ = app.FindRecordById("namespaces", ns.Id)
+	ns.Set("limit_repo_mb", 512)
 	if err := app.Save(ns); err != nil {
 		t.Fatal(err)
+	}
+	if revision(t, app) != before+1 {
+		t.Fatal("changing the repository cap did not wake runners")
+	}
+	ns, _ = app.FindRecordById("namespaces", ns.Id)
+	ns.Set("display_name", "Acme")
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	if revision(t, app) != before+1 {
+		t.Fatal("an unrelated namespace edit woke runners")
 	}
 	if got := namespaceLimits(app, ns).RepoQuotaMB; got == nil || *got != 512 {
 		t.Fatalf("namespace quota = %v", got)
