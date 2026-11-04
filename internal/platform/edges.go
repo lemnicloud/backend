@@ -52,7 +52,7 @@ var (
 			"admin_url", "admin_block", "tls_certificate", "tls_key", "trusted_proxies",
 			"client_ip_header", "console_upstream", "tls_dns_provider", "acme_email",
 		},
-		"domains":    {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted"},
+		"domains":    {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
 		"services":   {"namespace", "name", "type", "port"},
 		"cells":      {"service", "desired_state", "actual_state", "ip", "ready_at"},
 		"namespaces": {"slug", "logs_account_id"},
@@ -382,7 +382,29 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			return nil, fmt.Errorf("service %s has no namespace", svc.GetString("name"))
 		}
 		host := serviceHost(svc.GetString("name"), ns.slug, domain)
-		hosts := []string{host}
+		var hosts []string
+		redirect := ""
+		for _, d := range customByService[svc.Id] {
+			if d.GetBool("redirect_default") {
+				redirect = d.GetString("hostname")
+			}
+		}
+		if redirect == "" {
+			hosts = append(hosts, host)
+		} else {
+			routes = append(routes, map[string]any{
+				"@id":   "redirect-" + svc.Id,
+				"match": []any{map[string]any{"host": []string{host}}},
+				"handle": []any{
+					map[string]any{"handler": "log_append", "key": "logs_account_id", "value": fmt.Sprint(ns.logsAccount)},
+					map[string]any{"handler": "log_append", "key": "namespace_id", "value": svc.GetString("namespace")},
+					map[string]any{"handler": "log_append", "key": "service_id", "value": svc.Id},
+					map[string]any{"handler": "log_append", "key": "service_name", "value": svc.GetString("name")},
+					map[string]any{"handler": "static_response", "status_code": 308, "headers": map[string][]string{"Location": {"https://" + redirect + "{http.request.uri}"}}},
+				},
+				"terminal": true,
+			})
+		}
 		for _, d := range customByService[svc.Id] {
 			hosts = append(hosts, d.GetString("hostname"))
 			routes = append(routes, map[string]any{

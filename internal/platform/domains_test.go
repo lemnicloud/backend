@@ -232,7 +232,8 @@ func TestDomainAPI(t *testing.T) {
 	request("POST", base, "erin", `{"hostname":"example.com"}`, 400)
 	request("POST", base, "erin", `{"hostname":"foo.apps.example.com"}`, 400)
 	request("POST", base, "erin", `{"hostname":"app.customer.com"}`, 400)
-	request("POST", base, "erin", `{"hostname":" New.Customer.com. "}`, 201)
+	var created struct{ ID string }
+	_ = json.Unmarshal([]byte(request("POST", base, "erin", `{"hostname":" New.Customer.com. "}`, 201)), &created)
 	request("POST", base+"/"+d.Id+"/check", "erin", "", 429)
 	request("GET", "/internal/tls/ask?domain=app.customer.com", "", "", 404)
 	target := domainTarget(app, svc)
@@ -240,6 +241,22 @@ func TestDomainAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	request("GET", "/internal/tls/ask?domain=app.customer.com", "", "", 200)
+
+	request("PUT", base+"/"+d.Id+"/redirect", "developer", `{"enabled":true}`, 404)
+	request("PUT", base+"/"+created.ID+"/redirect", "erin", `{"enabled":true}`, 400)
+	request("PUT", base+"/"+d.Id+"/redirect", "erin", `{"enabled":true}`, 200)
+	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge", "admin_url": "http://127.0.0.1:2019"})
+	raw, err := renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"Location":["https://app.customer.com{http.request.uri}"]`) || !strings.Contains(string(raw), `"status_code":308`) {
+		t.Fatal("service hostname does not redirect to the custom domain")
+	}
+	request("PUT", base+"/"+d.Id+"/redirect", "erin", `{"enabled":false}`, 200)
+	if raw, _ = renderCaddyConfig(app, edge); strings.Contains(string(raw), `"status_code":308`) {
+		t.Fatal("redirect still rendered after disabling")
+	}
 	request("DELETE", base+"/"+d.Id, "erin", "", 204)
 	request("GET", "/internal/tls/ask?domain=app.customer.com", "", "", 404)
 	erin, _ := app.FindFirstRecordByData("users", "handle", "erin")
@@ -345,6 +362,7 @@ func TestDomainCaddyValidation(t *testing.T) {
 	}
 	validate()
 	d, _ = app.FindRecordById("domains", d.Id)
+	d.Set("redirect_default", true)
 	uploadTestCertificate(t, app, d, []string{"*.customer.com"})
 	validate()
 }

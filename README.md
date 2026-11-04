@@ -44,6 +44,7 @@ bin/angelcloud-backend superuser upsert you@example.com '<password>' --dir data/
 | `POST /api/services/{id}/domains` | verified namespace admin | Add a custom subdomain with a CNAME to the service hostname |
 | `POST /api/services/{id}/domains/{domain}/check` | verified namespace admin | Verify DNS (30-second cooldown) |
 | `PUT /api/services/{id}/domains/{domain}/verification` | verified namespace admin | Choose CNAME or TXT ownership verification |
+| `PUT /api/services/{id}/domains/{domain}/redirect` | verified namespace admin | Redirect the service hostname to this verified domain, or stop redirecting |
 | `PUT /api/services/{id}/domains/{domain}/certificate` | verified namespace admin | Upload a PEM certificate chain and private key for the domain |
 | `DELETE /api/services/{id}/domains/{domain}/certificate` | verified namespace admin | Delete the uploaded certificate and return to automatic HTTPS |
 | `DELETE /api/services/{id}/domains/{domain}` | verified namespace admin | Remove a custom-domain binding |

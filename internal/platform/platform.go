@@ -44,6 +44,7 @@ func Register(app core.App) *Platform {
 		se.Router.POST("/api/services/{id}/deploy", requireVerified(p.deploy)).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/domains", requireVerified(p.createDomain)).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/domains/{domain}/verification", requireVerified(p.setDomainVerification)).Bind(apis.RequireAuth("users"))
+		se.Router.PUT("/api/services/{id}/domains/{domain}/redirect", requireVerified(p.setDomainRedirect)).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/domains/{domain}/certificate", requireVerified(p.putDomainCertificate)).Bind(apis.RequireAuth("users"))
 		se.Router.DELETE("/api/services/{id}/domains/{domain}/certificate", requireVerified(p.automaticDomainCertificate)).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/domains/{domain}/check", requireVerified(p.checkDomain)).Bind(apis.RequireAuth("users"))

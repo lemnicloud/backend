@@ -513,3 +513,45 @@ func (p *Platform) checkDomainHTTPS(ctx context.Context) {
 		})
 	}
 }
+
+// The edge redirects only while the domain stays verified; enabling needs it verified now.
+func (p *Platform) setDomainRedirect(e *core.RequestEvent) error {
+	d, err := domainForAdmin(e)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := e.BindBody(&body); err != nil {
+		return e.BadRequestError("Send enabled true or false.", nil)
+	}
+	if body.Enabled && !domainActive(e.App, d) {
+		return e.BadRequestError("Verify this domain before redirecting the service hostname to it.", nil)
+	}
+	var saved *core.Record
+	err = e.App.RunInTransaction(func(tx core.App) error {
+		domains, err := tx.FindAllRecords("domains", dbx.HashExp{"service": d.GetString("service")})
+		if err != nil {
+			return err
+		}
+		for _, other := range domains {
+			want := body.Enabled && other.Id == d.Id
+			if other.Id == d.Id {
+				saved = other
+			}
+			if other.GetBool("redirect_default") == want {
+				continue
+			}
+			other.Set("redirect_default", want)
+			if err := tx.Save(other); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return e.JSON(http.StatusOK, saved)
+}
