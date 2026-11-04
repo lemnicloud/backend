@@ -1942,7 +1942,7 @@ func TestBuilds(t *testing.T) {
 		t.Errorf("release build = %+v", r)
 	}
 
-	// The runner reports the build: the deployment says so, and the log is kept.
+	// The runner reports the build. The output is not stored on the release.
 	token, err := runner.NewAuthToken()
 	if err != nil {
 		t.Fatal(err)
@@ -1959,9 +1959,9 @@ func TestBuilds(t *testing.T) {
 		}).Test(t)
 	}
 	report(`{"status": "building", "commit_sha": "abc1234def"}`)
-	report(`{"status": "failed", "error": "The build failed (exit status 1).", "build_log": "npm ERR! missing script: build"}`)
+	report(`{"status": "failed", "error": "The build failed (exit status 1)."}`)
 	build, _ = app.FindRecordById("releases", build.Id)
-	if build.GetString("status") != "failed" || build.GetString("build_log") != "npm ERR! missing script: build" {
+	if build.GetString("status") != "failed" || build.GetString("error") != "The build failed (exit status 1)." {
 		t.Errorf("release = %v", build.FieldsData())
 	}
 	dep, _ = app.FindRecordById("deployments", dep.Id)

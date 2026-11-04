@@ -199,9 +199,6 @@ func (p *Platform) releaseStatus(e *core.RequestEvent) error {
 	startedBuilding := s.Status == "building" && rel.GetString("status") != "building"
 	rel.Set("status", s.Status)
 	rel.Set("error", s.Error)
-	if s.BuildLog != "" {
-		rel.Set("build_log", s.BuildLog)
-	}
 	if s.CommitSHA != "" {
 		rel.Set("commit_sha", s.CommitSHA)
 	}
@@ -238,7 +235,6 @@ type RuntimeVersionStatus struct {
 	Packages       []string       `json:"packages"`
 	SizeBytes      int64          `json:"size_bytes"`
 	Audit          map[string]any `json:"audit"`
-	BuildLog       string         `json:"build_log"`
 	// Set once the runner has destroyed a retired version's dataset.
 	Destroyed bool `json:"destroyed"`
 }
@@ -271,7 +267,6 @@ func (p *Platform) runtimeVersionStatus(e *core.RequestEvent) error {
 	}
 	v.Set("built_by", e.Auth.Id)
 	v.Set("status", s.Status)
-	v.Set("build_log", s.BuildLog)
 	if s.Status == "ready" {
 		v.Set("freebsd_version", s.FreeBSDVersion)
 		v.Set("osversion", s.OSVersion)

@@ -177,6 +177,4 @@ type ReleaseStatus struct {
 	Status    string `json:"status"` // checking_out, building, ready or failed
 	CommitSHA string `json:"commit_sha,omitempty"`
 	Error     string `json:"error,omitempty"`
-	// The end of the build's output, when there was a build.
-	BuildLog string `json:"build_log,omitempty"`
 }
