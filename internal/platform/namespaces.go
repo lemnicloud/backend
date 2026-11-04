@@ -10,7 +10,7 @@ import (
 var roleFields = []string{"readers", "writers", "admins"}
 
 // Set by the backend, never by an API client.
-var backendNamespaceFields = []string{"grafana_org_id", "logs_account_id", "credits_hour"}
+var backendNamespaceFields = []string{"grafana_org_id", "logs_account_id", "credits_hour", "credits_minute"}
 
 func (p *Platform) bindNamespaces() {
 	// Every user gets a personal namespace, created in the same transaction as the user.
@@ -107,12 +107,18 @@ func (p *Platform) bindNamespaces() {
 		return e.Next()
 	})
 	// logs_account_id is the namespace's VictoriaLogs tenant. Assigned once, on create.
+	// credits_minute is the UTC minute, on a five-minute mark, when this namespace is charged.
 	p.app.OnRecordCreate("namespaces").BindFunc(func(e *core.RecordEvent) error {
 		account, err := nextLogAccount(e.App)
 		if err != nil {
 			return err
 		}
+		minute, err := randomCreditMinute()
+		if err != nil {
+			return err
+		}
 		e.Record.Set("logs_account_id", account)
+		e.Record.Set("credits_minute", minute)
 		return e.Next()
 	})
 	p.app.OnRecordValidate("namespaces").BindFunc(func(e *core.RecordEvent) error {
