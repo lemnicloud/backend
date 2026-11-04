@@ -42,6 +42,8 @@ type Usage struct {
 	MemoryMB  int     `json:"memory_mb"`
 	StorageMB int     `json:"storage_mb"`
 	Networks  int     `json:"networks"`
+	// CreditsPerHour is what the running services cost an hour at their tiers' rates.
+	CreditsPerHour float64 `json:"credits_per_hour"`
 }
 
 const (
@@ -163,11 +165,13 @@ func validateNamespaceLimits(ns *core.Record) error {
 func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume string) (Usage, error) {
 	var u Usage
 	var compute struct {
-		CPU    float64 `db:"cpu"`
-		Memory int     `db:"memory"`
+		CPU     float64 `db:"cpu"`
+		Memory  int     `db:"memory"`
+		Credits float64 `db:"credits"`
 	}
 	err := app.DB().NewQuery(`
-		SELECT COALESCE(SUM(t.cpu * s.cell_count), 0) AS cpu, COALESCE(SUM(t.memory_mb * s.cell_count), 0) AS memory
+		SELECT COALESCE(SUM(t.cpu * s.cell_count), 0) AS cpu, COALESCE(SUM(t.memory_mb * s.cell_count), 0) AS memory,
+			COALESCE(SUM(t.credits_per_hour * s.cell_count), 0) AS credits
 		FROM services s JOIN tiers t ON t.id = s.tier
 		WHERE s.namespace = {:ns} AND s.desired_state = 'running' AND s.id != {:svc}`).
 		Bind(dbx.Params{"ns": namespaceID, "svc": exceptService}).One(&compute)
@@ -188,7 +192,7 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 	if err != nil {
 		return u, err
 	}
-	u.CPU, u.MemoryMB, u.StorageMB, u.Networks = compute.CPU, compute.Memory, storage.MB, int(networks)
+	u.CPU, u.MemoryMB, u.StorageMB, u.Networks, u.CreditsPerHour = compute.CPU, compute.Memory, storage.MB, int(networks), compute.Credits
 	return u, nil
 }
 

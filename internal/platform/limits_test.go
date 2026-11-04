@@ -82,6 +82,14 @@ func TestServiceLimits(t *testing.T) {
 	if err := scale(2); err != nil {
 		t.Fatalf("within the limit: %v", err)
 	}
+	tier, _ := app.FindRecordById("tiers", svc.GetString("tier"))
+	tier.Set("credits_per_hour", 1.5)
+	if err := app.Save(tier); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := namespaceUsage(app, ns.Id, "", ""); u.CreditsPerHour != 3 {
+		t.Fatalf("credits per hour = %v, want 3", u.CreditsPerHour)
+	}
 	if err := scale(3); err == nil || !strings.Contains(err.Error(), "0.5 vCPU in all") {
 		t.Fatalf("over the CPU limit: %v", err)
 	}
@@ -368,7 +376,7 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 				return app
 			},
 			ExpectedStatus:  200,
-			ExpectedContent: []string{`"limits":{"memory_mb":2048}`, `"used":{"cpu":0,"memory_mb":0,"storage_mb":0,"networks":0}`},
+			ExpectedContent: []string{`"limits":{"memory_mb":2048}`, `"used":{"cpu":0,"memory_mb":0,"storage_mb":0,"networks":0,"credits_per_hour":0}`},
 		},
 		{
 			Name:            "outsiders don't",
