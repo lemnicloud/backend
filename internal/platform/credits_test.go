@@ -222,3 +222,38 @@ func TestCreditsStopPaidCells(t *testing.T) {
 		t.Fatal("a free tier should keep running")
 	}
 }
+
+func TestChargeCreditsFlag(t *testing.T) {
+	app := newApp(t)
+	user, err := newUser(t, app, "erin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", user.Id)
+	ns.Set("credits", 10)
+	ns.Set("credits_minute", 15)
+	ns.Set("credits_hour", time.Now().UTC().Format("2006-01-02T15"))
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "credits_per_hour": 4})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[`+
+			`{"metric":{"namespace_id":"%s","tier":"ax1","service":"hello"},"value":[1,"0.5"]}`+
+			`]}}`, ns.Id)
+	}))
+	defer srv.Close()
+	if _, err := create(t, app, "platform_config", map[string]any{"key": "monitoring.datasource_url", "scope": "global", "value": srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ = app.FindRecordById("namespaces", ns.Id)
+	ns.Set("charge_credits", true)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ = app.FindRecordById("namespaces", ns.Id)
+	if ns.GetBool("charge_credits") || ns.GetFloat("credits") != 8 {
+		t.Fatalf("charged=%v credits=%v", ns.GetBool("charge_credits"), ns.GetFloat("credits"))
+	}
+}

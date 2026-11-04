@@ -56,6 +56,21 @@ func (p *Platform) bindCredits() {
 		}
 		return e.Next()
 	})
+	// An operator sets charge_credits to run this namespace's charge immediately.
+	// The save stores it as false again.
+	p.app.OnRecordUpdate("namespaces").BindFunc(func(e *core.RecordEvent) error {
+		if !e.Record.GetBool("charge_credits") {
+			return e.Next()
+		}
+		e.Record.Set("charge_credits", false)
+		if e.Record.GetString("kind") == "system" {
+			return e.Next()
+		}
+		if err := applyNamespaceCharge(e.App, e.Record, time.Now()); err != nil {
+			return err
+		}
+		return e.Next()
+	})
 }
 
 // chargeCredits subtracts cell-hours for the namespaces due at now's UTC minute,
@@ -113,6 +128,39 @@ func billDueNamespaces(app core.App, now time.Time) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// applyNamespaceCharge subtracts this namespace's past hour from the record.
+// It ignores the namespace's minute and whether this UTC hour was already charged.
+// The caller saves the record.
+func applyNamespaceCharge(app core.App, ns *core.Record, now time.Time) error {
+	base := strings.TrimRight(configString(app, "monitoring.datasource_url"), "/")
+	if base == "" {
+		return fmt.Errorf("monitoring.datasource_url is not set")
+	}
+	now = now.UTC()
+	samples, err := creditSamples(base, now, creditUsageQueryFor([]string{ns.Id}))
+	if err != nil {
+		return err
+	}
+	tiers, err := app.FindAllRecords("tiers")
+	if err != nil {
+		return err
+	}
+	rate := map[string]float64{}
+	for _, t := range tiers {
+		rate[t.GetString("name")] = t.GetFloat("credits_per_hour")
+	}
+	var cost float64
+	for _, s := range samples {
+		if s.namespaceID != ns.Id || s.cells == 0 || rate[s.tier] == 0 {
+			continue
+		}
+		cost += s.cells * rate[s.tier]
+	}
+	ns.Set("credits", ns.GetFloat("credits")-cost)
+	ns.Set("credits_hour", now.Format("2006-01-02T15"))
 	return nil
 }
 

@@ -103,6 +103,7 @@ func (p *Platform) bindNamespaces() {
 			for _, f := range namespaceLimitFields {
 				e.Record.Set(f, e.Record.Original().Get(f))
 			}
+			e.Record.Set("charge_credits", false)
 		}
 		return e.Next()
 	})
@@ -119,6 +120,7 @@ func (p *Platform) bindNamespaces() {
 		}
 		e.Record.Set("logs_account_id", account)
 		e.Record.Set("credits_minute", minute)
+		e.Record.Set("charge_credits", false)
 		return e.Next()
 	})
 	p.app.OnRecordValidate("namespaces").BindFunc(func(e *core.RecordEvent) error {
