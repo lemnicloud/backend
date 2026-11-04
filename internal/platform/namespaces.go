@@ -80,6 +80,7 @@ func (p *Platform) bindNamespaces() {
 		for _, f := range namespaceLimitFields {
 			e.Record.Set(f, 0)
 		}
+		e.Record.Set("credits", 0)
 		for _, f := range backendNamespaceFields {
 			e.Record.Set(f, nil)
 		}
@@ -103,6 +104,7 @@ func (p *Platform) bindNamespaces() {
 			for _, f := range namespaceLimitFields {
 				e.Record.Set(f, e.Record.Original().Get(f))
 			}
+			e.Record.Set("credits", e.Record.Original().Get("credits"))
 			e.Record.Set("charge_credits", false)
 		}
 		return e.Next()

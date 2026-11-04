@@ -230,7 +230,7 @@ func TestChargeCreditsFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", user.Id)
-	ns.Set("credits", 10)
+	ns.Set("credits", 1)
 	ns.Set("credits_minute", 15)
 	ns.Set("credits_hour", time.Now().UTC().Format("2006-01-02T15"))
 	if err := app.Save(ns); err != nil {
@@ -240,7 +240,7 @@ func TestChargeCreditsFlag(t *testing.T) {
 	mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "credits_per_hour": 4})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[`+
-			`{"metric":{"namespace_id":"%s","tier":"ax1","service":"hello"},"value":[1,"0.5"]}`+
+			`{"metric":{"namespace_id":"%s","tier":"ax1","service":"hello"},"value":[1,"1"]}`+
 			`]}}`, ns.Id)
 	}))
 	defer srv.Close()
@@ -253,7 +253,7 @@ func TestChargeCreditsFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	ns, _ = app.FindRecordById("namespaces", ns.Id)
-	if ns.GetBool("charge_credits") || ns.GetFloat("credits") != 8 {
+	if ns.GetBool("charge_credits") || ns.GetFloat("credits") != -3 {
 		t.Fatalf("charged=%v credits=%v", ns.GetBool("charge_credits"), ns.GetFloat("credits"))
 	}
 }

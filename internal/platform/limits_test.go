@@ -90,6 +90,10 @@ func TestServiceLimits(t *testing.T) {
 	if u, _ := namespaceUsage(app, ns.Id, "", ""); u.CreditsPerHour != 3 {
 		t.Fatalf("credits per hour = %v, want 3", u.CreditsPerHour)
 	}
+	tier.Set("credits_per_hour", 0)
+	if err := app.Save(tier); err != nil {
+		t.Fatal(err)
+	}
 	if err := scale(3); err == nil || !strings.Contains(err.Error(), "0.5 vCPU in all") {
 		t.Fatalf("over the CPU limit: %v", err)
 	}

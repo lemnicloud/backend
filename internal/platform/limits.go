@@ -107,7 +107,8 @@ func userMayCreateNamespaces(app core.App, user *core.Record) bool {
 }
 
 // namespaceLimitFields are a namespace's own limits: 0 uses the default, -1 allows none.
-var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "limit_networks", "credits"}
+// credits is not one of them. 0 is an empty balance and a negative number is debt.
+var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "limit_networks"}
 
 // namespaceLimits is a namespace's effective limits: the platform default, with the
 // namespace's own limit fields taking precedence one by one.
