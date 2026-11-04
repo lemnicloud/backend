@@ -1,0 +1,77 @@
+package platform
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/pocketbase/pocketbase/tests"
+)
+
+func TestVerifyMonitoringUsesPocketBaseToken(t *testing.T) {
+	headers := map[string]string{}
+	var remoteUser string
+	(&tests.ApiScenario{
+		Name:    "a PocketBase user token opens its namespace",
+		Method:  http.MethodGet,
+		URL:     "/api/monitoring/verify",
+		Headers: headers,
+		TestAppFactory: func(t testing.TB) *tests.TestApp {
+			app := newApp(t)
+			user, err := newUser(t, app, "alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ns, err := app.FindFirstRecordByData("namespaces", "personal_for", user.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			headers["Cookie"] = monitoringCookie + "=" + userToken(t, app, "alice") + "; " + monitoringNamespaceCookie + "=" + ns.Id
+			remoteUser = grafanaLogin(ns.Id)
+			if _, err := app.FindCollectionByNameOrId("monitoring_sessions"); err == nil {
+				t.Fatal("monitoring_sessions still exists")
+			}
+			return app
+		},
+		ExpectedStatus: http.StatusOK,
+		AfterTestFunc: func(t testing.TB, _ *tests.TestApp, res *http.Response) {
+			if got := res.Header.Get("Remote-User"); got != remoteUser {
+				t.Errorf("Remote-User = %q, want %q", got, remoteUser)
+			}
+		},
+	}).Test(t)
+}
+
+func TestVerifyMonitoringRejectsUnauthorizedNamespace(t *testing.T) {
+	headers := map[string]string{}
+	(&tests.ApiScenario{
+		Name:    "a valid token cannot select somebody else's namespace",
+		Method:  http.MethodGet,
+		URL:     "/api/monitoring/verify",
+		Headers: headers,
+		TestAppFactory: func(t testing.TB) *tests.TestApp {
+			app := newApp(t)
+			if _, err := newUser(t, app, "alice"); err != nil {
+				t.Fatal(err)
+			}
+			bob, err := newUser(t, app, "bob")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bobNS, err := app.FindFirstRecordByData("namespaces", "personal_for", bob.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			headers["Cookie"] = monitoringCookie + "=" + userToken(t, app, "alice") + "; " + monitoringNamespaceCookie + "=" + bobNS.Id
+			return app
+		},
+		ExpectedStatus:  http.StatusUnauthorized,
+		ExpectedContent: []string{"Missing or invalid authentication."},
+		AfterTestFunc: func(t testing.TB, _ *tests.TestApp, res *http.Response) {
+			cookies := strings.Join(res.Header.Values("Set-Cookie"), "\n")
+			if !strings.Contains(cookies, monitoringCookie+"=") || !strings.Contains(cookies, monitoringNamespaceCookie+"=") {
+				t.Errorf("denial did not clear both monitoring cookies: %s", cookies)
+			}
+		},
+	}).Test(t)
+}

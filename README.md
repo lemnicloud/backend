@@ -39,8 +39,8 @@ bin/angelcloud-backend superuser upsert you@example.com '<password>' --dir data/
 | `GET /api/namespaces/{id}/usage` | user (namespace reader) | The namespace's limits and what its services, volumes and private networks are allocated |
 | `POST /api/services/{id}/deploy` | user (verified namespace writer) | Deploy a service: check out `ref` (default: the service's), run its build script if any, and roll its cells |
 | `PUT /api/services/{id}/env` | user (verified namespace writer) | Replace a service's environment variables; makes one release and rolls its cells |
-| `POST /api/monitoring/services/{id}` | user token in the form body (`token`), namespace reader | Set up the namespace's Grafana org, start a monitoring session (cookie `angelcloud_grafana_session`) and redirect to the dashboard. Reached through the monitoring host's Caddy as `POST /angelcloud/{id}`. See `monitoring.md` in the docs repository |
-| `GET /api/monitoring/verify` | monitoring session cookie | Caddy `forward_auth` for Grafana: 200 with `Remote-User`, or 401 |
+| `POST /api/monitoring/services/{id}` | user token in the form body (`token`), namespace reader | Set up the namespace's Grafana org, copy the PocketBase token and namespace into HttpOnly cookies, and redirect to the dashboard. Reached through the monitoring host's Caddy as `POST /angelcloud/{id}`. See `monitoring.md` in the docs repository |
+| `GET /api/monitoring/verify` | PocketBase token and namespace cookies | Caddy `forward_auth` for Grafana: 200 with `Remote-User`, or 401 |
 | `GET /internal/tls/ask?domain=` | none | Caddy's on-demand TLS check |
 | `POST /internal/runners/register` | join token in body | Create a runner identity; returns its name and secret once |
 | `POST /api/collections/runners/auth-with-password` | runner name + secret | PocketBase login for runners |

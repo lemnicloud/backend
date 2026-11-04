@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,17 +17,18 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tools/types"
 )
 
 // Monitoring embeds a Grafana dashboard in the console. The monitoring host's Caddy sends
 // POST /angelcloud/<service> here, and asks verify on every Grafana request that carries
-// the session cookie. Grafana trusts the Remote-User header from Caddy (auth.proxy).
+// the PocketBase token cookie. Grafana trusts the Remote-User header from Caddy (auth.proxy).
 const (
+	// Keep the original cookie name so existing Caddy deployments continue to route
+	// authenticated Grafana requests through verifyMonitoring. Its value is the user's
+	// PocketBase auth token, not a separate monitoring session token.
 	monitoringCookie          = "angelcloud_grafana_session"
-	monitoringSessionTTL      = 12 * time.Hour
+	monitoringNamespaceCookie = "angelcloud_grafana_namespace"
 	grafanaMainOrg            = 1
 	grafanaDatasourceName     = "VictoriaMetrics"
 	grafanaLogsDatasourceName = "VictoriaLogs"
@@ -128,7 +128,8 @@ func (p *Platform) openMonitoring(e *core.RequestEvent) error {
 	if !ok {
 		return e.NotFoundError("Monitoring isn't set up.", nil)
 	}
-	user, err := e.App.FindAuthRecordByToken(e.Request.PostFormValue("token"), core.TokenTypeAuth)
+	token := e.Request.PostFormValue("token")
+	user, err := e.App.FindAuthRecordByToken(token, core.TokenTypeAuth)
 	if err != nil || user.Collection().Name != "users" {
 		return e.ForbiddenError("You can't view this service.", nil)
 	}
@@ -149,11 +150,8 @@ func (p *Platform) openMonitoring(e *core.RequestEvent) error {
 		return e.InternalServerError("Monitoring is unavailable. Try again later.", nil)
 	}
 
-	token, err := newMonitoringSession(e.App, user.Id, ns.Id)
-	if err != nil {
-		return err
-	}
 	http.SetCookie(e.Response, &http.Cookie{Name: monitoringCookie, Value: token, Path: "/", HttpOnly: true, Secure: true})
+	http.SetCookie(e.Response, &http.Cookie{Name: monitoringNamespaceCookie, Value: ns.Id, Path: "/", HttpOnly: true, Secure: true})
 	// No var-datasource: the dashboard's datasource variable falls back to the org's only
 	// Prometheus datasource.
 	loc := fmt.Sprintf(
@@ -165,54 +163,33 @@ func (p *Platform) openMonitoring(e *core.RequestEvent) error {
 	return e.Redirect(http.StatusSeeOther, loc)
 }
 
-// verifyMonitoring is Caddy's forward_auth check: 200 with Remote-User for a live session
-// whose user still reads the namespace, 401 (and a cleared cookie) otherwise.
+// verifyMonitoring is Caddy's forward_auth check: 200 with Remote-User when the
+// PocketBase auth token is valid and its user still reads the selected namespace,
+// or 401 (with both cookies cleared) otherwise.
 func (p *Platform) verifyMonitoring(e *core.RequestEvent) error {
 	deny := func() error {
 		http.SetCookie(e.Response, &http.Cookie{Name: monitoringCookie, Path: "/", HttpOnly: true, Secure: true, MaxAge: -1})
+		http.SetCookie(e.Response, &http.Cookie{Name: monitoringNamespaceCookie, Path: "/", HttpOnly: true, Secure: true, MaxAge: -1})
 		return e.UnauthorizedError("", nil)
 	}
-	c, err := e.Request.Cookie(monitoringCookie)
-	if err != nil || c.Value == "" {
+	tokenCookie, err := e.Request.Cookie(monitoringCookie)
+	if err != nil || tokenCookie.Value == "" {
 		return deny()
 	}
-	s, err := e.App.FindFirstRecordByData("monitoring_sessions", "token_hash", hashSessionToken(c.Value))
-	if err != nil || s.GetDateTime("expires").Time().Before(time.Now()) {
+	namespaceCookie, err := e.Request.Cookie(monitoringNamespaceCookie)
+	if err != nil || namespaceCookie.Value == "" {
 		return deny()
 	}
-	ns, err := e.App.FindRecordById("namespaces", s.GetString("namespace"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), s.GetString("user")) {
+	user, err := e.App.FindAuthRecordByToken(tokenCookie.Value, core.TokenTypeAuth)
+	if err != nil || user.Collection().Name != "users" {
+		return deny()
+	}
+	ns, err := e.App.FindRecordById("namespaces", namespaceCookie.Value)
+	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), user.Id) {
 		return deny()
 	}
 	e.Response.Header().Set("Remote-User", grafanaLogin(ns.Id))
 	return e.NoContent(http.StatusOK)
-}
-
-func hashSessionToken(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
-}
-
-// newMonitoringSession stores a session and returns its cookie value. Expired sessions go first.
-func newMonitoringSession(app core.App, userID, namespaceID string) (string, error) {
-	if _, err := app.DB().Delete("monitoring_sessions", dbx.NewExp("expires < {:now}", dbx.Params{"now": types.NowDateTime().String()})).Execute(); err != nil {
-		return "", err
-	}
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	token := hex.EncodeToString(buf)
-	col, err := app.FindCollectionByNameOrId("monitoring_sessions")
-	if err != nil {
-		return "", err
-	}
-	s := core.NewRecord(col)
-	s.Set("token_hash", hashSessionToken(token))
-	s.Set("user", userID)
-	s.Set("namespace", namespaceID)
-	s.Set("expires", time.Now().Add(monitoringSessionTTL))
-	return token, app.Save(s)
 }
 
 // provisionGrafana gets or creates the namespace's org, datasource, dashboard copy and
