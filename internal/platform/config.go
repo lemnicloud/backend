@@ -65,7 +65,13 @@ func validateServiceProxy(raw string) error {
 		return validation.NewError("validation_object", "Must be a JSON object.")
 	}
 	var reserved []string
-	for key := range obj {
+	for key, value := range obj {
+		if key == "headers" {
+			if err := validateProxyHeaders(value); err != nil {
+				return err
+			}
+			continue
+		}
 		if serviceProxyReserved[key] {
 			reserved = append(reserved, key)
 		}
@@ -73,6 +79,25 @@ func validateServiceProxy(raw string) error {
 	slices.Sort(reserved)
 	if len(reserved) > 0 {
 		return validation.NewError("validation_reserved", "The backend sets these fields: "+strings.Join(reserved, ", ")+".")
+	}
+	return nil
+}
+
+func validateProxyHeaders(value any) error {
+	headers, ok := value.(map[string]any)
+	if !ok || headers == nil {
+		return validation.NewError("validation_object", "headers must be a JSON object.")
+	}
+	if _, ok := headers["request"]; ok {
+		return validation.NewError("validation_reserved", "The backend sets headers.request.")
+	}
+	for key := range headers {
+		if key != "response" {
+			return validation.NewError("validation_object", "headers only accepts response.")
+		}
+	}
+	if _, ok := headers["response"].(map[string]any); !ok || headers["response"] == nil {
+		return validation.NewError("validation_object", "headers.response must be a JSON object.")
 	}
 	return nil
 }

@@ -745,7 +745,14 @@ func TestEdgeServiceProxy(t *testing.T) {
 	mustCreate(t, app, "platform_config", map[string]any{"key": "edge.tls_ask_url", "scope": "global", "value": "http://127.0.0.1:3000/internal/tls/ask"})
 	mustCreate(t, app, "platform_config", map[string]any{
 		"key": edgeServiceProxyKey, "scope": "global",
-		"value": map[string]any{"flush_interval": -1, "transport": map[string]any{"versions": []any{"1.1"}}},
+		"value": map[string]any{
+			"flush_interval": -1,
+			"transport":      map[string]any{"versions": []any{"1.1"}},
+			"headers": map[string]any{"response": map[string]any{
+				"delete": []any{"Via"},
+				"set":    map[string]any{"Server": []any{"angelcloud"}},
+			}},
+		},
 	})
 	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge1", "admin_url": "http://127.0.0.1:2019"})
 	raw, err := renderCaddyConfig(app, edge)
@@ -791,8 +798,17 @@ func TestEdgeServiceProxy(t *testing.T) {
 				if _, ok := last["upstreams"]; !ok {
 					t.Fatal("upstreams missing")
 				}
-				if _, ok := last["headers"]; !ok {
-					t.Fatal("headers missing")
+				headers, _ := last["headers"].(map[string]any)
+				request, _ := headers["request"].(map[string]any)
+				set, _ := request["set"].(map[string]any)
+				if _, ok := set["X-Angel-Service-Name"]; !ok {
+					t.Fatalf("identity headers = %v", headers)
+				}
+				response, _ := headers["response"].(map[string]any)
+				deleted, _ := response["delete"].([]any)
+				server, _ := response["set"].(map[string]any)["Server"].([]any)
+				if len(deleted) != 1 || deleted[0] != "Via" || len(server) != 1 || server[0] != "angelcloud" {
+					t.Fatalf("response headers = %v", response)
 				}
 			case strings.Contains(route.ID, idle.Id):
 				stopped++
@@ -823,6 +839,11 @@ func TestEdgeServiceProxy(t *testing.T) {
 	proxy.Set("value", map[string]any{"upstreams": []any{}, "handler": "static_response"})
 	if err := app.Save(proxy); err == nil {
 		t.Fatal("accepted reserved proxy fields")
+	}
+	proxy, _ = app.FindRecordById("platform_config", proxy.Id)
+	proxy.Set("value", map[string]any{"headers": map[string]any{"request": map[string]any{"set": map[string]any{}}}})
+	if err := app.Save(proxy); err == nil {
+		t.Fatal("accepted headers.request")
 	}
 }
 

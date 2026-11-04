@@ -37,10 +37,10 @@ const caddyLogDir = "{env.ANGEL_CADDY_LOG_DIR}"
 const edgeServiceProxyKey = "edge.service_proxy"
 
 // serviceProxyReserved are the reverse_proxy fields the backend renders itself.
+// headers is not in this set: headers.response is merged, headers.request stays.
 var serviceProxyReserved = map[string]bool{
 	"handler":        true,
 	"upstreams":      true,
-	"headers":        true,
 	"load_balancing": true,
 	"health_checks":  true,
 }
@@ -539,9 +539,14 @@ func ServicesDomain(app core.App) string {
 }
 
 // applyServiceProxy adds operator fields onto a rendered reverse_proxy.
-// Fields the backend already set are left as rendered.
+// Fields the backend already set are left as rendered. headers.response is the
+// exception: it is copied on, and headers.request stays the service identity.
 func applyServiceProxy(handle, extra map[string]any) {
 	for key, value := range extra {
+		if key == "headers" {
+			mergeProxyResponseHeaders(handle, value)
+			continue
+		}
 		if serviceProxyReserved[key] {
 			continue
 		}
@@ -550,6 +555,23 @@ func applyServiceProxy(handle, extra map[string]any) {
 		}
 		handle[key] = value
 	}
+}
+
+func mergeProxyResponseHeaders(handle map[string]any, value any) {
+	extra, ok := value.(map[string]any)
+	if !ok {
+		return
+	}
+	response, ok := extra["response"].(map[string]any)
+	if !ok {
+		return
+	}
+	headers, _ := handle["headers"].(map[string]any)
+	if headers == nil {
+		headers = map[string]any{}
+		handle["headers"] = headers
+	}
+	headers["response"] = response
 }
 
 // configObject reads a global platform_config value that is a JSON object.
