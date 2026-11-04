@@ -33,6 +33,7 @@ func Register(app core.App) *Platform {
 	p.bindRevision()
 	p.bindNames()
 	p.bindNamespaces()
+	p.bindCredits()
 	p.bindServices()
 	p.bindNetworks()
 	p.bindVolumes()

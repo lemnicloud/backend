@@ -10,7 +10,7 @@ import (
 var roleFields = []string{"readers", "writers", "admins"}
 
 // Set by the backend, never by an API client.
-var backendNamespaceFields = []string{"grafana_org_id", "logs_account_id"}
+var backendNamespaceFields = []string{"grafana_org_id", "logs_account_id", "credits_hour"}
 
 func (p *Platform) bindNamespaces() {
 	// Every user gets a personal namespace, created in the same transaction as the user.
