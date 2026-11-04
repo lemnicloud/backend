@@ -1298,6 +1298,31 @@ func TestEditorSourceDeploy(t *testing.T) {
 	if rel.GetString("source_filename") != "server.js" || rel.GetString("source_code") != "console.log('hello')\n" || rel.GetString("ref") != "server.js" {
 		t.Fatalf("editor source was not snapshotted: %v", rel.FieldsData())
 	}
+	svc.Set("release", rel.Id)
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	(&tests.ApiScenario{
+		Name:                  "read deployed editor source",
+		Method:                http.MethodGet,
+		URL:                   "/api/services/" + svc.Id + "/deployed-source",
+		Headers:               map[string]string{"Authorization": userToken(t, app, "erin")},
+		TestAppFactory:        func(testing.TB) *tests.TestApp { return app },
+		ExpectedStatus:        200,
+		ExpectedContent:       []string{`"version":2`, `"source_filename":"server.js"`, `"source_code":"console.log('hello')\n"`},
+		DisableTestAppCleanup: true,
+	}).Test(t)
+	newUser(t, app, "mallory")
+	(&tests.ApiScenario{
+		Name:                  "deployed source stays private to namespace readers",
+		Method:                http.MethodGet,
+		URL:                   "/api/services/" + svc.Id + "/deployed-source",
+		Headers:               map[string]string{"Authorization": userToken(t, app, "mallory")},
+		TestAppFactory:        func(testing.TB) *tests.TestApp { return app },
+		ExpectedStatus:        404,
+		ExpectedContent:       []string{"Service not found."},
+		DisableTestAppCleanup: true,
+	}).Test(t)
 	snap, err := snapshot(app, runner.Id)
 	if err != nil || len(snap.Releases) != 1 {
 		t.Fatalf("snapshot: %+v, %v", snap, err)
