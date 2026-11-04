@@ -8,7 +8,7 @@ import (
 
 // Volumes: persistent storage a namespace owns. A volume lives on one runner of its pool
 // (model), as a thinly provisioned ZFS dataset, and is attached to at most one service at a
-// time, mounted read-write at a path under /srv. A service with a volume runs one cell.
+// time, mounted read-write at a path under /srv. A service with a volume runs at most one cell.
 func init() {
 	m.Register(volumesUp, volumesDown)
 }

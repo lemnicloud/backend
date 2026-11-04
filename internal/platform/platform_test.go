@@ -1851,16 +1851,29 @@ func TestVolumes(t *testing.T) {
 		t.Errorf("release keep paths = %+v", snap.Releases)
 	}
 
-	// One cell only, no overlapping mounts, no shrinking.
+	// A volume-backed service can stop at zero cells, but can't scale past one.
 	svc, _ = app.FindRecordById("services", svc.Id)
 	svc.Set("cell_count", 2)
 	if err := app.Save(svc); err == nil {
 		t.Error("a service with a volume scaled to two cells")
 	}
+	svc.Set("cell_count", 0)
+	if err := app.Save(svc); err != nil {
+		t.Fatalf("scaling a service with a volume to zero: %v", err)
+	}
+	cells, _ = app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	if len(cells) != 1 || cells[0].GetString("desired_state") != "stopped" {
+		t.Fatalf("scaling to zero should stop the volume-backed cell: %+v", cells)
+	}
+	vol, _ = app.FindRecordById("volumes", vol.Id)
+	if vol.GetString("service") != svc.Id || vol.GetString("desired_state") != "present" {
+		t.Fatalf("scaling to zero changed the attached volume: %v", vol.FieldsData())
+	}
+
+	// Mounts can't overlap and volumes can't shrink.
 	if _, err := create(t, app, "volumes", map[string]any{"namespace": ns, "name": "nested", "pool": tierPool(app, tier), "size_mb": 64, "service": svc.Id, "mount_path": "uploads/thumbs"}); err == nil {
 		t.Error("a volume nested in another was attached")
 	}
-	vol, _ = app.FindRecordById("volumes", vol.Id)
 	vol.Set("size_mb", 512)
 	if err := app.Save(vol); err == nil {
 		t.Error("a volume shrank")

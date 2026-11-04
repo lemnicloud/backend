@@ -130,7 +130,7 @@ func validateVolume(app core.App, v *core.Record) error {
 		return validation.Errors{"service": validation.NewError("validation_model", "The service runs on different machines than this volume.")}
 	}
 	if svc.GetInt("cell_count") > 1 {
-		return validation.Errors{"service": validation.NewError("validation_cells", "A service with a volume runs one cell. Scale "+svc.GetString("name")+" to one cell first.")}
+		return validation.Errors{"service": validation.NewError("validation_cells", "A service with a volume runs at most one cell. Scale "+svc.GetString("name")+" to one cell first.")}
 	}
 	mountPath, msg := cleanMountPath(v.GetString("mount_path"))
 	if msg != "" {
