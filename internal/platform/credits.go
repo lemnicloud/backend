@@ -260,12 +260,7 @@ func reconcileNamespace(app core.App, namespaceID string) error {
 
 // formatCreditAmount prints stored credits the way Settings does, divided by 1,000,000.
 func formatCreditAmount(stored float64) string {
-	s := strconv.FormatFloat(stored/1000000, 'f', 6, 64)
-	s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
-	if s == "" || s == "-" || s == "-0" {
-		return "0"
-	}
-	return s
+	return strconv.FormatFloat(stored/1000000, 'f', 6, 64)
 }
 
 type creditSample struct {
