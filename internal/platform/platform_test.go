@@ -630,6 +630,16 @@ func TestCellsRollWithoutDowntime(t *testing.T) {
 	if strings.Count(string(cfg), `"@id":"http-svc-`+svc.Id+`"`) != 1 || strings.Count(string(cfg), `"@id":"https-svc-`+svc.Id+`"`) != 1 {
 		t.Error("route @ids must be unique across servers")
 	}
+	for key, value := range map[string]string{
+		"namespace_id": svc.GetString("namespace"),
+		"service_id":   svc.Id,
+		"service_name": svc.GetString("name"),
+	} {
+		marker := `"handler":"log_append","key":"` + key + `","value":"` + value + `"`
+		if got := strings.Count(string(cfg), marker); got != 2 {
+			t.Errorf("%s access-log field appears %d times, want once per HTTP server", key, got)
+		}
+	}
 }
 
 func TestCaddyAccessLogsSplitByNamespace(t *testing.T) {
@@ -704,6 +714,17 @@ func TestCaddyAccessLogsSplitByNamespace(t *testing.T) {
 	for serverName, server := range cfg.Apps.HTTP.Servers {
 		if server.Logs.DefaultLoggerName != "ns-0" || !maps.Equal(server.Logs.LoggerNames, wantHosts) {
 			t.Errorf("%s logs = default %q, hosts %v", serverName, server.Logs.DefaultLoggerName, server.Logs.LoggerNames)
+		}
+	}
+	// Services without a running cell still get their identity before Caddy emits the 503.
+	for key, value := range map[string]string{
+		"namespace_id": second.GetString("namespace"),
+		"service_id":   second.Id,
+		"service_name": second.GetString("name"),
+	} {
+		marker := `"handler":"log_append","key":"` + key + `","value":"` + value + `"`
+		if got := strings.Count(string(raw), marker); got != 2 {
+			t.Errorf("unavailable service %s access-log field appears %d times, want once per HTTP server", key, got)
 		}
 	}
 }

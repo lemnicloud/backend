@@ -377,9 +377,14 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			}
 		}
 		routes = append(routes, map[string]any{
-			"@id":      "svc-" + svc.Id,
-			"match":    []any{map[string]any{"host": []string{host}}},
-			"handle":   []any{handle},
+			"@id":   "svc-" + svc.Id,
+			"match": []any{map[string]any{"host": []string{host}}},
+			"handle": []any{
+				map[string]any{"handler": "log_append", "key": "namespace_id", "value": svc.GetString("namespace")},
+				map[string]any{"handler": "log_append", "key": "service_id", "value": svc.Id},
+				map[string]any{"handler": "log_append", "key": "service_name", "value": svc.GetString("name")},
+				handle,
+			},
 			"terminal": true,
 		})
 	}
