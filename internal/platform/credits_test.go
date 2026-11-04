@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/pocketbase/dbx"
 )
 
 func TestChargeCredits(t *testing.T) {
@@ -89,5 +92,133 @@ func TestChargeCredits(t *testing.T) {
 	}
 	if gotQuery != creditUsageQueryFor([]string{later.Id}) {
 		t.Fatalf("query at :15 = %s", gotQuery)
+	}
+}
+
+func TestServiceCreditForecast(t *testing.T) {
+	app := newApp(t)
+	user, err := newUser(t, app, "erin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", user.Id)
+	ns.Set("credits", 50000) // 5 credits
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	tier := mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "credits_per_hour": 50000})
+	same := mustCreate(t, app, "tiers", map[string]any{"name": "ax1b", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "credits_per_hour": 50000})
+	free := mustCreate(t, app, "tiers", map[string]any{"name": "free", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
+	rt := mustCreate(t, app, "runtimes", map[string]any{"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true})
+	fields := func(name, tierID string, cells int) map[string]any {
+		return map[string]any{"namespace": ns.Id, "name": name, "type": "web", "repo_url": "https://git.example.com/hello.git", "runtime": rt.Id, "entrypoint": "./bin/hello", "tier": tierID, "cell_count": cells}
+	}
+	first := mustCreate(t, app, "services", fields("one", tier.Id, 1))
+	if _, err := create(t, app, "services", fields("two", tier.Id, 1)); err == nil || !strings.Contains(err.Error(), "needs 10 credits") || !strings.Contains(err.Error(), "has 5") {
+		t.Fatalf("second service: %v", err)
+	}
+	ns.Set("credits", 1)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	first, _ = app.FindRecordById("services", first.Id)
+	first.Set("cell_count", 0)
+	if err := app.Save(first); err != nil {
+		t.Fatalf("scaling to zero while over budget: %v", err)
+	}
+	if _, err := create(t, app, "services", fields("gift", free.Id, 1)); err != nil {
+		t.Fatalf("free tier: %v", err)
+	}
+	ns.Set("credits", 50000)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	first, _ = app.FindRecordById("services", first.Id)
+	first.Set("cell_count", 1)
+	if err := app.Save(first); err != nil {
+		t.Fatal(err)
+	}
+	ns.Set("credits", 40000) // 4 credits, one service still costs 5 an hour
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	first, _ = app.FindRecordById("services", first.Id)
+	first.Set("tier", same.Id)
+	if err := app.Save(first); err == nil || !strings.Contains(err.Error(), "needs 5 credits") {
+		t.Fatalf("same price tier: %v", err)
+	}
+	first, _ = app.FindRecordById("services", first.Id)
+	first.Set("entrypoint", "./bin/other")
+	if err := app.Save(first); err != nil {
+		t.Fatalf("unrelated save: %v", err)
+	}
+}
+
+func TestCreditsStopPaidCells(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	tier, _ := app.FindRecordById("tiers", svc.GetString("tier"))
+	tier.Set("credits_per_hour", 50000)
+	if err := app.Save(tier); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	ns.Set("credits", 1)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	running := func() int {
+		t.Helper()
+		n, _ := countWhere(app, "cells", dbx.HashExp{"service": svc.Id, "desired_state": "running"})
+		return n
+	}
+	if running() != 1 {
+		t.Fatalf("cells before the stop: %d", running())
+	}
+	ns, _ = app.FindRecordById("namespaces", ns.Id)
+	ns.Set("credits", -1)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	svc, _ = app.FindRecordById("services", svc.Id)
+	if svc.GetInt("cell_count") != 1 || running() != 0 {
+		t.Fatalf("cell_count=%d running=%d", svc.GetInt("cell_count"), running())
+	}
+	// A cell marked running again is stopped by the five-minute sweep, without a balance save.
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	cells[0].Set("desired_state", "running")
+	if err := app.Save(cells[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopOverdrawnNamespaces(app); err != nil {
+		t.Fatal(err)
+	}
+	if running() != 0 {
+		t.Fatal("sweep left a paid cell running")
+	}
+	ns, _ = app.FindRecordById("namespaces", ns.Id)
+	ns.Set("credits", 0)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	if running() != 1 {
+		t.Fatalf("balance of zero should run again, running=%d", running())
+	}
+	tier, _ = app.FindRecordById("tiers", svc.GetString("tier"))
+	tier.Set("credits_per_hour", 0)
+	if err := app.Save(tier); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ = app.FindRecordById("namespaces", ns.Id)
+	ns.Set("credits", -1)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	if running() != 1 {
+		t.Fatal("a free tier should keep running")
 	}
 }

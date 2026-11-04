@@ -141,6 +141,9 @@ func (p *Platform) bindServices() {
 		if err := checkServiceLimits(e.App, r); err != nil {
 			return err
 		}
+		if err := checkServiceCredits(e.App, r); err != nil {
+			return err
+		}
 		return e.Next()
 	})
 

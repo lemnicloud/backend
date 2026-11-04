@@ -257,6 +257,13 @@ func reconcileCells(app core.App, serviceID string) error {
 		}
 
 		count := svc.GetInt("cell_count")
+		// A paid tier stops while the namespace is below zero. The cell count stays, so a
+		// later balance brings the same cells back. A free tier and a system namespace keep running.
+		if tier.GetFloat("credits_per_hour") > 0 {
+			if ns, err := tx.FindRecordById("namespaces", svc.GetString("namespace")); err == nil && ns.GetString("kind") != "system" && ns.GetFloat("credits") < 0 {
+				count = 0
+			}
+		}
 		for slot := 0; slot < count; slot++ {
 			found, blocked := false, false
 			for _, c := range cells {

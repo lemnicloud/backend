@@ -34,6 +34,8 @@ type ModelTier struct {
 	// Private networks aren't capped. Zero (left out) means no limit.
 	NetUpMbps   int `json:"net_up_mbps,omitempty"`
 	NetDownMbps int `json:"net_down_mbps,omitempty"`
+	// Price of one cell for an hour, in ten-thousandths of a credit. Zero is free.
+	CreditsPerHour float64 `json:"credits_per_hour"`
 }
 
 type ModelRuntime struct {
@@ -153,6 +155,7 @@ func ListModels(app core.App) ([]Model, error) {
 					ID: t.Id, Name: t.GetString("name"), CPU: t.GetFloat("cpu"), MemoryMB: t.GetInt("memory_mb"),
 					DiskReadMBps: t.GetInt("disk_read_mbps"), DiskWriteMBps: t.GetInt("disk_write_mbps"),
 					NetUpMbps: t.GetInt("net_up_mbps"), NetDownMbps: t.GetInt("net_down_mbps"),
+					CreditsPerHour: t.GetFloat("credits_per_hour"),
 				})
 			}
 		}
