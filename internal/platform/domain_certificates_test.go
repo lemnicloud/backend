@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tools/types"
 )
 
 // testCertificate returns a PEM chain (leaf, then CA) and the leaf's PEM key.
@@ -38,32 +37,30 @@ func testCertificate(t testing.TB, names []string, notAfter time.Time) (chain, k
 	return chain, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
 }
 
-func TestValidateDomainCertificate(t *testing.T) {
+func TestParseDomainCertificate(t *testing.T) {
 	host := "app.customer.com"
-	chain, key := testCertificate(t, []string{"*.customer.com"}, time.Now().Add(90*24*time.Hour))
-	if _, err := validateDomainCertificate(host, chain, key, false, time.Now()); err == nil {
-		t.Fatal("accepted a private CA chain as public")
+	chain, key := testCertificate(t, []string{host}, time.Now().Add(90*24*time.Hour))
+	if leaf, err := parseDomainCertificate(host, chain, key); err != nil || certificateFingerprint(leaf) == "" {
+		t.Fatalf("single-name certificate: %v", err)
 	}
-	cert, err := validateDomainCertificate(host, chain, key, true, time.Now())
-	if err != nil || cert.Trust != "private" || cert.Fingerprint == "" {
-		t.Fatalf("private CA chain: %+v, %v", cert, err)
+	// Trust and validity are not checked: an expired, privately issued certificate is accepted.
+	expired, expiredKey := testCertificate(t, []string{host}, time.Now().Add(-time.Minute))
+	if _, err := parseDomainCertificate(host, expired, expiredKey); err != nil {
+		t.Fatalf("expired certificate: %v", err)
 	}
-	if _, err := validateDomainCertificate("other.example.com", chain, key, true, time.Now()); err == nil {
-		t.Fatal("accepted a certificate for another hostname")
+	for _, names := range [][]string{{"*.customer.com"}, {"shop.customer.com", host}} {
+		multi, multiKey := testCertificate(t, names, time.Now().Add(time.Hour))
+		if _, err := parseDomainCertificate(host, multi, multiKey); err != nil {
+			t.Errorf("refused a certificate for %v: %v", names, err)
+		}
 	}
-	_, otherKey := testCertificate(t, []string{host}, time.Now().Add(time.Hour))
-	if _, err := validateDomainCertificate(host, chain, otherKey, true, time.Now()); err == nil {
+	other, otherKey := testCertificate(t, []string{"other.example.com"}, time.Now().Add(time.Hour))
+	if _, err := parseDomainCertificate(host, other, otherKey); err == nil {
+		t.Error("accepted a certificate that does not cover the domain")
+	}
+	_, mismatchedKey := testCertificate(t, []string{host}, time.Now().Add(time.Hour))
+	if _, err := parseDomainCertificate(host, chain, mismatchedKey); err == nil {
 		t.Fatal("accepted a mismatched key")
-	}
-	leafOnly := chain[:strings.Index(chain, "-----END CERTIFICATE-----")+len("-----END CERTIFICATE-----\n")]
-	if cert, err := validateDomainCertificate(host, leafOnly, key, true, time.Now()); err != nil || cert.Trust != "private" {
-		t.Fatalf("lone origin leaf: %v", err)
-	}
-	if _, err := validateDomainCertificate(host, leafOnly+leafOnly, key, true, time.Now()); err == nil {
-		t.Fatal("accepted a chain whose links don't sign each other")
-	}
-	if _, err := validateDomainCertificate(host, chain, key, true, time.Now().Add(100*24*time.Hour)); err == nil {
-		t.Fatal("accepted an expired certificate")
 	}
 }
 
@@ -123,7 +120,6 @@ func uploadTestCertificate(t testing.TB, app core.App, d *core.Record, names []s
 	d.Set("certificate_pem", chain)
 	d.Set("certificate_key_encrypted", sealed)
 	d.Set("certificate_names", names)
-	d.Set("certificate_trust", "private")
 	if err := app.Save(d); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +178,7 @@ func TestUploadedCertificateCaddyConfig(t *testing.T) {
 	})
 	other := mustCreate(t, app, "domains", map[string]any{"hostname": "shop.customer.com", "namespace": svc.GetString("namespace"), "service": shop.Id, "status": "pending"})
 	other.Set("verification_method", "txt")
-	other.Set("verified_at", types.NowDateTime())
+	other.Set("verified_at", time.Now().UTC().Format("2006-01-02 15:04:05.000Z"))
 	if err := app.Save(other); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +188,10 @@ func TestUploadedCertificateCaddyConfig(t *testing.T) {
 	if raw, err = renderCaddyConfig(app, edge); err != nil || strings.Contains(string(raw), "load_pem") {
 		t.Fatalf("overlapping certificate still loaded: %v", err)
 	}
-	if conflict := domainCertificateConflict(app, d, []string{"app.customer.com", "*.apps.example.com"}); conflict == "" {
-		t.Fatal("accepted a certificate listing platform hostnames")
+	for _, names := range [][]string{{"app.customer.com", "*.apps.example.com"}, {"apps.example.com"}} {
+		if domainCertificateConflict(app, d, names) == "" {
+			t.Errorf("accepted platform names %v", names)
+		}
 	}
+
 }

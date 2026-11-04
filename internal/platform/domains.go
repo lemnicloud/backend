@@ -494,11 +494,8 @@ func (p *Platform) checkDomainHTTPS(ctx context.Context) {
 				fresh.Set("status", "ready")
 				fresh.Set("last_error", "")
 				if uploaded && time.Until(expires) < certificateRenewAhead {
-					fresh.Set("last_error", "This uploaded certificate expires soon. Upload a replacement: uploaded certificates are not renewed automatically.")
+					fresh.Set("last_error", "This uploaded certificate expires soon or has expired. Upload a replacement: uploaded certificates are not renewed automatically.")
 				}
-			case uploaded && !time.Now().Before(expires):
-				fresh.Set("status", "attention")
-				fresh.Set("last_error", "The uploaded certificate has expired. Upload a replacement or switch to automatic HTTPS.")
 			case conflict != "":
 				fresh.Set("status", "attention")
 				fresh.Set("last_error", conflict)

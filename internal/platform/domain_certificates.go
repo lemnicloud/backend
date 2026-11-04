@@ -1,7 +1,6 @@
 package platform
 
 import (
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -11,12 +10,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,81 +32,42 @@ const (
 
 var certificateKeyMu sync.Mutex
 
-type validatedDomainCertificate struct {
-	Leaf        *x509.Certificate
-	Fingerprint string
-	Trust       string
-}
-
-// Private CA mode is explicit. It still checks the hostname, dates, EKU, key pair
-// and every supplied issuer link; readiness pins the accepted leaf.
-func validateDomainCertificate(host, certPEM, keyPEM string, allowPrivate bool, now time.Time) (*validatedDomainCertificate, error) {
+// parseDomainCertificate checks only that the certificate covers host, has no IP
+// addresses, and matches the key: Caddy rejects the whole edge config over one
+// mismatched pair. Trust, chain and dates are the user's concern.
+func parseDomainCertificate(host, certPEM, keyPEM string) (*x509.Certificate, error) {
 	if len(certPEM) > maxCertificateBytes || len(keyPEM) > maxCertificateBytes {
 		return nil, errors.New("Certificate and key files must each be at most 128 KiB.")
 	}
 	pair, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
 	if err != nil {
-		return nil, errors.New("Upload a PEM certificate chain and its matching unencrypted PEM private key.")
+		return nil, errors.New("Upload a PEM certificate and its matching unencrypted PEM private key.")
 	}
-	var certs []*x509.Certificate
-	for rest := []byte(certPEM); len(bytes.TrimSpace(rest)) > 0; {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil || block.Type != "CERTIFICATE" {
-			return nil, errors.New("The certificate file must contain only PEM certificates, leaf first.")
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, errors.New("The certificate file contains an invalid certificate.")
-		}
-		certs = append(certs, cert)
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil || leaf.VerifyHostname(host) != nil {
+		return nil, errors.New("The certificate does not cover " + host + ".")
 	}
-	if len(certs) == 0 || !bytes.Equal(pair.Certificate[0], certs[0].Raw) {
-		return nil, errors.New("Put the domain certificate first, followed by its issuer chain.")
+	if len(leaf.IPAddresses) > 0 {
+		return nil, errors.New("The certificate must not list IP addresses.")
 	}
-	leaf := certs[0]
-	if leaf.IsCA {
-		return nil, errors.New("Upload a server certificate, not a CA certificate.")
-	}
-	if err := leaf.VerifyHostname(host); err != nil {
-		return nil, errors.New("The certificate does not cover this domain.")
-	}
-	for i, c := range certs {
-		if now.Before(c.NotBefore) || !now.Before(c.NotAfter) {
-			return nil, errors.New("The certificate chain contains an expired or not-yet-valid certificate.")
-		}
-		if i+1 < len(certs) && c.CheckSignatureFrom(certs[i+1]) != nil {
-			return nil, errors.New("The certificate chain is incomplete or out of order. Upload the leaf followed by its issuing intermediates.")
+	return leaf, nil
+}
+
+// certificateNames are the names Caddy indexes a certificate under: its DNS names
+// and, although browsers ignore it, its common name.
+func certificateNames(leaf *x509.Certificate) []string {
+	var names []string
+	for _, name := range append([]string{leaf.Subject.CommonName}, leaf.DNSNames...) {
+		if name = strings.ToLower(name); name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
 		}
 	}
-	intermediates := x509.NewCertPool()
-	for _, c := range certs[1:] {
-		intermediates.AddCert(c)
-	}
-	options := x509.VerifyOptions{DNSName: host, CurrentTime: now, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	trust := "public"
-	if _, err := leaf.Verify(options); err != nil {
-		if !allowPrivate {
-			return nil, errors.New("The certificate chain is not valid for public HTTPS. Include all issuing intermediates, or select origin/private CA for a certificate intentionally outside public trust.")
-		}
-		// The last supplied certificate stands in as the root. A lone leaf, such as a
-		// Cloudflare Origin certificate, is its own root here: readiness pins it anyway.
-		roots := x509.NewCertPool()
-		roots.AddCert(certs[len(certs)-1])
-		options.Roots = roots
-		if _, err := leaf.Verify(options); err != nil {
-			return nil, errors.New("The origin/private certificate is not valid for server authentication.")
-		}
-		trust = "private"
-	}
-	sum := sha256.Sum256(leaf.Raw)
-	return &validatedDomainCertificate{Leaf: leaf, Fingerprint: hex.EncodeToString(sum[:]), Trust: trust}, nil
+	return names
 }
 
 // certificateNameCovers reports whether a certificate name (possibly a one-label
 // wildcard) matches host, following TLS hostname rules.
 func certificateNameCovers(name, host string) bool {
-	name, host = strings.ToLower(name), strings.ToLower(host)
 	if name == host {
 		return true
 	}
@@ -116,16 +76,18 @@ func certificateNameCovers(name, host string) bool {
 	return ok && parent == base
 }
 
-// Caddy caches an uploaded certificate under every name it lists and cannot keep
-// it off other hostnames. So refuse names the platform or another service serves.
+// Caddy serves a loaded certificate for any hostname it lists, unless a policy for
+// that hostname selects another. So no name may reach the platform's hostnames or a
+// hostname another service has verified. Checked at upload and at every render,
+// because another service can verify an overlapping hostname later.
 func domainCertificateConflict(app core.App, d *core.Record, names []string) string {
 	others, err := app.FindAllRecords("domains", dbx.Not(dbx.HashExp{"service": d.GetString("service")}))
 	if err != nil {
-		return "Could not check the certificate's hostnames. Try again."
+		return "Could not check the certificate's names. Try again."
 	}
 	consoleHost := configString(app, "console.host")
 	for _, name := range names {
-		if !customHostnameAllowed(app, strings.TrimPrefix(strings.ToLower(name), "*.")) || (consoleHost != "" && certificateNameCovers(name, consoleHost)) {
+		if !customHostnameAllowed(app, strings.TrimPrefix(name, "*.")) || (consoleHost != "" && certificateNameCovers(name, consoleHost)) {
 			return "The certificate also lists " + name + ", which is reserved for the platform. Upload a certificate without platform hostnames."
 		}
 		for _, other := range others {
@@ -276,18 +238,17 @@ func (p *Platform) putDomainCertificate(e *core.RequestEvent) error {
 	}
 	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 4*maxCertificateBytes)
 	var body struct {
-		Certificate    string `json:"certificate"`
-		PrivateKey     string `json:"private_key"`
-		AllowPrivateCA bool   `json:"allow_private_ca"`
+		Certificate string `json:"certificate"`
+		PrivateKey  string `json:"private_key"`
 	}
 	if err := e.BindBody(&body); err != nil {
 		return e.BadRequestError("Upload PEM files no larger than 128 KiB each.", nil)
 	}
-	cert, err := validateDomainCertificate(d.GetString("hostname"), body.Certificate, body.PrivateKey, body.AllowPrivateCA, time.Now())
+	leaf, err := parseDomainCertificate(d.GetString("hostname"), body.Certificate, body.PrivateKey)
 	if err != nil {
 		return e.BadRequestError(err.Error(), nil)
 	}
-	if conflict := domainCertificateConflict(e.App, d, cert.Leaf.DNSNames); conflict != "" {
+	if conflict := domainCertificateConflict(e.App, d, certificateNames(leaf)); conflict != "" {
 		return e.BadRequestError(conflict, nil)
 	}
 	encrypted, err := encryptDomainKey(e.App, d.Id, body.PrivateKey)
@@ -299,11 +260,10 @@ func (p *Platform) putDomainCertificate(e *core.RequestEvent) error {
 		d.Set("certificate_mode", "uploaded")
 		d.Set("certificate_pem", body.Certificate)
 		d.Set("certificate_key_encrypted", encrypted)
-		d.Set("certificate_fingerprint", cert.Fingerprint)
-		d.Set("certificate_issuer", cert.Leaf.Issuer.String())
-		d.Set("certificate_names", cert.Leaf.DNSNames)
-		d.Set("certificate_expires_at", cert.Leaf.NotAfter.UTC().Format(types.DefaultDateLayout))
-		d.Set("certificate_trust", cert.Trust)
+		d.Set("certificate_fingerprint", certificateFingerprint(leaf))
+		d.Set("certificate_issuer", leaf.Issuer.String())
+		d.Set("certificate_names", certificateNames(leaf))
+		d.Set("certificate_expires_at", leaf.NotAfter.UTC().Format(types.DefaultDateLayout))
 		resetDomainHTTPS(tx, d)
 	})
 }
@@ -317,7 +277,7 @@ func (p *Platform) automaticDomainCertificate(e *core.RequestEvent) error {
 		return e.BadRequestError("An operator must configure edge.tls_ask_url for automatic HTTPS.", nil)
 	}
 	return updateDomain(e, d.Id, func(tx core.App, d *core.Record) {
-		for _, field := range []string{"certificate_pem", "certificate_key_encrypted", "certificate_fingerprint", "certificate_issuer", "certificate_expires_at", "certificate_trust"} {
+		for _, field := range []string{"certificate_pem", "certificate_key_encrypted", "certificate_fingerprint", "certificate_issuer", "certificate_expires_at"} {
 			d.Set(field, "")
 		}
 		d.Set("certificate_names", nil)
@@ -326,35 +286,21 @@ func (p *Platform) automaticDomainCertificate(e *core.RequestEvent) error {
 	})
 }
 
-// Readiness for uploaded certificates pins the accepted leaf instead of trusting a
-// private issuer globally. Hostname and validity are still checked for every mode;
-// a chain is verified against system roots only for publicly trusted uploads.
+func certificateFingerprint(cert *x509.Certificate) string {
+	sum := sha256.Sum256(cert.Raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// Readiness for an uploaded certificate only requires the edge to serve exactly
+// that leaf, plus the binding's marker. Trust and validity are the user's concern.
 func probeUploadedDomainHTTPS(ctx context.Context, d *core.Record) error {
 	host := d.GetString("hostname")
 	config := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}
 	config.VerifyConnection = func(state tls.ConnectionState) error {
-		if len(state.PeerCertificates) == 0 {
-			return errors.New("no peer certificate")
-		}
-		leaf := state.PeerCertificates[0]
-		if sum := sha256.Sum256(leaf.Raw); hex.EncodeToString(sum[:]) != d.GetString("certificate_fingerprint") {
+		if len(state.PeerCertificates) == 0 || certificateFingerprint(state.PeerCertificates[0]) != d.GetString("certificate_fingerprint") {
 			return errors.New("edge is serving a different certificate")
 		}
-		if err := leaf.VerifyHostname(host); err != nil {
-			return err
-		}
-		if now := time.Now(); now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
-			return errors.New("certificate is not currently valid")
-		}
-		if d.GetString("certificate_trust") != "public" {
-			return nil
-		}
-		intermediates := x509.NewCertPool()
-		for _, c := range state.PeerCertificates[1:] {
-			intermediates.AddCert(c)
-		}
-		_, err := leaf.Verify(x509.VerifyOptions{DNSName: host, Intermediates: intermediates})
-		return err
+		return nil
 	}
 	transport := &http.Transport{TLSClientConfig: config, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:443")
@@ -370,7 +316,7 @@ func uploadedCertificateTLS(app core.App, domains []*core.Record) (pairs, polici
 		if d.GetString("certificate_mode") != "uploaded" {
 			continue
 		}
-		if conflict := uploadedCertificateConflict(app, d); conflict != "" {
+		if uploadedCertificateConflict(app, d) != "" {
 			continue
 		}
 		key, err := decryptDomainKey(app, d.Id, d.GetString("certificate_key_encrypted"))

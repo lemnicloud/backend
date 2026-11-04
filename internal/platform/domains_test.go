@@ -363,6 +363,6 @@ func TestDomainCaddyValidation(t *testing.T) {
 	validate()
 	d, _ = app.FindRecordById("domains", d.Id)
 	d.Set("redirect_default", true)
-	uploadTestCertificate(t, app, d, []string{"*.customer.com"})
+	uploadTestCertificate(t, app, d, []string{"app.customer.com"})
 	validate()
 }
