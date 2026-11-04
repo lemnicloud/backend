@@ -5,6 +5,7 @@ package platform
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
@@ -19,6 +20,10 @@ type Platform struct {
 
 	// Serializes Grafana setup, so two first visits don't both create a namespace's org.
 	monitoringMu sync.Mutex
+
+	// Series that recently had cells, kept at 0 for serviceCellZeroFor after they drop off.
+	cellSeriesMu   sync.Mutex
+	cellSeriesSeen map[serviceCellSeries]time.Time
 }
 
 // Register binds every hook and route to app.
@@ -51,6 +56,7 @@ func Register(app core.App) *Platform {
 		se.Router.DELETE("/api/services/{id}/domains/{domain}/certificate", requireVerified(p.automaticDomainCertificate)).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/domains/{domain}/check", requireVerified(p.checkDomain)).Bind(apis.RequireAuth("users"))
 		se.Router.DELETE("/api/services/{id}/domains/{domain}", requireVerified(p.deleteDomain)).Bind(apis.RequireAuth("users"))
+		se.Router.GET("/metrics", p.serviceCellsMetric)
 		se.Router.GET("/api/platform/info", p.info).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/env", requireVerified(p.putEnv)).Bind(apis.RequireAuth("users"))
