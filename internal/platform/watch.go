@@ -142,13 +142,20 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 			for _, m := range mounts {
 				keep = append(keep, m.Path)
 			}
+			account := 0
+			if ns, err := tx.FindRecordById("namespaces", svc.GetString("namespace")); err == nil {
+				account = ns.GetInt("logs_account_id")
+			}
 			release := api.Release{
-				ID:        r.Id,
-				ServiceID: svc.Id,
-				RepoURL:   svc.GetString("repo_url"),
-				Ref:       r.GetString("ref"),
-				Status:    r.GetString("status"),
-				KeepPaths: keep,
+				ID:           r.Id,
+				ServiceID:    svc.Id,
+				ServiceName:  svc.GetString("name"),
+				NamespaceID:  svc.GetString("namespace"),
+				LogAccountID: account,
+				RepoURL:      svc.GetString("repo_url"),
+				Ref:          r.GetString("ref"),
+				Status:       r.GetString("status"),
+				KeepPaths:    keep,
 			}
 			if script := r.GetString("build_script"); script != "" {
 				if err := withBuild(tx, &release, svc, r, script); err != nil {

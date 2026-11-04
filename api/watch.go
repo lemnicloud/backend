@@ -113,11 +113,16 @@ type RuntimeVersion struct {
 
 // Release is a deploy assigned to this runner to check out.
 type Release struct {
-	ID        string `json:"id"`
-	ServiceID string `json:"service_id"`
-	RepoURL   string `json:"repo_url"`
-	Ref       string `json:"ref"`
-	Status    string `json:"status"`
+	ID          string `json:"id"`
+	ServiceID   string `json:"service_id"`
+	ServiceName string `json:"service_name,omitempty"`
+	NamespaceID string `json:"namespace_id,omitempty"`
+	// VictoriaLogs AccountID for this service's namespace. ProjectID is 0.
+	// 0 means the namespace has none. Build output uses it. Runtime builds do not.
+	LogAccountID int    `json:"log_account_id,omitempty"`
+	RepoURL      string `json:"repo_url"`
+	Ref          string `json:"ref"`
+	Status       string `json:"status"`
 	// Volume mount points in the checkout: kept by git clean, and never tracked files.
 	KeepPaths []string `json:"keep_paths,omitempty"`
 	// Set when the service has a build script: run after the checkout, as svc, in a

@@ -1,7 +1,11 @@
 package platform
 
 import (
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,5 +56,39 @@ func TestLogAccountIsAssignedOnce(t *testing.T) {
 	first, _ = app.FindRecordById("namespaces", first.Id)
 	if first.GetInt("logs_account_id") != kept || first.GetString("display_name") != "renamed" {
 		t.Fatalf("account=%d name=%q", first.GetInt("logs_account_id"), first.GetString("display_name"))
+	}
+}
+
+func TestReleaseBuildLogReadsTheNamespaceTenant(t *testing.T) {
+	var gotAccount, gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAccount = r.Header.Get("AccountID")
+		if r.Header.Get("ProjectID") != "0" {
+			t.Errorf("ProjectID = %q", r.Header.Get("ProjectID"))
+		}
+		body, _ := io.ReadAll(r.Body)
+		values, _ := url.ParseQuery(string(body))
+		gotQuery = values.Get("query")
+		fmt.Fprintln(w, `{"_time":"2026-11-04T00:00:02Z","_msg":"second"}`)
+		fmt.Fprintln(w, `{"_time":"2026-11-04T00:00:01Z","_msg":"first"}`)
+	}))
+	defer srv.Close()
+
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	if _, err := create(t, app, "platform_config", map[string]any{"key": logsVictoriaURLKey, "scope": "global", "value": srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	(&tests.ApiScenario{
+		Name: "read a release build log", Method: http.MethodGet,
+		URL:                   "/api/services/" + svc.Id + "/releases/" + rel.Id + "/build-log",
+		Headers:               map[string]string{"Authorization": userToken(t, app, "erin")},
+		ExpectedStatus:        http.StatusOK,
+		ExpectedContent:       []string{`"log":"first\nsecond"`},
+		DisableTestAppCleanup: true, TestAppFactory: func(testing.TB) *tests.TestApp { return app },
+	}).Test(t)
+	if gotAccount != strconv.Itoa(ns.GetInt("logs_account_id")) || !strings.Contains(gotQuery, `release_id:="`+rel.Id+`"`) || !strings.Contains(gotQuery, `source:="build"`) {
+		t.Fatalf("account=%s query=%s", gotAccount, gotQuery)
 	}
 }

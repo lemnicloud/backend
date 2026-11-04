@@ -1936,8 +1936,9 @@ func TestBuilds(t *testing.T) {
 		t.Fatalf("releases = %d", len(snap.Releases))
 	}
 	r := snap.Releases[0]
+	nsRec, _ := app.FindRecordById("namespaces", ns)
 	if r.BuildScript != "npm ci\nnpm run build" || r.RootDir != "web" || r.RuntimeVersion == "" || r.BuildEnv["PORT"] != "3000" || r.BuildEnv["GREETING"] != "from the runtime" ||
-		!strings.Contains(string(r.BuildResources), `"memory_mb":256`) {
+		!strings.Contains(string(r.BuildResources), `"memory_mb":256`) || r.LogAccountID != nsRec.GetInt("logs_account_id") || r.NamespaceID != ns || r.ServiceName != "hello" {
 		t.Errorf("release build = %+v", r)
 	}
 

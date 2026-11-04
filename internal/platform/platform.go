@@ -42,6 +42,7 @@ func Register(app core.App) *Platform {
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		se.Router.POST("/api/services/{id}/deploy", requireVerified(p.deploy)).Bind(apis.RequireAuth("users"))
+		se.Router.GET("/api/services/{id}/releases/{release}/build-log", p.releaseBuildLog).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/domains", requireVerified(p.createDomain)).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/domains/{domain}/verification", requireVerified(p.setDomainVerification)).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/domains/{domain}/redirect", requireVerified(p.setDomainRedirect)).Bind(apis.RequireAuth("users"))
