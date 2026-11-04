@@ -1,0 +1,41 @@
+# make: cross-compile for the FreeBSD host. make deploy: back up, install the
+# binary and this repo's playbook, run the playbook. Steps: docs/deploy.md.
+HOST   ?= edge.lemniskett.moe
+GOOS   ?= freebsd
+GOARCH ?= amd64
+APP    ?= /data/srv/apps/angelcloud-backend.service
+BIN    := angelcloud-backend
+TMP    := /tmp/angelcloud-backend-deploy
+
+.PHONY: all deploy
+
+all:
+	GOOS=$(GOOS) GOARCH=$(GOARCH) CGO_ENABLED=0 go build -o $(BIN) .
+
+deploy: all
+	ssh $(HOST) 'rm -rf $(TMP) && mkdir -m 0700 $(TMP)'
+	scp -q $(BIN) deploy/angelcloud-backend.service/ansible.yaml $(HOST):$(TMP)/
+	printf '%s\n' "$$REMOTE" | ssh $(HOST) 'sudo sh -s'
+
+define REMOTE
+set -eu
+A=$(APP)
+K=$$A/data/backup-$$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p -m 0700 "$$K"
+bk() { [ ! -e "$$1" ] || cp -p "$$1" "$$K/"; }
+bk "$$A/bin/$(BIN)"
+bk "$$A/ansible.yaml"
+sqlite3 "$$A/data/pb/data.db" ".backup '$$K/data.db'"
+bk "$$A/data/pb/domain-certificate.key"
+echo "backup: $$K"
+install -m 0755 -o root -g wheel $(TMP)/$(BIN) "$$A/bin/$(BIN)"
+install -m 0644 -o root -g wheel $(TMP)/ansible.yaml "$$A/ansible.yaml"
+rm -rf $(TMP)
+cd "$$A"
+ansible-playbook ansible.yaml
+service angelcloud_backend status
+i=0
+until fetch -qo - http://127.0.0.1:3000/api/health; do i=$$((i + 1)); [ $$i -lt 30 ] || exit 1; sleep 1; done
+echo
+endef
+export REMOTE
