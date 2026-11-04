@@ -6,7 +6,9 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
+	"angelcloud/backend/api"
 	"github.com/pocketbase/dbx"
 	validation "github.com/pocketbase/ozzo-validation/v4"
 	"github.com/pocketbase/pocketbase/core"
@@ -50,6 +52,14 @@ type Usage struct {
 	CreditsPerHour float64 `json:"credits_per_hour"`
 	// RepoMB is how much repository disk the namespace uses, rounded up to the next MB.
 	RepoMB int `json:"repo_mb"`
+	// Repos is each service's repository disk, in bytes. A service with none is omitted.
+	Repos []ServiceRepo `json:"repos,omitempty"`
+}
+
+// ServiceRepo is one service's repository disk, summed across runners.
+type ServiceRepo struct {
+	ServiceID string `json:"service_id"`
+	Bytes     int64  `json:"bytes"`
 }
 
 const (
@@ -220,32 +230,66 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 		return u, err
 	}
 	u.CPU, u.MemoryMB, u.StorageMB, u.Networks, u.CreditsPerHour = compute.CPU, compute.Memory, storage.MB, int(networks), compute.Credits
-	u.RepoMB, err = namespaceRepoMB(app, namespaceID)
+	u.RepoMB, u.Repos, err = namespaceRepoUsage(app, namespaceID)
 	return u, err
 }
 
-// namespaceRepoMB sums the repository bytes runners have reported for one namespace,
-// skipping dead runners, and rounds up to the next MB.
-func namespaceRepoMB(app core.App, namespaceID string) (int, error) {
+// namespaceRepoUsage sums repository bytes runners have reported for one namespace,
+// skipping dead runners. The total is rounded up to the next MB. Each service's bytes
+// stay exact.
+func namespaceRepoUsage(app core.App, namespaceID string) (int, []ServiceRepo, error) {
 	runners, err := app.FindAllRecords("runners")
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	var bytes int64
+	perService := map[string]int64{}
 	for _, r := range runners {
 		if r.GetString("status") == "dead" {
 			continue
 		}
-		var usage map[string]int64
-		if err := r.UnmarshalJSONField("repo_usage", &usage); err != nil {
+		disk, ok := decodeRepoUsage(r)[namespaceID]
+		if !ok {
 			continue
 		}
-		bytes += usage[namespaceID]
+		bytes += disk.Used
+		for id, n := range disk.Services {
+			perService[id] += n
+		}
 	}
+	var repos []ServiceRepo
+	for id, n := range perService {
+		if n > 0 {
+			repos = append(repos, ServiceRepo{ServiceID: id, Bytes: n})
+		}
+	}
+	slices.SortFunc(repos, func(a, b ServiceRepo) int { return strings.Compare(a.ServiceID, b.ServiceID) })
 	if bytes <= 0 {
-		return 0, nil
+		return 0, repos, nil
 	}
-	return int((bytes + (1 << 20) - 1) >> 20), nil
+	return int((bytes + (1 << 20) - 1) >> 20), repos, nil
+}
+
+// decodeRepoUsage reads a runner's repo_usage. A plain number is an older report that
+// only had the namespace total.
+func decodeRepoUsage(r *core.Record) map[string]api.RepoDisk {
+	var raw map[string]json.RawMessage
+	if err := r.UnmarshalJSONField("repo_usage", &raw); err != nil {
+		return nil
+	}
+	out := map[string]api.RepoDisk{}
+	for id, body := range raw {
+		var disk api.RepoDisk
+		if json.Unmarshal(body, &disk) == nil && (disk.Used > 0 || len(disk.Services) > 0) {
+			out[id] = disk
+			continue
+		}
+		var n int64
+		if json.Unmarshal(body, &n) == nil {
+			out[id] = api.RepoDisk{Used: n}
+		}
+	}
+	return out
 }
 
 // serviceAllocation is the CPU and memory a service takes from its namespace.

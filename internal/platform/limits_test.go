@@ -625,7 +625,15 @@ func TestRepoQuota(t *testing.T) {
 	if err := app.Save(runner); err != nil {
 		t.Fatal(err)
 	}
-	if u, err := namespaceUsage(app, ns.Id, "", ""); err != nil || u.RepoMB != 2 {
+	if u, err := namespaceUsage(app, ns.Id, "", ""); err != nil || u.RepoMB != 2 || len(u.Repos) != 0 {
+		t.Fatalf("old repo usage = %+v, %v", u, err)
+	}
+	runner.Set("repo_usage", map[string]any{ns.Id: map[string]any{"used": 1500000, "services": map[string]int64{svc.Id: 1400000}}})
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	u, err := namespaceUsage(app, ns.Id, "", "")
+	if err != nil || u.RepoMB != 2 || len(u.Repos) != 1 || u.Repos[0].ServiceID != svc.Id || u.Repos[0].Bytes != 1400000 {
 		t.Fatalf("repo usage = %+v, %v", u, err)
 	}
 	runner.Set("status", "dead")

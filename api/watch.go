@@ -26,9 +26,17 @@ type RegisterResponse struct {
 // Heartbeat is sent periodically by every runner.
 type Heartbeat struct {
 	AppliedRevision int64 `json:"applied_revision"`
-	// RepoUsage is zfs used, in bytes, of repos/<namespace> on this runner, plus any
-	// checkout still at the old repos/<service> path. Omitted until the runner has measured.
-	RepoUsage map[string]int64 `json:"repo_usage,omitempty"`
+	// RepoUsage is repository disk on this runner, keyed by namespace id.
+	// Omitted until the runner has measured.
+	RepoUsage map[string]RepoDisk `json:"repo_usage,omitempty"`
+}
+
+// RepoDisk is one namespace's repository disk on a runner.
+// Used is repos/<namespace> plus a checkout still at the old repos/<service> path.
+// Services is zfs used of repos/<namespace>/<service>, including its git store and release trees.
+type RepoDisk struct {
+	Used     int64            `json:"used"`
+	Services map[string]int64 `json:"services,omitempty"`
 }
 
 // WatchResponse is the full desired state for one runner at one revision.
