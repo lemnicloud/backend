@@ -615,13 +615,12 @@ func TestCellsRollWithoutDowntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	nsRecord, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
-	accessLogger := fmt.Sprintf("ns-%d", nsRecord.GetInt("logs_account_id"))
 	for _, want := range []string{
 		`"` + serviceHost("hello", slugOf(t, app, svc.GetString("namespace")), "192-168-64-10.sslip.io") + `"`,
 		`"dial":"100.96.1.9:3000"`, `"listen":"127.0.0.1:2019"`, `":443"`, `"module":"internal"`,
 		`"X-Angel-Service-Name":["hello"]`, `"X-Angel-Service-Id":["` + svc.Id + `"]`,
-		`"filename":"{env.ANGEL_CADDY_LOG_DIR}/caddy-` + accessLogger + `.log"`,
-		`"include":["http.log.access.` + accessLogger + `"]`, `"default_logger_name":"ns-0"`,
+		`"filename":"{env.ANGEL_CADDY_LOG_DIR}/caddy-access.log"`,
+		`"include":["http.log.access"]`,
 	} {
 		if !strings.Contains(string(cfg), want) {
 			t.Errorf("caddy config is missing %s", want)
@@ -631,9 +630,10 @@ func TestCellsRollWithoutDowntime(t *testing.T) {
 		t.Error("route @ids must be unique across servers")
 	}
 	for key, value := range map[string]string{
-		"namespace_id": svc.GetString("namespace"),
-		"service_id":   svc.Id,
-		"service_name": svc.GetString("name"),
+		"logs_account_id": fmt.Sprint(nsRecord.GetInt("logs_account_id")),
+		"namespace_id":    svc.GetString("namespace"),
+		"service_id":      svc.Id,
+		"service_name":    svc.GetString("name"),
 	} {
 		marker := `"handler":"log_append","key":"` + key + `","value":"` + value + `"`
 		if got := strings.Count(string(cfg), marker); got != 2 {
@@ -642,7 +642,7 @@ func TestCellsRollWithoutDowntime(t *testing.T) {
 	}
 }
 
-func TestCaddyAccessLogsSplitByNamespace(t *testing.T) {
+func TestCaddyAccessLogsCentralized(t *testing.T) {
 	app := newApp(t)
 	first, _, _ := deployFixture(t, app, 1)
 	firstNS, _ := app.FindRecordById("namespaces", first.GetString("namespace"))
@@ -652,7 +652,7 @@ func TestCaddyAccessLogsSplitByNamespace(t *testing.T) {
 		"namespace": secondNS.Id, "name": "second", "type": "web", "repo_url": "https://git.example.com/second.git",
 		"runtime": first.GetString("runtime"), "entrypoint": "./second", "tier": first.GetString("tier"),
 	})
-	sameAccount := mustCreate(t, app, "services", map[string]any{
+	mustCreate(t, app, "services", map[string]any{
 		"namespace": firstNS.Id, "name": "sibling", "type": "web", "repo_url": "https://git.example.com/sibling.git",
 		"runtime": first.GetString("runtime"), "entrypoint": "./sibling", "tier": first.GetString("tier"),
 	})
@@ -690,42 +690,38 @@ func TestCaddyAccessLogsSplitByNamespace(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Logging.Logs) != 4 { // default, ns-0 and the two active namespace accounts
+	if len(cfg.Logging.Logs) != 2 { // process/admin output and one centralized access file
 		t.Fatalf("logs = %v", cfg.Logging.Logs)
 	}
 	if got := cfg.Logging.Logs["default"].Exclude; len(got) != 1 || got[0] != "http.log.access" {
 		t.Fatalf("default excludes = %v", got)
 	}
-	for _, account := range []int{0, firstNS.GetInt("logs_account_id"), secondNS.GetInt("logs_account_id")} {
-		name := fmt.Sprintf("ns-%d", account)
-		log, ok := cfg.Logging.Logs[name]
-		if !ok || len(log.Include) != 1 || log.Include[0] != "http.log.access."+name ||
-			log.Writer.Output != "file" ||
-			log.Writer.Filename != fmt.Sprintf("{env.ANGEL_CADDY_LOG_DIR}/caddy-%s.log", name) ||
-			log.Writer.Roll == nil || *log.Writer.Roll {
-			t.Errorf("%s log = %+v", name, log)
-		}
-	}
-	wantHosts := map[string]string{
-		serviceHost(first.GetString("name"), firstNS.GetString("slug"), "apps.example"):       fmt.Sprintf("ns-%d", firstNS.GetInt("logs_account_id")),
-		serviceHost(sameAccount.GetString("name"), firstNS.GetString("slug"), "apps.example"): fmt.Sprintf("ns-%d", firstNS.GetInt("logs_account_id")),
-		serviceHost(second.GetString("name"), secondNS.GetString("slug"), "apps.example"):     fmt.Sprintf("ns-%d", secondNS.GetInt("logs_account_id")),
+	log, ok := cfg.Logging.Logs["access"]
+	if !ok || len(log.Include) != 1 || log.Include[0] != "http.log.access" ||
+		log.Writer.Output != "file" ||
+		log.Writer.Filename != "{env.ANGEL_CADDY_LOG_DIR}/caddy-access.log" ||
+		log.Writer.Roll == nil || *log.Writer.Roll {
+		t.Errorf("access log = %+v", log)
 	}
 	for serverName, server := range cfg.Apps.HTTP.Servers {
-		if server.Logs.DefaultLoggerName != "ns-0" || !maps.Equal(server.Logs.LoggerNames, wantHosts) {
+		if server.Logs.DefaultLoggerName != "" || len(server.Logs.LoggerNames) != 0 {
 			t.Errorf("%s logs = default %q, hosts %v", serverName, server.Logs.DefaultLoggerName, server.Logs.LoggerNames)
 		}
 	}
 	// Services without a running cell still get their identity before Caddy emits the 503.
 	for key, value := range map[string]string{
-		"namespace_id": second.GetString("namespace"),
-		"service_id":   second.Id,
-		"service_name": second.GetString("name"),
+		"logs_account_id": fmt.Sprint(secondNS.GetInt("logs_account_id")),
+		"namespace_id":    second.GetString("namespace"),
+		"service_id":      second.Id,
+		"service_name":    second.GetString("name"),
 	} {
 		marker := `"handler":"log_append","key":"` + key + `","value":"` + value + `"`
 		if got := strings.Count(string(raw), marker); got != 2 {
 			t.Errorf("unavailable service %s access-log field appears %d times, want once per HTTP server", key, got)
 		}
+	}
+	if got := strings.Count(string(raw), `"handler":"log_append","key":"logs_account_id","value":"0"`); got != 2 {
+		t.Errorf("platform access-log account field appears %d times, want once per HTTP server", got)
 	}
 }
 

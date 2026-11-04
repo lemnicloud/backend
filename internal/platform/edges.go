@@ -310,30 +310,19 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	for _, ns := range namespaces {
 		namespaceByID[ns.Id] = namespaceInfo{slug: ns.GetString("slug"), logsAccount: ns.GetInt("logs_account_id")}
 	}
-	loggerNames := map[string]string{}
 	accessLogs := map[string]any{
-		// Runtime and admin logs stay in Caddy's process log; access logs go only to
-		// the namespace files below.
+		// Runtime and admin logs stay in Caddy's process log; every access record goes
+		// to one structured file and carries its account as a field instead.
 		"default": map[string]any{"exclude": []string{"http.log.access"}},
+		"access": map[string]any{
+			"include": []string{"http.log.access"},
+			"writer": map[string]any{
+				"output":   "file",
+				"filename": caddyLogDir + "/caddy-access.log",
+				"roll":     false,
+			},
+		},
 	}
-	addAccessLog := func(account int) string {
-		if account < 1 {
-			account = 0
-		}
-		name := fmt.Sprintf("ns-%d", account)
-		if _, exists := accessLogs[name]; !exists {
-			accessLogs[name] = map[string]any{
-				"include": []string{"http.log.access." + name},
-				"writer": map[string]any{
-					"output":   "file",
-					"filename": fmt.Sprintf("%s/caddy-ns-%d.log", caddyLogDir, account),
-					"roll":     false,
-				},
-			}
-		}
-		return name
-	}
-	defaultAccessLogger := addAccessLog(0)
 	for _, svc := range services {
 		// Route to every cell its runner reports running and healthy, old or new release:
 		// during a rollout both serve until the old ones are stopped.
@@ -353,7 +342,6 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			return nil, fmt.Errorf("service %s has no namespace", svc.GetString("name"))
 		}
 		host := serviceHost(svc.GetString("name"), ns.slug, domain)
-		loggerNames[host] = addAccessLog(ns.logsAccount)
 		var handle map[string]any
 		if len(upstreams) == 0 {
 			handle = map[string]any{"handler": "static_response", "status_code": 503, "body": "service not running\n"}
@@ -380,6 +368,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			"@id":   "svc-" + svc.Id,
 			"match": []any{map[string]any{"host": []string{host}}},
 			"handle": []any{
+				map[string]any{"handler": "log_append", "key": "logs_account_id", "value": fmt.Sprint(ns.logsAccount)},
 				map[string]any{"handler": "log_append", "key": "namespace_id", "value": svc.GetString("namespace")},
 				map[string]any{"handler": "log_append", "key": "service_id", "value": svc.Id},
 				map[string]any{"handler": "log_append", "key": "service_name", "value": svc.GetString("name")},
@@ -392,9 +381,12 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	consoleHost := configString(app, "console.host")
 	if upstream := edge.GetString("console_upstream"); consoleHost != "" && upstream != "" {
 		routes = append([]any{map[string]any{
-			"@id":      "console",
-			"match":    []any{map[string]any{"host": []string{consoleHost}}},
-			"handle":   []any{map[string]any{"handler": "reverse_proxy", "upstreams": []any{map[string]string{"dial": upstream}}}},
+			"@id":   "console",
+			"match": []any{map[string]any{"host": []string{consoleHost}}},
+			"handle": []any{
+				map[string]any{"handler": "log_append", "key": "logs_account_id", "value": "0"},
+				map[string]any{"handler": "reverse_proxy", "upstreams": []any{map[string]string{"dial": upstream}}},
+			},
 			"terminal": true,
 		}}, routes...)
 	}
@@ -408,13 +400,13 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	}
 
 	notFound := map[string]any{
-		"handle": []any{map[string]any{"handler": "static_response", "status_code": 404, "body": "no such service\n"}},
+		"handle": []any{
+			map[string]any{"handler": "log_append", "key": "logs_account_id", "value": "0"},
+			map[string]any{"handler": "static_response", "status_code": 404, "body": "no such service\n"},
+		},
 	}
 
-	serverLogs := map[string]any{
-		"default_logger_name": defaultAccessLogger,
-		"logger_names":        loggerNames,
-	}
+	serverLogs := map[string]any{}
 	servers := map[string]any{
 		// Plain HTTP on :80 serves the same routes, for clients that don't trust the internal CA.
 		"http": map[string]any{
