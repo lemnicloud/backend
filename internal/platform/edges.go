@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -25,8 +26,21 @@ var (
 	errNoRelease = errors.New("no ready release")
 )
 
-// How often every edge is re-pushed even without a revision change, to undo drift.
+// How often every edge is checked even without a revision change, to undo drift.
 const edgeResync = 30 * time.Second
+
+var (
+	edgePlatformConfigKeys = []string{"services.domain", "console.host", "edge.tls_ask_url", "edge.tls_issuer"}
+	edgeConfigFields       = map[string][]string{
+		"edges": {
+			"admin_url", "admin_block", "tls_certificate", "tls_key", "trusted_proxies",
+			"client_ip_header", "console_upstream", "tls_dns_provider", "acme_email",
+		},
+		"services":   {"namespace", "name", "type", "port"},
+		"cells":      {"service", "desired_state", "actual_state", "ip", "ready_at"},
+		"namespaces": {"slug"},
+	}
+)
 
 func (p *Platform) bindEdges() {
 	// Credentials for the DNS challenge live on the edge host, never in the database: any
@@ -50,6 +64,73 @@ func (p *Platform) bindEdges() {
 		}
 		return e.Next()
 	})
+
+	// Runner watches and edge reconciliation have different wake-up conditions. In
+	// particular, a runner heartbeat must not cause Caddy's unchanged config to be checked.
+	createdOrDeleted := func(e *core.RecordEvent) error {
+		if edgeRecordAffectsConfig(e.App, e.Record) {
+			p.edgeNotifier.notify()
+		}
+		return e.Next()
+	}
+	updated := func(e *core.RecordEvent) error {
+		if edgeRecordAffectsConfig(e.App, e.Record) && edgeConfigChanged(e.Record) {
+			p.edgeNotifier.notify()
+		}
+		return e.Next()
+	}
+	collections := []string{"platform_config", "edges", "services", "cells", "namespaces"}
+	p.app.OnRecordAfterCreateSuccess(collections...).BindFunc(createdOrDeleted)
+	p.app.OnRecordAfterDeleteSuccess(collections...).BindFunc(createdOrDeleted)
+	p.app.OnRecordAfterUpdateSuccess(collections...).BindFunc(updated)
+}
+
+func edgeRecordAffectsConfig(app core.App, r *core.Record) bool {
+	orig := r.Original()
+	switch r.Collection().Name {
+	case "platform_config":
+		return edgePlatformConfigRecord(r) || edgePlatformConfigRecord(orig)
+	case "edges", "namespaces":
+		return true
+	case "services":
+		return r.GetString("type") == "web" || (orig != nil && orig.GetString("type") == "web")
+	case "cells":
+		serviceIDs := []string{r.GetString("service")}
+		if orig != nil {
+			serviceIDs = append(serviceIDs, orig.GetString("service"))
+		}
+		for _, id := range serviceIDs {
+			svc, err := app.FindRecordById("services", id)
+			if err != nil || svc.GetString("type") == "web" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func edgePlatformConfigRecord(r *core.Record) bool {
+	return r != nil && r.GetString("scope") == "global" && slices.Contains(edgePlatformConfigKeys, r.GetString("key"))
+}
+
+func edgeConfigChanged(r *core.Record) bool {
+	if r.Collection().Name == "platform_config" {
+		return fieldsChanged(r, "key", "scope", "value")
+	}
+	return fieldsChanged(r, edgeConfigFields[r.Collection().Name]...)
+}
+
+func fieldsChanged(r *core.Record, fields ...string) bool {
+	orig := r.Original()
+	if orig == nil {
+		return true
+	}
+	for _, field := range fields {
+		if fmt.Sprint(orig.Get(field)) != fmt.Sprint(r.Get(field)) {
+			return true
+		}
+	}
+	return false
 }
 
 // info gives the console what it needs to show service URLs.
@@ -70,13 +151,13 @@ func (p *Platform) tlsAsk(e *core.RequestEvent) error {
 	return e.NoContent(200)
 }
 
-// runEdgeReconciler pushes the rendered Caddy config to every registered edge whenever
-// the revision changes, and every edgeResync regardless.
+// runEdgeReconciler checks every registered edge when its rendered config may have changed,
+// and every edgeResync to repair out-of-band drift.
 func (p *Platform) runEdgeReconciler(ctx context.Context) {
 	ticker := time.NewTicker(edgeResync)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		changed := p.notifier.wait()
+		changed := p.edgeNotifier.wait()
 		p.reconcileEdges(ctx)
 		select {
 		case <-ctx.Done():
@@ -99,10 +180,10 @@ func (p *Platform) reconcileEdges(ctx context.Context) {
 		rev, _ := CurrentRevision(p.app)
 		cfg, err := renderCaddyConfig(p.app, edge)
 		if err == nil {
-			err = loadCaddyConfig(ctx, edge.GetString("admin_url"), cfg)
+			_, err = syncCaddyConfig(ctx, edge.GetString("admin_url"), cfg)
 		}
 		if err != nil {
-			p.app.Logger().Warn("pushing edge config", "edge", edge.GetString("name"), "error", err)
+			p.app.Logger().Warn("reconciling edge config", "edge", edge.GetString("name"), "error", err)
 		}
 		if serr := recordEdgeStatus(p.app, edge.Id, rev, err); serr != nil {
 			p.app.Logger().Warn("recording edge status", "edge", edge.GetString("name"), "error", serr)
@@ -124,34 +205,79 @@ func recordEdgeStatus(app core.App, id string, rev int64, pushErr error) error {
 	return err
 }
 
-// loadCaddyConfig replaces Caddy's whole config through its admin API.
+// syncCaddyConfig compares Caddy's active JSON config with the rendered config and replaces
+// it only when they differ. The bool reports whether /load was called.
 // v0 only talks plain HTTP to an admin endpoint on the same host; remote admin
 // with mutual TLS (docs/architecture.md) comes with multi-host edges.
-func loadCaddyConfig(ctx context.Context, adminURL string, cfg []byte) error {
+func syncCaddyConfig(ctx context.Context, adminURL string, cfg []byte) (bool, error) {
 	u, err := url.Parse(adminURL)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if ip := net.ParseIP(u.Hostname()); u.Scheme != "http" || ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("admin URL %q: only http://127.0.0.1 style loopback admin endpoints are supported in v0", adminURL)
+		return false, fmt.Errorf("admin URL %q: only http://127.0.0.1 style loopback admin endpoints are supported in v0", adminURL)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(adminURL, "/")+"/load", bytes.NewReader(cfg))
+	base := strings.TrimRight(adminURL, "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/config/", nil)
 	if err != nil {
-		return err
+		return false, err
 	}
-	req.Header.Set("Content-Type", "application/json")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return false, err
+	}
+	const maxConfigSize = 16 << 20
+	current, readErr := io.ReadAll(io.LimitReader(res.Body, maxConfigSize+1))
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		body := current
+		if len(body) > 2048 {
+			body = body[:2048]
+		}
+		return false, fmt.Errorf("caddy GET /config/: %s: %s", res.Status, strings.TrimSpace(string(body)))
+	}
+	if readErr != nil {
+		return false, fmt.Errorf("caddy GET /config/: %w", readErr)
+	}
+	if len(current) > maxConfigSize {
+		return false, fmt.Errorf("caddy GET /config/: active config exceeds %d bytes", maxConfigSize)
+	}
+	equal, err := equalJSON(current, cfg)
+	if err != nil {
+		return false, fmt.Errorf("caddy GET /config/: %w", err)
+	}
+	if equal {
+		return false, nil
+	}
+
+	req, err = http.NewRequestWithContext(ctx, http.MethodPost, base+"/load", bytes.NewReader(cfg))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		return false, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
-		return fmt.Errorf("caddy /load: %s: %s", res.Status, strings.TrimSpace(string(body)))
+		return false, fmt.Errorf("caddy /load: %s: %s", res.Status, strings.TrimSpace(string(body)))
 	}
-	return nil
+	return true, nil
+}
+
+func equalJSON(a, b []byte) (bool, error) {
+	var av, bv any
+	if err := json.Unmarshal(a, &av); err != nil {
+		return false, fmt.Errorf("invalid active JSON: %w", err)
+	}
+	if err := json.Unmarshal(b, &bv); err != nil {
+		return false, fmt.Errorf("invalid rendered JSON: %w", err)
+	}
+	return reflect.DeepEqual(av, bv), nil
 }
 
 // renderCaddyConfig builds an edge's full Caddy JSON config from desired state.

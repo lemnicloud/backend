@@ -1482,7 +1482,7 @@ func TestEdgeStatusDoesNotWakeReconciler(t *testing.T) {
 	t.Cleanup(app.Cleanup)
 	p := Register(app)
 	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge1", "admin_url": "http://127.0.0.1:2019"})
-	woke := p.notifier.wait()
+	woke := p.edgeNotifier.wait()
 	if err := recordEdgeStatus(app, edge.Id, 7, nil); err != nil {
 		t.Fatal(err)
 	}

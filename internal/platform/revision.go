@@ -20,8 +20,8 @@ var watchedCollections = []string{
 var revisionIgnoredFields = map[string][]string{
 	"runners": {"last_heartbeat", "applied_revision", "status"},
 	"edges":   {"applied_revision", "last_contact", "last_error"},
-	// What a runner reports about a cell. The edge reconciler still wakes on these
-	// (every committed change notifies), but runners don't get a new revision.
+	// What a runner reports about a cell. The edge reconciler separately watches the
+	// routing fields among these, but runners don't get a new revision.
 	"cells": {"actual_state", "ip", "ready_at", "restarts", "last_exit_reason"},
 	// What a runner reports about a volume.
 	"volumes": {"status", "used_bytes", "last_error"},

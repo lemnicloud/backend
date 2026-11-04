@@ -12,9 +12,10 @@ import (
 
 // Platform carries state shared by hooks and handlers.
 type Platform struct {
-	app      core.App
-	notifier *notifier
-	shells   *shellHub
+	app          core.App
+	notifier     *notifier
+	edgeNotifier *notifier
+	shells       *shellHub
 
 	// Serializes Grafana setup, so two first visits don't both create a namespace's org.
 	monitoringMu sync.Mutex
@@ -22,7 +23,7 @@ type Platform struct {
 
 // Register binds every hook and route to app.
 func Register(app core.App) *Platform {
-	p := &Platform{app: app, notifier: newNotifier(), shells: newShellHub()}
+	p := &Platform{app: app, notifier: newNotifier(), edgeNotifier: newNotifier(), shells: newShellHub()}
 
 	p.bindRevision()
 	p.bindNames()
