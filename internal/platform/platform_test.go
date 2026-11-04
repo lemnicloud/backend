@@ -657,9 +657,13 @@ func TestCaddyAccessLogsSplitByNamespace(t *testing.T) {
 	var cfg struct {
 		Logging struct {
 			Logs map[string]struct {
-				Include []string          `json:"include"`
-				Exclude []string          `json:"exclude"`
-				Writer  map[string]string `json:"writer"`
+				Include []string `json:"include"`
+				Exclude []string `json:"exclude"`
+				Writer  struct {
+					Output   string `json:"output"`
+					Filename string `json:"filename"`
+					Roll     *bool  `json:"roll"`
+				} `json:"writer"`
 			} `json:"logs"`
 		} `json:"logging"`
 		Apps struct {
@@ -686,7 +690,9 @@ func TestCaddyAccessLogsSplitByNamespace(t *testing.T) {
 		name := fmt.Sprintf("ns-%d", account)
 		log, ok := cfg.Logging.Logs[name]
 		if !ok || len(log.Include) != 1 || log.Include[0] != "http.log.access."+name ||
-			log.Writer["filename"] != fmt.Sprintf("{env.ANGEL_CADDY_LOG_DIR}/caddy-%s.log", name) {
+			log.Writer.Output != "file" ||
+			log.Writer.Filename != fmt.Sprintf("{env.ANGEL_CADDY_LOG_DIR}/caddy-%s.log", name) ||
+			log.Writer.Roll == nil || *log.Writer.Roll {
 			t.Errorf("%s log = %+v", name, log)
 		}
 	}

@@ -327,6 +327,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 				"writer": map[string]any{
 					"output":   "file",
 					"filename": fmt.Sprintf("%s/caddy-ns-%d.log", caddyLogDir, account),
+					"roll":     false,
 				},
 			}
 		}
