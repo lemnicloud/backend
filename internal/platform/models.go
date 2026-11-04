@@ -34,7 +34,7 @@ type ModelTier struct {
 	// Private networks aren't capped. Zero (left out) means no limit.
 	NetUpMbps   int `json:"net_up_mbps,omitempty"`
 	NetDownMbps int `json:"net_down_mbps,omitempty"`
-	// Price of one cell for an hour, in ten-thousandths of a credit. Zero is free.
+	// Price of one cell for an hour, in millionths of a dollar. Zero is free.
 	CreditsPerHour float64 `json:"credits_per_hour"`
 }
 

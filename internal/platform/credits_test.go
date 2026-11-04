@@ -115,7 +115,7 @@ func TestServiceCreditForecast(t *testing.T) {
 		return map[string]any{"namespace": ns.Id, "name": name, "type": "web", "repo_url": "https://git.example.com/hello.git", "runtime": rt.Id, "entrypoint": "./bin/hello", "tier": tierID, "cell_count": cells}
 	}
 	first := mustCreate(t, app, "services", fields("one", tier.Id, 1))
-	if _, err := create(t, app, "services", fields("two", tier.Id, 1)); err == nil || !strings.Contains(err.Error(), "needs 10 credits") || !strings.Contains(err.Error(), "has 5") {
+	if _, err := create(t, app, "services", fields("two", tier.Id, 1)); err == nil || !strings.Contains(err.Error(), "needs $0.1") || !strings.Contains(err.Error(), "has $0.05") {
 		t.Fatalf("second service: %v", err)
 	}
 	ns.Set("credits", 1)
@@ -145,7 +145,7 @@ func TestServiceCreditForecast(t *testing.T) {
 	}
 	first, _ = app.FindRecordById("services", first.Id)
 	first.Set("tier", same.Id)
-	if err := app.Save(first); err == nil || !strings.Contains(err.Error(), "needs 5 credits") {
+	if err := app.Save(first); err == nil || !strings.Contains(err.Error(), "needs $0.05") {
 		t.Fatalf("same price tier: %v", err)
 	}
 	first, _ = app.FindRecordById("services", first.Id)

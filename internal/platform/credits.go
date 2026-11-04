@@ -207,7 +207,7 @@ func checkServiceCredits(app core.App, svc *core.Record) error {
 		field = "cell_count"
 	}
 	return validation.Errors{field: validation.NewError("validation_credits", fmt.Sprintf(
-		"Running these services needs %s credits an hour, and the namespace has %s.",
+		"Running these services needs $%s an hour, and the namespace has $%s.",
 		formatCreditAmount(projected), formatCreditAmount(ns.GetFloat("credits"))))}
 }
 
@@ -258,9 +258,9 @@ func reconcileNamespace(app core.App, namespaceID string) error {
 	return nil
 }
 
-// formatCreditAmount prints stored credits the way the console does, divided by 10,000.
+// formatCreditAmount prints stored credits the way Settings does, divided by 1,000,000.
 func formatCreditAmount(stored float64) string {
-	s := strconv.FormatFloat(stored/10000, 'f', 4, 64)
+	s := strconv.FormatFloat(stored/1000000, 'f', 4, 64)
 	s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
 	if s == "" || s == "-" || s == "-0" {
 		return "0"
