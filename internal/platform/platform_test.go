@@ -1255,6 +1255,63 @@ func TestRepoURLs(t *testing.T) {
 	}
 }
 
+func TestEditorSourceDeploy(t *testing.T) {
+	app := newApp(t)
+	svc, current, runner := deployFixture(t, app, 1)
+	runner.Set("last_heartbeat", types.NowDateTime())
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	runtimeVersion, err := app.FindRecordById("runtime_versions", current.GetString("runtime_version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeVersion.Set("status", "ready")
+	if err := app.Save(runtimeVersion); err != nil {
+		t.Fatal(err)
+	}
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("repo_url", "")
+	svc.Set("source_filename", "server.js")
+	svc.Set("source_code", "console.log('hello')\n")
+	if err := app.Save(svc); err != nil {
+		t.Fatalf("saving editor service: %v", err)
+	}
+
+	(&tests.ApiScenario{
+		Name:                  "deploy editor source",
+		Method:                http.MethodPost,
+		URL:                   "/api/services/" + svc.Id + "/deploy",
+		Body:                  strings.NewReader(`{}`),
+		Headers:               map[string]string{"Authorization": userToken(t, app, "erin")},
+		TestAppFactory:        func(testing.TB) *tests.TestApp { return app },
+		ExpectedStatus:        200,
+		ExpectedContent:       []string{`"status":"checking_out"`, `Preparing server.js`},
+		DisableTestAppCleanup: true,
+	}).Test(t)
+
+	releases, err := app.FindRecordsByFilter("releases", "service = {:service}", "-version", 1, 0, dbx.Params{"service": svc.Id})
+	if err != nil || len(releases) != 1 {
+		t.Fatalf("release: %v, %v", releases, err)
+	}
+	rel := releases[0]
+	if rel.GetString("source_filename") != "server.js" || rel.GetString("source_code") != "console.log('hello')\n" || rel.GetString("ref") != "server.js" {
+		t.Fatalf("editor source was not snapshotted: %v", rel.FieldsData())
+	}
+	snap, err := snapshot(app, runner.Id)
+	if err != nil || len(snap.Releases) != 1 {
+		t.Fatalf("snapshot: %+v, %v", snap, err)
+	}
+	if got := snap.Releases[0]; got.SourceFilename != "server.js" || got.SourceCode != "console.log('hello')\n" || got.RepoURL != "" {
+		t.Fatalf("runner release = %+v", got)
+	}
+
+	svc.Set("source_filename", "../server.js")
+	if err := app.Save(svc); err == nil {
+		t.Fatal("accepted a source filename with a path")
+	}
+}
+
 func TestModels(t *testing.T) {
 	headers := map[string]string{}
 	var std *core.Record
@@ -1280,8 +1337,10 @@ func TestModels(t *testing.T) {
 			t.Fatal(err)
 		}
 		mustCreate(t, app, "runtimes", map[string]any{"name": "node24", "display_name": "Node.js", "description": "Node.js 24 with npm", "example_entrypoint": "node server.js",
-			"required_envs": map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "description": "Superuser password"}},
-			"icon":          icon, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"node24"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 1})
+			"example_source_filename": "server.js", "example_source_code": "console.log('hello')\n",
+			"example_build_script": "npm install\nnpm run build",
+			"required_envs":        map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "description": "Superuser password"}},
+			"icon":                 icon, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"node24"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 1})
 		headers["Authorization"] = userToken(t, app, "erin")
 		return app
 	}
@@ -1295,6 +1354,8 @@ func TestModels(t *testing.T) {
 			ExpectedStatus: 200,
 			ExpectedContent: []string{`"name":"Standard"`, `"description":"General purpose"`, `"name":"Storage"`, `"name":"s1"`, `"disk_write_mbps":200`, `"name":"arm"`, `"name":"x1"`,
 				`"name":"Node.js"`, `"description":"Node.js 24 with npm"`, `"icon":"/api/files/`, `"example_entrypoint":"node server.js"`,
+				`"example_source_filename":"server.js"`, `"example_source_code":"console.log('hello')\n"`,
+				`"example_build_script":"npm install\nnpm run build"`,
 				`"required_envs":{"POSTGRES_PASSWORD":{"secret":true,"description":"Superuser password"}}`},
 			NotExpectedContent: []string{`"name":"hidden-group"`, `"name":"hidden"`, `overcommit`, `"name":"x86-64"`, `"name":"empty"`},
 			AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
@@ -1764,6 +1825,9 @@ func TestRuntimePresentationDoesNotRebuild(t *testing.T) {
 	rt.Set("description", "Bring a self-contained binary")
 	rt.Set("sort_order", 5)
 	rt.Set("example_entrypoint", "./start.sh")
+	rt.Set("example_source_filename", "main.c")
+	rt.Set("example_source_code", "int main(void) { return 0; }\n")
+	rt.Set("example_build_script", "cc -o main main.c")
 	if err := app.Save(rt); err != nil {
 		t.Fatal(err)
 	}

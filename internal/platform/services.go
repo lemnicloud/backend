@@ -2,6 +2,7 @@ package platform
 
 import (
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,7 +56,7 @@ func (p *Platform) bindServices() {
 		isApp := err == nil && runtime.GetBool("application")
 		if isApp {
 			r.Set("entrypoint", runtime.GetString("entrypoint"))
-			for _, f := range []string{"repo_url", "ref", "root_dir", "build_script"} {
+			for _, f := range []string{"repo_url", "ref", "root_dir", "build_script", "source_filename", "source_code"} {
 				r.Set(f, "")
 			}
 			if r.GetInt("port") == 0 {
@@ -73,8 +74,18 @@ func (p *Platform) bindServices() {
 		if !r.IsNew() && r.Original().GetString("namespace") != r.GetString("namespace") {
 			return validation.Errors{"namespace": validation.NewError("validation_immutable", "A service can't change namespace yet.")}
 		}
-		if !isApp && !validRepoURL(r.GetString("repo_url")) {
-			return validation.Errors{"repo_url": validation.NewError("validation_repo_url", "Must be an https:// git URL.")}
+		if !isApp {
+			editor := r.GetString("source_filename") != "" || r.GetString("source_code") != ""
+			switch {
+			case editor && r.GetString("repo_url") != "":
+				return validation.Errors{"repo_url": validation.NewError("validation_source", "Choose either a repository or the code editor.")}
+			case editor && !validSourceFilename(r.GetString("source_filename")):
+				return validation.Errors{"source_filename": validation.NewError("validation_source_filename", "Use a single filename with letters, digits, dots, dashes or underscores.")}
+			case editor && r.GetString("source_code") == "":
+				return validation.Errors{"source_code": validation.NewError("validation_required", "Add some code to deploy.")}
+			case !editor && !validRepoURL(r.GetString("repo_url")):
+				return validation.Errors{"repo_url": validation.NewError("validation_repo_url", "Must be an https:// git URL.")}
+			}
 		}
 		if !isApp && r.GetString("type") == "private" {
 			return validation.Errors{"type": validation.NewError("validation_private", "Only applications run as private services.")}
@@ -133,6 +144,12 @@ func (p *Platform) bindServices() {
 		return e.Next()
 	})
 
+}
+
+var sourceFilenamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+func validSourceFilename(s string) bool {
+	return s != "." && s != ".." && s != ".git" && sourceFilenamePattern.MatchString(s)
 }
 
 // validRepoURL accepts only https:// git URLs with a host and a repository path.

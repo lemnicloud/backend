@@ -60,6 +60,10 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 		}
 	}
 	status, depStatus, message := "queued", "checking_out", "Checking out "+req.Ref
+	if filename := svc.GetString("source_filename"); filename != "" {
+		req.Ref = filename
+		message = "Preparing " + filename
+	}
 	if appName != "" {
 		status, depStatus, message, req.Ref = "ready", "rolling_out", "Starting "+appName, ""
 	}
@@ -82,6 +86,8 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 			"runtime_version": rv.Id,
 			"entrypoint":      svc.GetString("entrypoint"),
 			"build_script":    svc.GetString("build_script"),
+			"source_filename": svc.GetString("source_filename"),
+			"source_code":     svc.GetString("source_code"),
 			"port":            svc.GetInt("port"),
 			"status":          status,
 			"runner":          runner.Id,

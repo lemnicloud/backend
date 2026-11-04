@@ -122,7 +122,11 @@ type Release struct {
 	LogAccountID int    `json:"log_account_id,omitempty"`
 	RepoURL      string `json:"repo_url"`
 	Ref          string `json:"ref"`
-	Status       string `json:"status"`
+	// SourceFilename and SourceCode describe an editor-backed, single-file release. They are
+	// empty for Git-backed releases.
+	SourceFilename string `json:"source_filename,omitempty"`
+	SourceCode     string `json:"source_code,omitempty"`
+	Status         string `json:"status"`
 	// Volume mount points in the checkout: kept by git clean, and never tracked files.
 	KeepPaths []string `json:"keep_paths,omitempty"`
 	// Set when the service has a build script: run after the checkout, as svc, in a
