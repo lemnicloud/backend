@@ -108,7 +108,7 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 }).Parse(`{{if not .Groups}}<p class="mt-8 text-muted-foreground">No sizes are offered yet.</p>{{else}}{{range .Groups}}` +
 	`<div class="mt-12">` +
 	`<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 class="text-xl">{{.Name}}</h3>{{if .Description}}<p class="text-sm text-muted-foreground">{{.Description}}</p>{{end}}</div>` +
-	`<div class="mt-4 grid grid-cols-[repeat(auto-fill,minmax(12.5rem,1fr))] gap-3">{{range .Tiers}}` +
+	`<div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">{{range .Tiers}}` +
 	`<div class="tier-card pixel-corners border flex flex-col bg-background p-4">` +
 	`<div class="flex items-center justify-between gap-2"><span class="font-mono text-sm font-medium">{{.Name}}</span><span class="brand-gradient size-2" aria-hidden="true"></span></div>` +
 	// CPU and memory carry the card, side by side, each over its meter.
