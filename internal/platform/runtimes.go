@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"angelcloud/backend/api"
+
 	"github.com/pocketbase/dbx"
 	validation "github.com/pocketbase/ozzo-validation/v4"
 	"github.com/pocketbase/pocketbase/core"
@@ -18,11 +20,7 @@ import (
 // envs and smoke_tests don't, so changing them never triggers a new build.
 var templateFields = []string{"base_packages", "packages", "files", "setup_commands"}
 
-type runtimeFile struct {
-	Path     string `json:"path"`
-	Contents string `json:"contents"`
-	Mode     string `json:"mode"`
-}
+type runtimeFile = api.RuntimeFile
 
 // RequiredEnv is one variable a service on this runtime must set. Secret means the value
 // has to be stored as a secret. Immutable means the value is set when the service is
@@ -88,7 +86,12 @@ func validateRuntime(r *core.Record) error {
 	}
 	var files []runtimeFile
 	if err := decodeField(r, "files", &files); err != nil {
-		return validation.Errors{"files": validation.NewError("validation_invalid", "Must be a list of {path, contents, mode}.")}
+		return validation.Errors{"files": validation.NewError("validation_invalid", "Must be a list of {path, contents, mode, owner?}.")}
+	}
+	for i, file := range files {
+		if _, _, err := api.ParseRuntimeOwner(file.Owner); err != nil {
+			return validation.Errors{"files": validation.NewError("validation_invalid", fmt.Sprintf("File %d owner: %s", i+1, err))}
+		}
 	}
 	var envs map[string]string
 	if err := decodeField(r, "envs", &envs); err != nil {
