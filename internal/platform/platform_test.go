@@ -847,6 +847,52 @@ func TestEdgeServiceProxy(t *testing.T) {
 	}
 }
 
+func TestProxyFieldConfig(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	setCellState(t, app, cells[0], "running", "100.96.1.9")
+	saved := mustCreate(t, app, "edge_configs", map[string]any{
+		"name": "headers",
+		"config": map[string]any{
+			"handle_response": []any{map[string]any{
+				"routes": []any{map[string]any{
+					"handle": []any{
+						map[string]any{"handler": "headers", "response": map[string]any{
+							"deferred": true,
+							"delete":   []any{"Via"},
+						}},
+						map[string]any{"handler": "copy_response"},
+					},
+				}},
+			}},
+			"headers": map[string]any{"response": map[string]any{"set": map[string]any{
+				"Server": []any{"angelcloud"},
+			}}},
+		},
+	})
+	if !saved.GetBool("hidden") {
+		t.Fatal("proxy fields were stored as a shown handler")
+	}
+	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})
+	mustCreate(t, app, "platform_config", map[string]any{"key": "edge.tls_ask_url", "scope": "global", "value": "http://127.0.0.1:3000/internal/tls/ask"})
+	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge1", "admin_url": "http://127.0.0.1:2019"})
+	raw, err := renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := routeHandlerNames(t, raw, "https-svc-"+svc.Id)
+	if proxy[len(proxy)-1] != "reverse_proxy" || slices.Contains(proxy, "copy_response") {
+		t.Fatalf("route = %v", proxy)
+	}
+	if !strings.Contains(string(raw), `"handler":"copy_response"`) || !strings.Contains(string(raw), `"Server":["angelcloud"]`) {
+		t.Fatal("proxy fields were not merged onto reverse_proxy")
+	}
+}
+
 func TestEdgeConfigHandlers(t *testing.T) {
 	app := newApp(t)
 	svc, rel, _ := deployFixture(t, app, 1)

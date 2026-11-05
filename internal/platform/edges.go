@@ -82,11 +82,15 @@ func (p *Platform) bindEdges() {
 
 	p.app.OnRecordValidate("edge_configs").BindFunc(func(e *core.RecordEvent) error {
 		raw := e.Record.GetString("config")
-		if e.Record.GetBool("hidden") {
-			if err := validateServiceProxy(raw); err != nil {
-				return validation.Errors{"config": err}
+		if !e.Record.GetBool("hidden") {
+			if err := validateEdgeConfig(raw); err != nil {
+				// Proxy fields have no top-level handler. Store them as a hidden config.
+				if proxyErr := validateServiceProxy(raw); proxyErr != nil {
+					return validation.Errors{"config": err}
+				}
+				e.Record.Set("hidden", true)
 			}
-		} else if err := validateEdgeConfig(raw); err != nil {
+		} else if err := validateServiceProxy(raw); err != nil {
 			return validation.Errors{"config": err}
 		}
 		if err := validateEdgeAdminBlock(e.Record.GetString("admin_block")); err != nil {
