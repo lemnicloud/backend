@@ -2,10 +2,20 @@ package platform
 
 import (
 	"errors"
+	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
+
+type addNamespaceMemberRequest struct {
+	Handle string `json:"handle"`
+	Role   string `json:"role"`
+}
+
+var namespaceRoles = []string{"owner", "admin", "developer", "viewer"}
 
 var roleFields = []string{"readers", "writers", "admins"}
 
@@ -205,6 +215,58 @@ func (p *Platform) bindNamespaces() {
 	p.app.OnRecordCreateExecute("namespace_members").BindFunc(sync)
 	p.app.OnRecordUpdateExecute("namespace_members").BindFunc(sync)
 	p.app.OnRecordDeleteExecute("namespace_members").BindFunc(sync)
+}
+
+// addNamespaceMember lets the console add an existing account by its public handle without
+// making the users collection searchable. Membership updates and deletes continue through the
+// records API, where the collection rules and request hooks enforce the same role boundaries.
+func (p *Platform) addNamespaceMember(e *core.RequestEvent) error {
+	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
+	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), e.Auth.Id) {
+		return e.NotFoundError("Namespace not found.", nil)
+	}
+	if ns.GetString("kind") != "shared" {
+		return e.BadRequestError("Members can only be added to a shared namespace.", nil)
+	}
+	isOwner := isRole(e.App, ns.Id, e.Auth.Id, "owner")
+	if !isOwner && !isRole(e.App, ns.Id, e.Auth.Id, "admin") {
+		return e.ForbiddenError("Only an owner or admin can manage members.", nil)
+	}
+
+	var req addNamespaceMemberRequest
+	if err := e.BindBody(&req); err != nil {
+		return e.BadRequestError("Invalid body.", err)
+	}
+	req.Handle = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.Handle)), "@")
+	if req.Handle == "" || !slices.Contains(namespaceRoles, req.Role) {
+		return e.BadRequestError("A handle and valid role are required.", nil)
+	}
+	if req.Role == "owner" && !isOwner {
+		return e.ForbiddenError("Only an owner can add an owner.", nil)
+	}
+	user, err := e.App.FindFirstRecordByData("users", "handle", req.Handle)
+	if err != nil {
+		return e.NotFoundError("No account has that handle.", nil)
+	}
+	if _, err := e.App.FindFirstRecordByFilter("namespace_members",
+		"namespace = {:ns} && user = {:user}", dbx.Params{"ns": ns.Id, "user": user.Id}); err == nil {
+		return e.BadRequestError("That account is already a member.", nil)
+	}
+
+	var member *core.Record
+	err = e.App.RunInTransaction(func(tx core.App) error {
+		if err := addMember(tx, ns.Id, user.Id, req.Role); err != nil {
+			return err
+		}
+		created, err := tx.FindFirstRecordByFilter("namespace_members",
+			"namespace = {:ns} && user = {:user}", dbx.Params{"ns": ns.Id, "user": user.Id})
+		member = created
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return e.JSON(http.StatusCreated, member)
 }
 
 // nextLogAccount takes the next VictoriaLogs AccountID. One statement, so two creates
