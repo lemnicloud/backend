@@ -70,7 +70,7 @@ func serveLanding(e *core.RequestEvent, consoleDir string) error {
 		if err != nil {
 			return err
 		}
-		fragment, err := platform.RenderSizes(models)
+		fragment, err := platform.RenderSizes(models, platform.StoragePricePerMBHour(e.App))
 		if err != nil {
 			return err
 		}

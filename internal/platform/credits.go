@@ -24,6 +24,15 @@ import (
 // An MB is 1024^2 bytes. A fraction of an MB rounds up, so 200 KB is 1 MB. 0, or an unset key, means storage is free.
 const creditsPerMBHourKey = "credits.per_mb_hour"
 
+// StoragePricePerMBHour is credits.per_mb_hour, or 0 when it is unset or not a positive number.
+func StoragePricePerMBHour(app core.App) float64 {
+	v, ok := configNumber(app, creditsPerMBHourKey)
+	if !ok || v <= 0 {
+		return 0
+	}
+	return v
+}
+
 const mebibyte = 1024 * 1024
 
 // Average cells over the past hour, one sample a minute, per service and tier.
