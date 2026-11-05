@@ -39,6 +39,11 @@ func (p *Platform) bindPlatformConfig() {
 			if err := validateLimitConfig(e.Record.GetString("key"), e.Record.GetString("value")); err != nil {
 				return err
 			}
+		case creditsPerMBHourKey:
+			var v float64
+			if err := json.Unmarshal([]byte(e.Record.GetString("value")), &v); err != nil || v < 0 {
+				return validation.Errors{"value": validation.NewError("validation_credits", "Must be a number of millionths of a dollar per MB-hour, 0 or more.")}
+			}
 		case userNamespacesKey:
 			var allowed bool
 			if err := json.Unmarshal([]byte(e.Record.GetString("value")), &allowed); err != nil {

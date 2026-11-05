@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -19,10 +20,24 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
+// creditsPerMBHourKey is the price of one MB for an hour, in millionths of a dollar.
+// An MB is 1024^2 bytes. A fraction of an MB rounds up, so 200 KB is 1 MB. 0, or an unset key, means storage is free.
+const creditsPerMBHourKey = "credits.per_mb_hour"
+
+const mebibyte = 1024 * 1024
+
 // Average cells over the past hour, one sample a minute, per service and tier.
 // namespace_id limits the series to the namespaces due this minute.
+// The divisor is every minute in the hour, so a series that appears halfway through is not a full hour.
 func creditUsageQueryFor(namespaceIDs []string) string {
 	return `sum_over_time(angelcloud_service_cells{namespace_id=~"` + strings.Join(namespaceIDs, "|") + `"}[1h:1m]) / scalar(count_over_time(vector(1)[1h:1m]))`
+}
+
+// storageUsageQuery is the average bytes of one gauge over the past hour, per namespace.
+// Minutes with no sample add nothing and the divisor stays the full hour, so they count as zero.
+func storageUsageQuery(metric string, namespaceIDs []string) string {
+	match := `{namespace_id=~"` + strings.Join(namespaceIDs, "|") + `"}`
+	return `sum by (namespace_id) (sum_over_time(` + metric + match + `[1h:1m])) / scalar(count_over_time(vector(1)[1h:1m]))`
 }
 
 // randomCreditMinute is one of 0, 5, 10, ..., 55. A namespace keeps the one it gets.
@@ -121,6 +136,13 @@ func billDueNamespaces(app core.App, now time.Time) error {
 		}
 		usage[s.namespaceID] += s.cells * rate[s.tier]
 	}
+	storage, err := storageCredits(app, base, now, ids)
+	if err != nil {
+		return err
+	}
+	for id, cost := range storage {
+		usage[id] += cost
+	}
 	for _, ns := range due {
 		ns.Set("credits", ns.GetFloat("credits")-usage[ns.Id])
 		ns.Set("credits_hour", hour)
@@ -159,6 +181,11 @@ func applyNamespaceCharge(app core.App, ns *core.Record, now time.Time) error {
 		}
 		cost += s.cells * rate[s.tier]
 	}
+	storage, err := storageCredits(app, base, now, []string{ns.Id})
+	if err != nil {
+		return err
+	}
+	cost += storage[ns.Id]
 	ns.Set("credits", ns.GetFloat("credits")-cost)
 	ns.Set("credits_hour", now.Format("2006-01-02T15"))
 	return nil
@@ -256,6 +283,33 @@ func reconcileNamespace(app core.App, namespaceID string) error {
 		}
 	}
 	return nil
+}
+
+// storageCredits is the hour's volume and repository charge for each namespace.
+// A price of 0 or an unset key charges nothing and does not query.
+func storageCredits(app core.App, base string, now time.Time, namespaceIDs []string) (map[string]float64, error) {
+	out := map[string]float64{}
+	rate, ok := configNumber(app, creditsPerMBHourKey)
+	if !ok || rate <= 0 || len(namespaceIDs) == 0 {
+		return out, nil
+	}
+	bytes := map[string]float64{}
+	for _, metric := range []string{"angelcloud_volume_quota_bytes", "angelcloud_repo_used_bytes"} {
+		samples, err := creditSamples(base, now, storageUsageQuery(metric, namespaceIDs))
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range samples {
+			if s.cells <= 0 {
+				continue
+			}
+			bytes[s.namespaceID] += s.cells
+		}
+	}
+	for id, n := range bytes {
+		out[id] = math.Ceil(n/mebibyte) * rate
+	}
+	return out, nil
 }
 
 // formatCreditAmount prints stored credits the way Settings does, divided by 1,000,000.

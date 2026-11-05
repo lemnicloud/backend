@@ -257,3 +257,48 @@ func TestChargeCreditsFlag(t *testing.T) {
 		t.Fatalf("charged=%v credits=%v", ns.GetBool("charge_credits"), ns.GetFloat("credits"))
 	}
 }
+
+func TestChargeStorage(t *testing.T) {
+	app := newApp(t)
+	if _, err := create(t, app, "platform_config", map[string]any{"key": creditsPerMBHourKey, "scope": "global", "value": -1}); err == nil {
+		t.Fatal("a negative storage price was saved")
+	}
+	user, err := newUser(t, app, "erin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", user.Id)
+	ns.Set("credits", 5000)
+	ns.Set("credits_minute", 0)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		var value string
+		switch {
+		case strings.Contains(q, "angelcloud_volume_quota_bytes"):
+			value = "204800" // 200 KB, which rounds up to 1 MB
+		default:
+			fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[]}}`)
+			return
+		}
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"namespace_id":"%s"},"value":[1,"%s"]}]}}`, ns.Id, value)
+	}))
+	defer srv.Close()
+	if _, err := create(t, app, "platform_config", map[string]any{"key": "monitoring.datasource_url", "scope": "global", "value": srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create(t, app, "platform_config", map[string]any{"key": creditsPerMBHourKey, "scope": "global", "value": 1000}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 4, 18, 0, 0, 0, time.UTC)
+	if err := chargeCredits(app, now); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ = app.FindRecordById("namespaces", ns.Id)
+	// 200 KB rounds up to 1 MB at 1000 millionths per MB-hour.
+	if ns.GetFloat("credits") != 4000 {
+		t.Fatalf("credits=%v", ns.GetFloat("credits"))
+	}
+}
