@@ -20,7 +20,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// creditsPerMBHourKey is the price of one MB for an hour, in millionths of a dollar.
+// creditsPerMBHourKey is the price of one MB for an hour, in billionths of a dollar.
 // An MB is 1024^2 bytes. A fraction of an MB rounds up, so 200 KB is 1 MB. 0, or an unset key, means storage is free.
 const creditsPerMBHourKey = "credits.per_mb_hour"
 
@@ -286,7 +286,7 @@ func reconcileNamespace(app core.App, namespaceID string) error {
 }
 
 // storageHourlyCredits is what the namespace's disk costs for an hour at its size now.
-// Volume bytes are the sizes that are set. Repository bytes are what runners last reported.
+// Volume bytes are what is used, not the size that was reserved. Repository bytes are what runners last reported.
 // They are added, then rounded up to the next MB. A system namespace is not charged.
 func storageHourlyCredits(app core.App, bytes float64) float64 {
 	rate, ok := configNumber(app, creditsPerMBHourKey)
@@ -305,7 +305,7 @@ func storageCredits(app core.App, base string, now time.Time, namespaceIDs []str
 		return out, nil
 	}
 	bytes := map[string]float64{}
-	for _, metric := range []string{"angelcloud_volume_quota_bytes", "angelcloud_repo_used_bytes"} {
+	for _, metric := range []string{"angelcloud_volume_used_bytes", "angelcloud_repo_used_bytes"} {
 		samples, err := creditSamples(base, now, storageUsageQuery(metric, namespaceIDs))
 		if err != nil {
 			return nil, err
@@ -323,9 +323,9 @@ func storageCredits(app core.App, base string, now time.Time, namespaceIDs []str
 	return out, nil
 }
 
-// formatCreditAmount prints stored credits the way Settings does, divided by 1,000,000.
+// formatCreditAmount prints stored credits as dollars, divided by 1,000,000,000.
 func formatCreditAmount(stored float64) string {
-	return strconv.FormatFloat(stored/1000000, 'f', 6, 64)
+	return strconv.FormatFloat(stored/1000000000, 'f', 6, 64)
 }
 
 type creditSample struct {

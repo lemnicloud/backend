@@ -115,7 +115,7 @@ func TestServiceCreditForecast(t *testing.T) {
 		return map[string]any{"namespace": ns.Id, "name": name, "type": "web", "repo_url": "https://git.example.com/hello.git", "runtime": rt.Id, "entrypoint": "./bin/hello", "tier": tierID, "cell_count": cells}
 	}
 	first := mustCreate(t, app, "services", fields("one", tier.Id, 1))
-	if _, err := create(t, app, "services", fields("two", tier.Id, 1)); err == nil || !strings.Contains(err.Error(), "needs $0.1") || !strings.Contains(err.Error(), "has $0.05") {
+	if _, err := create(t, app, "services", fields("two", tier.Id, 1)); err == nil || !strings.Contains(err.Error(), "needs $0.000100") || !strings.Contains(err.Error(), "has $0.000050") {
 		t.Fatalf("second service: %v", err)
 	}
 	ns.Set("credits", 1)
@@ -145,7 +145,7 @@ func TestServiceCreditForecast(t *testing.T) {
 	}
 	first, _ = app.FindRecordById("services", first.Id)
 	first.Set("tier", same.Id)
-	if err := app.Save(first); err == nil || !strings.Contains(err.Error(), "needs $0.05") {
+	if err := app.Save(first); err == nil || !strings.Contains(err.Error(), "needs $0.000050") {
 		t.Fatalf("same price tier: %v", err)
 	}
 	first, _ = app.FindRecordById("services", first.Id)
@@ -277,7 +277,7 @@ func TestChargeStorage(t *testing.T) {
 		q := r.URL.Query().Get("query")
 		var value string
 		switch {
-		case strings.Contains(q, "angelcloud_volume_quota_bytes"):
+		case strings.Contains(q, "angelcloud_volume_used_bytes"):
 			value = "204800" // 200 KB, which rounds up to 1 MB
 		default:
 			fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[]}}`)
@@ -297,7 +297,7 @@ func TestChargeStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	ns, _ = app.FindRecordById("namespaces", ns.Id)
-	// 200 KB rounds up to 1 MB at 1000 millionths per MB-hour.
+	// 200 KB rounds up to 1 MB at 1000 billionths per MB-hour.
 	if ns.GetFloat("credits") != 4000 {
 		t.Fatalf("credits=%v", ns.GetFloat("credits"))
 	}
@@ -310,7 +310,7 @@ func TestChargeStorage(t *testing.T) {
 	if err := app.Save(runner); err != nil {
 		t.Fatal(err)
 	}
-	mustCreate(t, app, "volumes", map[string]any{"namespace": ns.Id, "name": "data", "pool": pool.Id, "size_mb": 1})
+	mustCreate(t, app, "volumes", map[string]any{"namespace": ns.Id, "name": "data", "pool": pool.Id, "size_mb": 1, "used_bytes": 1048576})
 	u, err := namespaceUsage(app, ns.Id, "", "")
 	if err != nil || u.CreditsPerHour != 2000 {
 		t.Fatalf("hourly rate = %v, %v", u.CreditsPerHour, err)

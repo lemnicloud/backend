@@ -33,9 +33,9 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 		}
 		return "MB"
 	},
-	// Stored credits are millionths of a dollar. A month is 30 days.
-	"perHour":  func(stored float64) string { return formatDollars(stored / 1000000) },
-	"perMonth": func(stored float64) string { return formatDollars(stored * 24 * 30 / 1000000) },
+	// Stored credits are billionths of a dollar. A month is 30 days.
+	"perHour":  func(stored float64) string { return formatDollars(stored / 1000000000) },
+	"perMonth": func(stored float64) string { return formatDollars(stored * 24 * 30 / 1000000000) },
 }).Parse(`{{if not .}}<p class="mt-8 text-muted-foreground">No sizes are offered yet.</p>{{else}}{{range .}}` +
 	`<div class="mt-10">` +
 	`<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 class="text-lg">{{.Name}}</h3>{{if .Description}}<p class="text-sm text-muted-foreground">{{.Description}}</p>{{end}}</div>` +

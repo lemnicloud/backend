@@ -42,7 +42,7 @@ func (p *Platform) bindPlatformConfig() {
 		case creditsPerMBHourKey:
 			var v float64
 			if err := json.Unmarshal([]byte(e.Record.GetString("value")), &v); err != nil || v < 0 {
-				return validation.Errors{"value": validation.NewError("validation_credits", "Must be a number of millionths of a dollar per MB-hour, 0 or more.")}
+				return validation.Errors{"value": validation.NewError("validation_credits", "Must be a number of billionths of a dollar per MB-hour, 0 or more.")}
 			}
 		case userNamespacesKey:
 			var allowed bool

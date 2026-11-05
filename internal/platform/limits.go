@@ -230,13 +230,23 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 		return u, err
 	}
 	u.CPU, u.MemoryMB, u.StorageMB, u.Networks, u.CreditsPerHour = compute.CPU, compute.Memory, storage.MB, int(networks), compute.Credits
+	var usedBytes struct {
+		Bytes int64 `db:"bytes"`
+	}
+	err = app.DB().NewQuery(`
+		SELECT COALESCE(SUM(used_bytes), 0) AS bytes FROM volumes
+		WHERE namespace = {:ns} AND desired_state != 'deleted'`).
+		Bind(dbx.Params{"ns": namespaceID}).One(&usedBytes)
+	if err != nil {
+		return u, err
+	}
 	var repoBytes int64
 	u.RepoMB, repoBytes, u.Repos, err = namespaceRepoUsage(app, namespaceID)
 	if err != nil {
 		return u, err
 	}
 	if ns, err := app.FindRecordById("namespaces", namespaceID); err == nil && ns.GetString("kind") != "system" {
-		u.CreditsPerHour += storageHourlyCredits(app, float64(storage.MB)*mebibyte+float64(repoBytes))
+		u.CreditsPerHour += storageHourlyCredits(app, float64(usedBytes.Bytes)+float64(repoBytes))
 	}
 	return u, nil
 }
