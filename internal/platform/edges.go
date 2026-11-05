@@ -51,7 +51,7 @@ var (
 		},
 		"domains":      {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
 		"services":     {"namespace", "name", "type", "port", "edge_configs"},
-		"edge_configs": {"name", "config", "admin_block", "hidden"},
+		"edge_configs": {"name", "config", "hidden"},
 		"cells":        {"service", "desired_state", "actual_state", "ip", "ready_at"},
 		"namespaces":   {"slug", "logs_account_id"},
 	}
@@ -86,9 +86,6 @@ func (p *Platform) bindEdges() {
 			if proxyErr := validateServiceProxy(raw); proxyErr != nil {
 				return validation.Errors{"config": err}
 			}
-		}
-		if err := validateEdgeAdminBlock(e.Record.GetString("admin_block")); err != nil {
-			return validation.Errors{"admin_block": err}
 		}
 		return e.Next()
 	})
@@ -510,10 +507,6 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			return nil, fmt.Errorf("edge admin_block: %w", err)
 		}
 	}
-	if err := mergeEdgeConfigAdmin(app, admin); err != nil {
-		return nil, err
-	}
-
 	notFound := map[string]any{
 		"handle": []any{
 			map[string]any{"handler": "log_append", "key": "logs_account_id", "value": "0"},
@@ -809,43 +802,6 @@ func proxyObject(raw string) (map[string]any, error) {
 		return nil, errors.New("config must be a JSON object")
 	}
 	return extra, nil
-}
-
-// mergeEdgeConfigAdmin overlays every defined edge_configs.admin_block onto admin.
-// Attachment to a service does not matter. Configs are applied in name order, and a key replaces the same key.
-func mergeEdgeConfigAdmin(app core.App, admin map[string]any) error {
-	records, err := app.FindAllRecords("edge_configs")
-	if err != nil {
-		return err
-	}
-	slices.SortFunc(records, func(a, b *core.Record) int {
-		return strings.Compare(a.GetString("name"), b.GetString("name"))
-	})
-	for _, rec := range records {
-		raw := rec.GetString("admin_block")
-		if raw == "" || raw == "null" {
-			continue
-		}
-		extra := map[string]any{}
-		if err := json.Unmarshal([]byte(raw), &extra); err != nil || extra == nil {
-			return fmt.Errorf("edge config %s admin_block: must be a JSON object", rec.GetString("name"))
-		}
-		for key, value := range extra {
-			admin[key] = value
-		}
-	}
-	return nil
-}
-
-func validateEdgeAdminBlock(raw string) error {
-	if raw == "" || raw == "null" {
-		return nil
-	}
-	var obj map[string]any
-	if err := json.Unmarshal([]byte(raw), &obj); err != nil || obj == nil {
-		return validation.NewError("validation_edge_admin_block", "admin_block must be a JSON object")
-	}
-	return nil
 }
 
 func validateEdgeConfig(raw string) error {

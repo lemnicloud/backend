@@ -1084,34 +1084,16 @@ func TestEdgeConfigDefaults(t *testing.T) {
 	}
 }
 
-func TestEdgeConfigAdminBlock(t *testing.T) {
+func TestEdgeAdminBlock(t *testing.T) {
 	app := newApp(t)
 	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})
 	edge := mustCreate(t, app, "edges", map[string]any{
 		"name": "edge1", "admin_url": "http://127.0.0.1:2019",
 		"admin_block": map[string]any{"listen": "127.0.0.1:2019", "enforce_origin": false},
 	})
-	// Neither config is attached to a service. Both still merge, in name order.
 	mustCreate(t, app, "edge_configs", map[string]any{
-		"name": "zzz", "default_enabled": false,
-		"config":      map[string]any{"handler": "coraza"},
-		"admin_block": map[string]any{"listen": "127.0.0.1:2020"},
+		"name": "plain", "config": map[string]any{"handler": "skipme"},
 	})
-	mustCreate(t, app, "edge_configs", map[string]any{
-		"name": "aaa", "default_enabled": true,
-		"config":      map[string]any{"handler": "headers"},
-		"admin_block": map[string]any{"origins": []any{"http://127.0.0.1:2020"}},
-	})
-	mustCreate(t, app, "edge_configs", map[string]any{
-		"name":   "plain",
-		"config": map[string]any{"handler": "skipme"},
-	})
-	if _, err := create(t, app, "edge_configs", map[string]any{
-		"name": "bad", "config": map[string]any{"handler": "coraza"},
-		"admin_block": []any{"listen"},
-	}); err == nil {
-		t.Fatal("accepted an admin_block that is not an object")
-	}
 	raw, err := renderCaddyConfig(app, edge)
 	if err != nil {
 		t.Fatal(err)
@@ -1122,11 +1104,10 @@ func TestEdgeConfigAdminBlock(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	origins, _ := doc.Admin["origins"].([]any)
-	if doc.Admin["listen"] != "127.0.0.1:2020" || doc.Admin["enforce_origin"] != false || len(origins) != 1 || origins[0] != "http://127.0.0.1:2020" {
+	if doc.Admin["listen"] != "127.0.0.1:2019" || doc.Admin["enforce_origin"] != false || doc.Admin["origins"] != nil {
 		t.Fatalf("admin = %v", doc.Admin)
 	}
-	if strings.Contains(string(raw), `"handler":"coraza"`) || strings.Contains(string(raw), `"handler":"headers"`) || strings.Contains(string(raw), `"handler":"skipme"`) {
+	if strings.Contains(string(raw), `"handler":"skipme"`) {
 		t.Fatal("an unattached handler was inserted")
 	}
 }
