@@ -52,10 +52,11 @@ var (
 			"admin_url", "admin_block", "tls_certificate", "tls_key", "trusted_proxies",
 			"client_ip_header", "console_upstream", "tls_dns_provider", "acme_email",
 		},
-		"domains":    {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
-		"services":   {"namespace", "name", "type", "port"},
-		"cells":      {"service", "desired_state", "actual_state", "ip", "ready_at"},
-		"namespaces": {"slug", "logs_account_id"},
+		"domains":      {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
+		"services":     {"namespace", "name", "type", "port", "edge_configs"},
+		"edge_configs": {"name", "config", "admin_block"},
+		"cells":        {"service", "desired_state", "actual_state", "ip", "ready_at"},
+		"namespaces":   {"slug", "logs_account_id"},
 	}
 )
 
@@ -82,6 +83,26 @@ func (p *Platform) bindEdges() {
 		return e.Next()
 	})
 
+	p.app.OnRecordValidate("edge_configs").BindFunc(func(e *core.RecordEvent) error {
+		if err := validateEdgeConfig(e.Record.GetString("config")); err != nil {
+			return validation.Errors{"config": err}
+		}
+		if err := validateEdgeAdminBlock(e.Record.GetString("admin_block")); err != nil {
+			return validation.Errors{"admin_block": err}
+		}
+		return e.Next()
+	})
+	// default_enabled only attaches on create. A later change of the flag leaves each service's relation as it is.
+	p.app.OnRecordCreateExecute("edge_configs").BindFunc(func(e *core.RecordEvent) error {
+		if err := e.Next(); err != nil {
+			return err
+		}
+		if !e.Record.GetBool("default_enabled") {
+			return nil
+		}
+		return attachEdgeConfigToServices(e.App, e.Record.Id)
+	})
+
 	// Runner watches and edge reconciliation have different wake-up conditions. In
 	// particular, a runner heartbeat must not cause Caddy's unchanged config to be checked.
 	createdOrDeleted := func(e *core.RecordEvent) error {
@@ -96,7 +117,7 @@ func (p *Platform) bindEdges() {
 		}
 		return e.Next()
 	}
-	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains"}
+	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs"}
 	p.app.OnRecordAfterCreateSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterDeleteSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterUpdateSuccess(collections...).BindFunc(updated)
@@ -107,7 +128,7 @@ func edgeRecordAffectsConfig(app core.App, r *core.Record) bool {
 	switch r.Collection().Name {
 	case "platform_config":
 		return edgePlatformConfigRecord(r) || edgePlatformConfigRecord(orig)
-	case "edges", "namespaces", "domains":
+	case "edges", "namespaces", "domains", "edge_configs":
 		return true
 	case "services":
 		return r.GetString("type") == "web" || (orig != nil && orig.GetString("type") == "web")
@@ -448,16 +469,22 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			}
 			applyServiceProxy(handle, extra)
 		}
+		extraHandlers, err := edgeConfigHandlers(app, svc)
+		if err != nil {
+			return nil, err
+		}
+		chain := []any{
+			map[string]any{"handler": "log_append", "key": "logs_account_id", "value": fmt.Sprint(ns.logsAccount)},
+			map[string]any{"handler": "log_append", "key": "namespace_id", "value": svc.GetString("namespace")},
+			map[string]any{"handler": "log_append", "key": "service_id", "value": svc.Id},
+			map[string]any{"handler": "log_append", "key": "service_name", "value": svc.GetString("name")},
+		}
+		chain = append(chain, extraHandlers...)
+		chain = append(chain, handle)
 		routes = append(routes, map[string]any{
-			"@id":   "svc-" + svc.Id,
-			"match": []any{map[string]any{"host": hosts}},
-			"handle": []any{
-				map[string]any{"handler": "log_append", "key": "logs_account_id", "value": fmt.Sprint(ns.logsAccount)},
-				map[string]any{"handler": "log_append", "key": "namespace_id", "value": svc.GetString("namespace")},
-				map[string]any{"handler": "log_append", "key": "service_id", "value": svc.Id},
-				map[string]any{"handler": "log_append", "key": "service_name", "value": svc.GetString("name")},
-				handle,
-			},
+			"@id":      "svc-" + svc.Id,
+			"match":    []any{map[string]any{"host": hosts}},
+			"handle":   chain,
 			"terminal": true,
 		})
 	}
@@ -481,6 +508,9 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		if err := json.Unmarshal([]byte(raw), &admin); err != nil {
 			return nil, fmt.Errorf("edge admin_block: %w", err)
 		}
+	}
+	if err := mergeEdgeConfigAdmin(app, admin); err != nil {
+		return nil, err
 	}
 
 	notFound := map[string]any{
@@ -705,6 +735,160 @@ func configObject(app core.App, key string) (map[string]any, error) {
 		return nil, fmt.Errorf("platform_config %s must be a JSON object", key)
 	}
 	return obj, nil
+}
+
+// attachDefaultEdgeConfigs adds every default_enabled config to a service being created.
+func attachDefaultEdgeConfigs(app core.App, rec *core.Record) error {
+	defaults, err := app.FindAllRecords("edge_configs", dbx.HashExp{"default_enabled": true})
+	if err != nil {
+		return err
+	}
+	ids := rec.GetStringSlice("edge_configs")
+	for _, cfg := range defaults {
+		if !slices.Contains(ids, cfg.Id) {
+			ids = append(ids, cfg.Id)
+		}
+	}
+	if len(ids) > 0 {
+		rec.Set("edge_configs", ids)
+	}
+	return nil
+}
+
+// attachEdgeConfigToServices links a newly created default config onto services that already exist.
+func attachEdgeConfigToServices(app core.App, id string) error {
+	services, err := app.FindAllRecords("services")
+	if err != nil {
+		return err
+	}
+	for _, svc := range services {
+		ids := svc.GetStringSlice("edge_configs")
+		if slices.Contains(ids, id) {
+			continue
+		}
+		svc.Set("edge_configs", append(ids, id))
+		if err := app.Save(svc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// edgeConfigHandlers returns the attached configs' handlers, in config name order.
+// A missing record is skipped. Handlers still apply when the service has no ready cell.
+func edgeConfigHandlers(app core.App, svc *core.Record) ([]any, error) {
+	ids := svc.GetStringSlice("edge_configs")
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	records := make([]*core.Record, 0, len(ids))
+	for _, id := range ids {
+		rec, err := app.FindRecordById("edge_configs", id)
+		if err != nil {
+			continue
+		}
+		records = append(records, rec)
+	}
+	slices.SortFunc(records, func(a, b *core.Record) int {
+		return strings.Compare(a.GetString("name"), b.GetString("name"))
+	})
+	var out []any
+	for _, rec := range records {
+		handlers, err := parseEdgeHandlers(rec.GetString("config"))
+		if err != nil {
+			return nil, fmt.Errorf("edge config %s: %w", rec.GetString("name"), err)
+		}
+		out = append(out, handlers...)
+	}
+	return out, nil
+}
+
+// mergeEdgeConfigAdmin overlays every defined edge_configs.admin_block onto admin.
+// Attachment to a service does not matter. Configs are applied in name order, and a key replaces the same key.
+func mergeEdgeConfigAdmin(app core.App, admin map[string]any) error {
+	records, err := app.FindAllRecords("edge_configs")
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(records, func(a, b *core.Record) int {
+		return strings.Compare(a.GetString("name"), b.GetString("name"))
+	})
+	for _, rec := range records {
+		raw := rec.GetString("admin_block")
+		if raw == "" || raw == "null" {
+			continue
+		}
+		extra := map[string]any{}
+		if err := json.Unmarshal([]byte(raw), &extra); err != nil || extra == nil {
+			return fmt.Errorf("edge config %s admin_block: must be a JSON object", rec.GetString("name"))
+		}
+		for key, value := range extra {
+			admin[key] = value
+		}
+	}
+	return nil
+}
+
+func validateEdgeAdminBlock(raw string) error {
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil || obj == nil {
+		return validation.NewError("validation_edge_admin_block", "admin_block must be a JSON object")
+	}
+	return nil
+}
+
+func validateEdgeConfig(raw string) error {
+	if _, err := parseEdgeHandlers(raw); err != nil {
+		return validation.NewError("validation_edge_config", err.Error())
+	}
+	return nil
+}
+
+// parseEdgeHandlers accepts one Caddy handler object, or a list of them.
+// Each object needs a string handler name.
+func parseEdgeHandlers(raw string) ([]any, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
+		return nil, errors.New("add a Caddy handler")
+	}
+	var value any
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		return nil, errors.New("config must be a JSON object or a list of them")
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		if err := requireEdgeHandler(v); err != nil {
+			return nil, err
+		}
+		return []any{v}, nil
+	case []any:
+		if len(v) == 0 {
+			return nil, errors.New("add a Caddy handler")
+		}
+		for _, item := range v {
+			obj, ok := item.(map[string]any)
+			if !ok {
+				return nil, errors.New("each entry must be a Caddy handler object")
+			}
+			if err := requireEdgeHandler(obj); err != nil {
+				return nil, err
+			}
+		}
+		return v, nil
+	default:
+		return nil, errors.New("config must be a JSON object or a list of them")
+	}
+}
+
+func requireEdgeHandler(obj map[string]any) error {
+	name, ok := obj["handler"].(string)
+	if !ok || name == "" {
+		return errors.New("each handler needs a string handler name")
+	}
+	return nil
 }
 
 // configString reads a global platform_config value that is a JSON string.

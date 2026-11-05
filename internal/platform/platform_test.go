@@ -848,6 +848,209 @@ func TestEdgeServiceProxy(t *testing.T) {
 	}
 }
 
+func TestEdgeConfigHandlers(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	if len(cells) != 1 {
+		t.Fatalf("cells = %d", len(cells))
+	}
+	setCellState(t, app, cells[0], "running", "100.96.1.9")
+	waf := mustCreate(t, app, "edge_configs", map[string]any{
+		"name":   "waf",
+		"config": map[string]any{"handler": "coraza", "directives": "SecRuleEngine On"},
+	})
+	mustCreate(t, app, "edge_configs", map[string]any{
+		"name":   "skip",
+		"config": map[string]any{"handler": "skipme"},
+	})
+	list := mustCreate(t, app, "edge_configs", map[string]any{
+		"name":   "aaa",
+		"config": []any{map[string]any{"handler": "headers"}},
+	})
+	idle := mustCreate(t, app, "services", map[string]any{
+		"namespace": svc.GetString("namespace"), "name": "idle", "type": "web",
+		"repo_url": "https://git.example.com/idle.git", "runtime": svc.GetString("runtime"),
+		"entrypoint": "./idle", "tier": svc.GetString("tier"),
+	})
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("edge_configs", []string{waf.Id, list.Id})
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	idle, _ = app.FindRecordById("services", idle.Id)
+	idle.Set("edge_configs", []string{waf.Id})
+	if err := app.Save(idle); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create(t, app, "edge_configs", map[string]any{
+		"name":   "bad",
+		"config": map[string]any{"directives": "SecRuleEngine On"},
+	}); err == nil {
+		t.Fatal("accepted a config without handler")
+	}
+
+	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})
+	mustCreate(t, app, "platform_config", map[string]any{"key": "edge.tls_ask_url", "scope": "global", "value": "http://127.0.0.1:3000/internal/tls/ask"})
+	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge1", "admin_url": "http://127.0.0.1:2019"})
+	raw, err := renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"handler":"skipme"`) {
+		t.Fatal("unattached handler was inserted")
+	}
+	running := routeHandlerNames(t, raw, "https-svc-"+svc.Id)
+	if !slices.Equal(running, []string{"log_append", "log_append", "log_append", "log_append", "headers", "coraza", "reverse_proxy"}) {
+		t.Fatalf("running route = %v", running)
+	}
+	stopped := routeHandlerNames(t, raw, "https-svc-"+idle.Id)
+	if !slices.Equal(stopped, []string{"log_append", "log_append", "log_append", "log_append", "coraza", "static_response"}) {
+		t.Fatalf("idle route = %v", stopped)
+	}
+}
+
+func routeHandlerNames(t *testing.T, raw []byte, routeID string) []string {
+	t.Helper()
+	var doc struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					Routes []struct {
+						ID     string            `json:"@id"`
+						Handle []json.RawMessage `json:"handle"`
+					} `json:"routes"`
+				} `json:"servers"`
+			} `json:"http"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, server := range doc.Apps.HTTP.Servers {
+		for _, route := range server.Routes {
+			if route.ID != routeID {
+				continue
+			}
+			names := make([]string, len(route.Handle))
+			for i, h := range route.Handle {
+				var m map[string]any
+				if err := json.Unmarshal(h, &m); err != nil {
+					t.Fatal(err)
+				}
+				names[i] = fmt.Sprint(m["handler"])
+			}
+			return names
+		}
+	}
+	t.Fatalf("route %s not found", routeID)
+	return nil
+}
+
+func TestEdgeConfigDefaults(t *testing.T) {
+	app := newApp(t)
+	svc, _, _ := deployFixture(t, app, 1)
+	waf := mustCreate(t, app, "edge_configs", map[string]any{
+		"name": "waf", "default_enabled": true,
+		"config": map[string]any{"handler": "coraza"},
+	})
+	svc, _ = app.FindRecordById("services", svc.Id)
+	if !slices.Contains(svc.GetStringSlice("edge_configs"), waf.Id) {
+		t.Fatal("a new default config was not attached to existing services")
+	}
+	off := mustCreate(t, app, "edge_configs", map[string]any{
+		"name": "off", "default_enabled": false,
+		"config": map[string]any{"handler": "skipme"},
+	})
+	svc, _ = app.FindRecordById("services", svc.Id)
+	if slices.Contains(svc.GetStringSlice("edge_configs"), off.Id) {
+		t.Fatal("a config created off was attached")
+	}
+	again := mustCreate(t, app, "services", map[string]any{
+		"namespace": svc.GetString("namespace"), "name": "again", "type": "web",
+		"repo_url": "https://git.example.com/again.git", "runtime": svc.GetString("runtime"),
+		"entrypoint": "./again", "tier": svc.GetString("tier"),
+	})
+	if !slices.Contains(again.GetStringSlice("edge_configs"), waf.Id) || slices.Contains(again.GetStringSlice("edge_configs"), off.Id) {
+		t.Fatalf("new service configs = %v", again.GetStringSlice("edge_configs"))
+	}
+	waf.Set("default_enabled", false)
+	if err := app.Save(waf); err != nil {
+		t.Fatal(err)
+	}
+	svc, _ = app.FindRecordById("services", svc.Id)
+	if !slices.Contains(svc.GetStringSlice("edge_configs"), waf.Id) {
+		t.Fatal("turning default_enabled off removed the config")
+	}
+	off.Set("default_enabled", true)
+	if err := app.Save(off); err != nil {
+		t.Fatal(err)
+	}
+	svc, _ = app.FindRecordById("services", svc.Id)
+	if slices.Contains(svc.GetStringSlice("edge_configs"), off.Id) {
+		t.Fatal("turning default_enabled on attached the config")
+	}
+	later := mustCreate(t, app, "services", map[string]any{
+		"namespace": svc.GetString("namespace"), "name": "later", "type": "web",
+		"repo_url": "https://git.example.com/later.git", "runtime": svc.GetString("runtime"),
+		"entrypoint": "./later", "tier": svc.GetString("tier"),
+	})
+	ids := later.GetStringSlice("edge_configs")
+	if slices.Contains(ids, waf.Id) || !slices.Contains(ids, off.Id) {
+		t.Fatalf("service created after the flag change = %v", ids)
+	}
+}
+
+func TestEdgeConfigAdminBlock(t *testing.T) {
+	app := newApp(t)
+	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})
+	edge := mustCreate(t, app, "edges", map[string]any{
+		"name": "edge1", "admin_url": "http://127.0.0.1:2019",
+		"admin_block": map[string]any{"listen": "127.0.0.1:2019", "enforce_origin": false},
+	})
+	// Neither config is attached to a service. Both still merge, in name order.
+	mustCreate(t, app, "edge_configs", map[string]any{
+		"name": "zzz", "default_enabled": false,
+		"config":      map[string]any{"handler": "coraza"},
+		"admin_block": map[string]any{"listen": "127.0.0.1:2020"},
+	})
+	mustCreate(t, app, "edge_configs", map[string]any{
+		"name": "aaa", "default_enabled": true,
+		"config":      map[string]any{"handler": "headers"},
+		"admin_block": map[string]any{"origins": []any{"http://127.0.0.1:2020"}},
+	})
+	mustCreate(t, app, "edge_configs", map[string]any{
+		"name":   "plain",
+		"config": map[string]any{"handler": "skipme"},
+	})
+	if _, err := create(t, app, "edge_configs", map[string]any{
+		"name": "bad", "config": map[string]any{"handler": "coraza"},
+		"admin_block": []any{"listen"},
+	}); err == nil {
+		t.Fatal("accepted an admin_block that is not an object")
+	}
+	raw, err := renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Admin map[string]any `json:"admin"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	origins, _ := doc.Admin["origins"].([]any)
+	if doc.Admin["listen"] != "127.0.0.1:2020" || doc.Admin["enforce_origin"] != false || len(origins) != 1 || origins[0] != "http://127.0.0.1:2020" {
+		t.Fatalf("admin = %v", doc.Admin)
+	}
+	if strings.Contains(string(raw), `"handler":"coraza"`) || strings.Contains(string(raw), `"handler":"headers"`) || strings.Contains(string(raw), `"handler":"skipme"`) {
+		t.Fatal("an unattached handler was inserted")
+	}
+}
+
 func TestRequiredEnvs(t *testing.T) {
 	app := newApp(t)
 	svc, rel, _ := deployFixture(t, app, 1)

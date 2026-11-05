@@ -31,6 +31,9 @@ func (p *Platform) bindServices() {
 		if !hasPort(e.Record.GetString("type")) {
 			e.Record.Set("port", 0)
 		}
+		if err := attachDefaultEdgeConfigs(e.App, e.Record); err != nil {
+			return err
+		}
 		return e.Next()
 	})
 
