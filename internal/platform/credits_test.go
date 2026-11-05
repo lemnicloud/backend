@@ -312,7 +312,7 @@ func TestChargeStorage(t *testing.T) {
 	}
 	mustCreate(t, app, "volumes", map[string]any{"namespace": ns.Id, "name": "data", "pool": pool.Id, "size_mb": 1, "used_bytes": 1048576})
 	u, err := namespaceUsage(app, ns.Id, "", "")
-	if err != nil || u.CreditsPerHour != 2000 {
-		t.Fatalf("hourly rate = %v, %v", u.CreditsPerHour, err)
+	if err != nil || u.CreditsPerHour != 2000 || u.StorageCreditsPerHour != 2000 {
+		t.Fatalf("hourly rate = %v storage = %v, %v", u.CreditsPerHour, u.StorageCreditsPerHour, err)
 	}
 }
