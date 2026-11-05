@@ -341,6 +341,7 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 				bob.SetEmail("bob@example.com")
 				bob.SetPassword("0123456789abcdef")
 				bob.Set("handle", "bob")
+				bob.Set("name", "bob")
 				if err := app.Save(bob); err != nil {
 					t.Fatal(err)
 				}

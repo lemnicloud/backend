@@ -54,6 +54,7 @@ func (p *Platform) bindNamespaces() {
 
 	// namespace_creator is an operator grant. A user cannot set it on sign-up or later.
 	keepCreator := func(e *core.RecordRequestEvent) error {
+		e.Record.Set("name", strings.TrimSpace(e.Record.GetString("name")))
 		if !e.HasSuperuserAuth() {
 			keep := false
 			if orig := e.Record.Original(); orig != nil {
@@ -116,6 +117,10 @@ func (p *Platform) bindNamespaces() {
 			}
 			e.Record.Set("credits", e.Record.Original().Get("credits"))
 			e.Record.Set("charge_credits", false)
+		}
+		// Only a shared namespace keeps a picture of its own. Personal and system updates leave avatar as it was.
+		if e.Record.GetString("kind") != "shared" {
+			e.Record.Set("avatar", e.Record.Original().Get("avatar"))
 		}
 		return e.Next()
 	})

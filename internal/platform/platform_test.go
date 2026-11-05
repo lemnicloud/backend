@@ -76,6 +76,7 @@ func newUser(t testing.TB, app core.App, handle string) (*core.Record, error) {
 	u.SetEmail(handle + "@example.com")
 	u.SetPassword("correct horse battery")
 	u.Set("handle", handle)
+	u.Set("name", handle)
 	u.SetVerified(true) // only verified users create anything; see TestUnverifiedUsers
 	return u, app.Save(u)
 }
