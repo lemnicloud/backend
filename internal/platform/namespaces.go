@@ -222,6 +222,42 @@ func (p *Platform) bindNamespaces() {
 	p.app.OnRecordDeleteExecute("namespace_members").BindFunc(sync)
 }
 
+type namespaceMemberView struct {
+	ID     string `json:"id"`
+	Role   string `json:"role"`
+	Name   string `json:"name"`
+	Handle string `json:"handle"`
+}
+
+// listNamespaceMembers returns the name and handle of each member to anyone who can read the
+// namespace. The users collection stays private, so a membership expand cannot load another account.
+func (p *Platform) listNamespaceMembers(e *core.RequestEvent) error {
+	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
+	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), e.Auth.Id) {
+		return e.NotFoundError("Namespace not found.", nil)
+	}
+	members, err := e.App.FindAllRecords("namespace_members", dbx.HashExp{"namespace": ns.Id})
+	if err != nil {
+		return err
+	}
+	out := make([]namespaceMemberView, 0, len(members))
+	for _, m := range members {
+		view := namespaceMemberView{ID: m.Id, Role: m.GetString("role")}
+		if user, err := e.App.FindRecordById("users", m.GetString("user")); err == nil {
+			view.Name = user.GetString("name")
+			view.Handle = user.GetString("handle")
+		}
+		out = append(out, view)
+	}
+	slices.SortStableFunc(out, func(a, b namespaceMemberView) int {
+		if ra, rb := slices.Index(namespaceRoles, a.Role), slices.Index(namespaceRoles, b.Role); ra != rb {
+			return ra - rb
+		}
+		return strings.Compare(a.Handle, b.Handle)
+	})
+	return e.JSON(http.StatusOK, out)
+}
+
 // addNamespaceMember lets the console add an existing account by its public handle without
 // making the users collection searchable. Membership updates and deletes continue through the
 // records API, where the collection rules and request hooks enforce the same role boundaries.

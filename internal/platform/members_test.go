@@ -30,6 +30,10 @@ func TestNamespaceMemberManagement(t *testing.T) {
 			admin, _ := newUser(t, app, "adminuser")
 			developer, _ := newUser(t, app, "developer")
 			target, _ := newUser(t, app, "target")
+			target.Set("name", "Target Person")
+			if err := app.Save(target); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := newUser(t, app, "outsider"); err != nil {
 				t.Fatal(err)
 			}
@@ -101,6 +105,19 @@ func TestNamespaceMemberManagement(t *testing.T) {
 			URL: "/api/namespaces/" + namespaceID + "/members", Headers: ownerHeaders,
 			Body: strings.NewReader(`{"handle":"target","role":"viewer"}`), TestAppFactory: base(true),
 			ExpectedStatus: http.StatusBadRequest, ExpectedContent: []string{"already a member"},
+		},
+		{
+			Name: "a member can read names and handles", Method: http.MethodGet,
+			URL: "/api/namespaces/" + namespaceID + "/members", Headers: devHeaders,
+			TestAppFactory: base(true), ExpectedStatus: http.StatusOK,
+			ExpectedContent: []string{`"name":"Target Person"`, `"handle":"target"`, `"id":"` + targetMember + `"`},
+			NotExpectedContent: []string{"example.com", `"email"`},
+		},
+		{
+			Name: "an outsider cannot list members", Method: http.MethodGet,
+			URL: "/api/namespaces/" + namespaceID + "/members", Headers: outsiderHeaders,
+			TestAppFactory: base(true), ExpectedStatus: http.StatusNotFound,
+			ExpectedContent: []string{"Namespace not found"},
 		},
 		{
 			Name: "an admin changes a non-owner role", Method: http.MethodPatch,
