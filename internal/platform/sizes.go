@@ -120,8 +120,8 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	`</div>` +
 	// Disk and network are secondary, as label and value rows of the same weight.
 	`{{if or .DiskReadMBps .DiskWriteMBps .NetUpMbps .NetDownMbps}}<dl class="mt-4 grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">` +
-	`{{if or .DiskReadMBps .DiskWriteMBps}}<dt class="uppercase tracking-wide">Disk</dt><dd>{{if .DiskReadMBps}}{{.DiskReadMBps}} MB/s read{{end}}{{if and .DiskReadMBps .DiskWriteMBps}} · {{end}}{{if .DiskWriteMBps}}{{.DiskWriteMBps}} MB/s write{{end}}</dd>{{end}}` +
-	`{{if or .NetUpMbps .NetDownMbps}}<dt class="uppercase tracking-wide">Network</dt><dd>{{if .NetUpMbps}}{{.NetUpMbps}} Mbit/s out{{end}}{{if and .NetUpMbps .NetDownMbps}} · {{end}}{{if .NetDownMbps}}{{.NetDownMbps}} Mbit/s in{{end}}</dd>{{end}}` +
+	`{{if or .DiskReadMBps .DiskWriteMBps}}<dt class="uppercase tracking-wide">Disk</dt><dd>{{if .DiskReadMBps}}<span class="block">{{.DiskReadMBps}} MB/s read</span>{{end}}{{if .DiskWriteMBps}}<span class="block">{{.DiskWriteMBps}} MB/s write</span>{{end}}</dd>{{end}}` +
+	`{{if or .NetUpMbps .NetDownMbps}}<dt class="uppercase tracking-wide">Network</dt><dd>{{if .NetUpMbps}}<span class="block">{{.NetUpMbps}} Mbit/s out</span>{{end}}{{if .NetDownMbps}}<span class="block">{{.NetDownMbps}} Mbit/s in</span>{{end}}</dd>{{end}}` +
 	`</dl>{{end}}` +
 	// The price sits at the bottom, so prices line up across a row of cards.
 	`<div class="mt-auto pt-4"><div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border pt-3">{{if .CreditsPerHour}}` +
