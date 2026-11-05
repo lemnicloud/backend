@@ -16,7 +16,7 @@ Design docs live in the `docs` repository (`architecture.md`, `collections.md`, 
 ## Run
 
 ```sh
-go run . superuser upsert ops@example.com '<password>'
+go run . superuser upsert angelkawaii@example.com '<password>'
 go run . serve --http 127.0.0.1:8090
 ```
 
@@ -27,7 +27,7 @@ The PocketBase dashboard is at `/_/`. Operators edit the platform's own collecti
 On a host managed with per-service playbooks under `/data/srv/apps`, use [`deploy/angelcloud-backend.service/`](deploy/angelcloud-backend.service/ansible.yaml): copy the folder there, add the binary to `bin/` and the console build to `www/console/`, and run its `ansible.yaml`. It installs the `angelcloud_backend` service (port 3000 on all interfaces; keep it closed to the outside in pf), with data in `data/pb/` and logs in `/data/log/angelcloud/`. A new binary restarts the service, which runs migrations. Create the operator account once by hand:
 
 ```sh
-bin/angelcloud-backend superuser upsert you@example.com '<password>' --dir data/pb
+bin/angelcloud-backend superuser upsert angelkawaii@example.com '<password>' --dir data/pb
 ```
 
 ## Internal API
