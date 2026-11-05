@@ -109,7 +109,7 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	`<div class="mt-12">` +
 	`<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 class="text-xl">{{.Name}}</h3>{{if .Description}}<p class="text-sm text-muted-foreground">{{.Description}}</p>{{end}}</div>` +
 	`{{$groupName := .Name}}<div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">{{range .Tiers}}` +
-	`<div class="tier-card pixel-corners border flex flex-col bg-background p-4" data-tier-name="{{.Name}}" data-model-name="{{$groupName}}" data-cpu="{{cpu .CPU}}" data-memory-mb="{{.MemoryMB}}" data-per-hour="{{rate .CreditsPerHour}}">` +
+	`<div class="tier-card border flex flex-col bg-background p-4" data-tier-name="{{.Name}}" data-model-name="{{$groupName}}" data-cpu="{{cpu .CPU}}" data-memory-mb="{{.MemoryMB}}" data-per-hour="{{rate .CreditsPerHour}}">` +
 	`<div class="flex items-center justify-between gap-2"><span class="font-mono text-sm font-medium">{{.Name}}</span><span class="brand-gradient size-2" aria-hidden="true"></span></div>` +
 	// CPU and memory carry the card, side by side, each over its meter.
 	`<div class="mt-4 grid grid-cols-2 gap-4">` +
