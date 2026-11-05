@@ -824,8 +824,19 @@ func TestEdgeServiceProxy(t *testing.T) {
 	}
 	svc, _ = app.FindRecordById("services", svc.Id)
 	idle, _ = app.FindRecordById("services", idle.Id)
-	if slices.Contains(svc.GetStringSlice("edge_configs"), hidden.Id) || slices.Contains(idle.GetStringSlice("edge_configs"), hidden.Id) {
-		t.Fatal("a hidden config was attached to a service")
+	if !slices.Contains(svc.GetStringSlice("edge_configs"), hidden.Id) || !slices.Contains(idle.GetStringSlice("edge_configs"), hidden.Id) {
+		t.Fatal("a hidden default config was not attached")
+	}
+	svc.Set("edge_configs", []string{})
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"flush_interval":-1`) || strings.Contains(string(raw), `"Server":["angelcloud"]`) {
+		t.Fatal("removing the relation left the proxy config in place")
 	}
 
 	if _, err := create(t, app, "edge_configs", map[string]any{

@@ -93,12 +93,12 @@ func (p *Platform) bindEdges() {
 		return e.Next()
 	})
 	// default_enabled only attaches on create. A later change of the flag leaves each service's relation as it is.
-	// A hidden config is a default proxy object, not a tile, so it is never attached.
+	// Hidden only keeps the config off the tiles. The relation is what applies it.
 	p.app.OnRecordCreateExecute("edge_configs").BindFunc(func(e *core.RecordEvent) error {
 		if err := e.Next(); err != nil {
 			return err
 		}
-		if e.Record.GetBool("hidden") || !e.Record.GetBool("default_enabled") {
+		if !e.Record.GetBool("default_enabled") {
 			return nil
 		}
 		return attachEdgeConfigToServices(e.App, e.Record.Id)
@@ -720,20 +720,11 @@ func mergeProxyResponseHeaders(handle map[string]any, value any) {
 	headers["response"] = response
 }
 
-// applicableEdgeConfigs is the hidden configs plus the ones this service has turned on.
+// applicableEdgeConfigs is the configs this service's relation includes.
+// Hidden does not apply a config on its own.
 func applicableEdgeConfigs(app core.App, svc *core.Record) ([]*core.Record, error) {
 	byID := map[string]*core.Record{}
-	hidden, err := app.FindAllRecords("edge_configs", dbx.HashExp{"hidden": true})
-	if err != nil {
-		return nil, err
-	}
-	for _, rec := range hidden {
-		byID[rec.Id] = rec
-	}
 	for _, id := range svc.GetStringSlice("edge_configs") {
-		if _, ok := byID[id]; ok {
-			continue
-		}
 		rec, err := app.FindRecordById("edge_configs", id)
 		if err != nil {
 			continue
@@ -779,7 +770,7 @@ func attachDefaultEdgeConfigs(app core.App, rec *core.Record) error {
 	}
 	ids := rec.GetStringSlice("edge_configs")
 	for _, cfg := range defaults {
-		if cfg.GetBool("hidden") || slices.Contains(ids, cfg.Id) {
+		if slices.Contains(ids, cfg.Id) {
 			continue
 		}
 		ids = append(ids, cfg.Id)
