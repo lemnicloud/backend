@@ -14,14 +14,6 @@ import (
 func (p *Platform) bindPlatformConfig() {
 	// Invalid config never gets saved, so it never gets a revision.
 	p.app.OnRecordValidate("platform_config").BindFunc(func(e *core.RecordEvent) error {
-		if e.Record.GetString("key") == edgeServiceProxyKey {
-			if e.Record.GetString("scope") != "global" {
-				return validation.Errors{"scope": validation.NewError("validation_global", "The service proxy can only be configured globally.")}
-			}
-			if err := validateServiceProxy(e.Record.GetString("value")); err != nil {
-				return validation.Errors{"value": err}
-			}
-		}
 		if e.Record.GetString("key") == logsVictoriaURLKey {
 			if e.Record.GetString("scope") != "global" {
 				return validation.Errors{"scope": validation.NewError("validation_global", "Service logging can only be configured globally.")}

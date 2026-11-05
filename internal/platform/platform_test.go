@@ -744,9 +744,9 @@ func TestEdgeServiceProxy(t *testing.T) {
 	})
 	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})
 	mustCreate(t, app, "platform_config", map[string]any{"key": "edge.tls_ask_url", "scope": "global", "value": "http://127.0.0.1:3000/internal/tls/ask"})
-	mustCreate(t, app, "platform_config", map[string]any{
-		"key": edgeServiceProxyKey, "scope": "global",
-		"value": map[string]any{
+	hidden := mustCreate(t, app, "edge_configs", map[string]any{
+		"name": "proxy", "hidden": true, "default_enabled": true,
+		"config": map[string]any{
 			"flush_interval": -1,
 			"transport":      map[string]any{"versions": []any{"1.1"}},
 			"headers": map[string]any{"response": map[string]any{
@@ -822,28 +822,27 @@ func TestEdgeServiceProxy(t *testing.T) {
 	if running != 2 || stopped != 2 {
 		t.Fatalf("running routes %d, idle routes %d", running, stopped)
 	}
+	svc, _ = app.FindRecordById("services", svc.Id)
+	idle, _ = app.FindRecordById("services", idle.Id)
+	if slices.Contains(svc.GetStringSlice("edge_configs"), hidden.Id) || slices.Contains(idle.GetStringSlice("edge_configs"), hidden.Id) {
+		t.Fatal("a hidden config was attached to a service")
+	}
 
-	proxy, err := app.FindFirstRecordByFilter("platform_config", "key = {:k} && scope = 'global'", dbx.Params{"k": edgeServiceProxyKey})
-	if err != nil {
-		t.Fatal(err)
+	if _, err := create(t, app, "edge_configs", map[string]any{
+		"name": "bad-list", "hidden": true, "config": []any{"no"},
+	}); err == nil {
+		t.Fatal("accepted a non-object hidden config")
 	}
-	proxy.Set("scope", "runner:nope")
-	if err := app.Save(proxy); err == nil {
-		t.Fatal("accepted a runner-scoped service proxy")
-	}
-	proxy, _ = app.FindRecordById("platform_config", proxy.Id)
-	proxy.Set("value", []any{"no"})
-	if err := app.Save(proxy); err == nil {
-		t.Fatal("accepted a non-object service proxy")
-	}
-	proxy, _ = app.FindRecordById("platform_config", proxy.Id)
-	proxy.Set("value", map[string]any{"upstreams": []any{}, "handler": "static_response"})
-	if err := app.Save(proxy); err == nil {
+	if _, err := create(t, app, "edge_configs", map[string]any{
+		"name": "bad-reserved", "hidden": true,
+		"config": map[string]any{"upstreams": []any{}, "handler": "static_response"},
+	}); err == nil {
 		t.Fatal("accepted reserved proxy fields")
 	}
-	proxy, _ = app.FindRecordById("platform_config", proxy.Id)
-	proxy.Set("value", map[string]any{"headers": map[string]any{"request": map[string]any{"set": map[string]any{}}}})
-	if err := app.Save(proxy); err == nil {
+	if _, err := create(t, app, "edge_configs", map[string]any{
+		"name": "bad-request", "hidden": true,
+		"config": map[string]any{"headers": map[string]any{"request": map[string]any{"set": map[string]any{}}}},
+	}); err == nil {
 		t.Fatal("accepted headers.request")
 	}
 }

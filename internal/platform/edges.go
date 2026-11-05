@@ -33,9 +33,6 @@ const edgeResync = 30 * time.Second
 // directory on the edge host avoids baking a host filesystem layout into the backend.
 const caddyLogDir = "{env.ANGEL_CADDY_LOG_DIR}"
 
-// edgeServiceProxyKey is extra fields merged into every running service's reverse_proxy.
-const edgeServiceProxyKey = "edge.service_proxy"
-
 // serviceProxyReserved are the reverse_proxy fields the backend renders itself.
 // headers is not in this set: headers.response is merged, headers.request stays.
 var serviceProxyReserved = map[string]bool{
@@ -46,7 +43,7 @@ var serviceProxyReserved = map[string]bool{
 }
 
 var (
-	edgePlatformConfigKeys = []string{"services.domain", "console.host", "edge.tls_ask_url", "edge.tls_issuer", edgeServiceProxyKey}
+	edgePlatformConfigKeys = []string{"services.domain", "console.host", "edge.tls_ask_url", "edge.tls_issuer"}
 	edgeConfigFields       = map[string][]string{
 		"edges": {
 			"admin_url", "admin_block", "tls_certificate", "tls_key", "trusted_proxies",
@@ -54,7 +51,7 @@ var (
 		},
 		"domains":      {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
 		"services":     {"namespace", "name", "type", "port", "edge_configs"},
-		"edge_configs": {"name", "config", "admin_block"},
+		"edge_configs": {"name", "config", "admin_block", "hidden"},
 		"cells":        {"service", "desired_state", "actual_state", "ip", "ready_at"},
 		"namespaces":   {"slug", "logs_account_id"},
 	}
@@ -84,7 +81,12 @@ func (p *Platform) bindEdges() {
 	})
 
 	p.app.OnRecordValidate("edge_configs").BindFunc(func(e *core.RecordEvent) error {
-		if err := validateEdgeConfig(e.Record.GetString("config")); err != nil {
+		raw := e.Record.GetString("config")
+		if e.Record.GetBool("hidden") {
+			if err := validateServiceProxy(raw); err != nil {
+				return validation.Errors{"config": err}
+			}
+		} else if err := validateEdgeConfig(raw); err != nil {
 			return validation.Errors{"config": err}
 		}
 		if err := validateEdgeAdminBlock(e.Record.GetString("admin_block")); err != nil {
@@ -93,11 +95,12 @@ func (p *Platform) bindEdges() {
 		return e.Next()
 	})
 	// default_enabled only attaches on create. A later change of the flag leaves each service's relation as it is.
+	// A hidden config is a default proxy object, not a tile, so it is never attached.
 	p.app.OnRecordCreateExecute("edge_configs").BindFunc(func(e *core.RecordEvent) error {
 		if err := e.Next(); err != nil {
 			return err
 		}
-		if !e.Record.GetBool("default_enabled") {
+		if e.Record.GetBool("hidden") || !e.Record.GetBool("default_enabled") {
 			return nil
 		}
 		return attachEdgeConfigToServices(e.App, e.Record.Id)
@@ -384,6 +387,10 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			},
 		},
 	}
+	proxyExtras, err := hiddenProxyExtras(app)
+	if err != nil {
+		return nil, err
+	}
 	for _, svc := range services {
 		// Route to every cell its runner reports running and healthy, old or new release:
 		// during a rollout both serve until the old ones are stopped.
@@ -463,11 +470,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 				},
 				"health_checks": map[string]any{"passive": map[string]any{"fail_duration": "10s", "max_fails": 3}},
 			}
-			extra, err := configObject(app, edgeServiceProxyKey)
-			if err != nil {
-				return nil, err
-			}
-			applyServiceProxy(handle, extra)
+			applyServiceProxy(handle, proxyExtras)
 		}
 		extraHandlers, err := edgeConfigHandlers(app, svc)
 		if err != nil {
@@ -719,22 +722,31 @@ func mergeProxyResponseHeaders(handle map[string]any, value any) {
 	headers["response"] = response
 }
 
-// configObject reads a global platform_config value that is a JSON object.
-// A missing key is a nil map. A value that is not an object is an error.
-func configObject(app core.App, key string) (map[string]any, error) {
-	rec, err := app.FindFirstRecordByFilter("platform_config", "key = {:k} && scope = 'global'", dbx.Params{"k": key})
+// hiddenProxyExtras merges every hidden edge config onto the reverse_proxy fields.
+// Name order applies, and a later config replaces the same key. Visible tiles are not included.
+func hiddenProxyExtras(app core.App) (map[string]any, error) {
+	records, err := app.FindAllRecords("edge_configs", dbx.HashExp{"hidden": true})
 	if err != nil {
-		return nil, nil
+		return nil, err
 	}
-	raw := rec.GetString("value")
-	if raw == "" || raw == "null" {
-		return nil, nil
+	slices.SortFunc(records, func(a, b *core.Record) int {
+		return strings.Compare(a.GetString("name"), b.GetString("name"))
+	})
+	merged := map[string]any{}
+	for _, rec := range records {
+		raw := rec.GetString("config")
+		if raw == "" || raw == "null" {
+			continue
+		}
+		extra := map[string]any{}
+		if err := json.Unmarshal([]byte(raw), &extra); err != nil || extra == nil {
+			return nil, fmt.Errorf("edge config %s: config must be a JSON object", rec.GetString("name"))
+		}
+		for key, value := range extra {
+			merged[key] = value
+		}
 	}
-	var obj map[string]any
-	if err := json.Unmarshal([]byte(raw), &obj); err != nil || obj == nil {
-		return nil, fmt.Errorf("platform_config %s must be a JSON object", key)
-	}
-	return obj, nil
+	return merged, nil
 }
 
 // attachDefaultEdgeConfigs adds every default_enabled config to a service being created.
@@ -745,9 +757,10 @@ func attachDefaultEdgeConfigs(app core.App, rec *core.Record) error {
 	}
 	ids := rec.GetStringSlice("edge_configs")
 	for _, cfg := range defaults {
-		if !slices.Contains(ids, cfg.Id) {
-			ids = append(ids, cfg.Id)
+		if cfg.GetBool("hidden") || slices.Contains(ids, cfg.Id) {
+			continue
 		}
+		ids = append(ids, cfg.Id)
 	}
 	if len(ids) > 0 {
 		rec.Set("edge_configs", ids)
@@ -785,6 +798,9 @@ func edgeConfigHandlers(app core.App, svc *core.Record) ([]any, error) {
 	for _, id := range ids {
 		rec, err := app.FindRecordById("edge_configs", id)
 		if err != nil {
+			continue
+		}
+		if rec.GetBool("hidden") {
 			continue
 		}
 		records = append(records, rec)
