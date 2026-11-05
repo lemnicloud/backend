@@ -1,6 +1,10 @@
 package platform
 
 import (
+	"bytes"
+	"github.com/pocketbase/pocketbase/tools/filesystem"
+	"image"
+	"image/png"
 	"net/http"
 	"slices"
 	"strings"
@@ -31,6 +35,15 @@ func TestNamespaceMemberManagement(t *testing.T) {
 			developer, _ := newUser(t, app, "developer")
 			target, _ := newUser(t, app, "target")
 			target.Set("name", "Target Person")
+			var picture bytes.Buffer
+			if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+				t.Fatal(err)
+			}
+			file, err := filesystem.NewFileFromBytes(picture.Bytes(), "profile_test.png")
+			if err != nil {
+				t.Fatal(err)
+			}
+			target.Set("avatar", file)
 			if err := app.Save(target); err != nil {
 				t.Fatal(err)
 			}
@@ -110,7 +123,7 @@ func TestNamespaceMemberManagement(t *testing.T) {
 			Name: "a member can read names and handles", Method: http.MethodGet,
 			URL: "/api/namespaces/" + namespaceID + "/members", Headers: devHeaders,
 			TestAppFactory: base(true), ExpectedStatus: http.StatusOK,
-			ExpectedContent: []string{`"name":"Target Person"`, `"handle":"target"`, `"id":"` + targetMember + `"`},
+			ExpectedContent:    []string{`"avatar_url":"/api/files/`, `profile_test_`, `"name":"Target Person"`, `"handle":"target"`, `"id":"` + targetMember + `"`},
 			NotExpectedContent: []string{"example.com", `"email"`},
 		},
 		{

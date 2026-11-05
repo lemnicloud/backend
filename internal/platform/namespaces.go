@@ -3,6 +3,7 @@ package platform
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -223,10 +224,11 @@ func (p *Platform) bindNamespaces() {
 }
 
 type namespaceMemberView struct {
-	ID     string `json:"id"`
-	Role   string `json:"role"`
-	Name   string `json:"name"`
-	Handle string `json:"handle"`
+	AvatarURL string `json:"avatar_url"`
+	ID        string `json:"id"`
+	Role      string `json:"role"`
+	Name      string `json:"name"`
+	Handle    string `json:"handle"`
 }
 
 // listNamespaceMembers returns the name and handle of each member to anyone who can read the
@@ -246,6 +248,9 @@ func (p *Platform) listNamespaceMembers(e *core.RequestEvent) error {
 		if user, err := e.App.FindRecordById("users", m.GetString("user")); err == nil {
 			view.Name = user.GetString("name")
 			view.Handle = user.GetString("handle")
+			if avatar := user.GetString("avatar"); avatar != "" {
+				view.AvatarURL = "/api/files/" + url.PathEscape(user.Collection().Id) + "/" + url.PathEscape(user.Id) + "/" + url.PathEscape(avatar)
+			}
 		}
 		out = append(out, view)
 	}
