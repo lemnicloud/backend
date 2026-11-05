@@ -47,7 +47,9 @@ type Usage struct {
 	CPU       float64 `json:"cpu"`
 	MemoryMB  int     `json:"memory_mb"`
 	StorageMB int     `json:"storage_mb"`
-	Networks  int     `json:"networks"`
+	// VolumeUsedBytes is the bytes stored in the namespace's volumes.
+	VolumeUsedBytes int64 `json:"volume_used_bytes"`
+	Networks        int   `json:"networks"`
 	// CreditsPerHour is what the running services cost an hour at their tiers' rates.
 	CreditsPerHour float64 `json:"credits_per_hour"`
 	// RepoMB is how much repository disk the namespace uses, rounded up to the next MB.
@@ -229,7 +231,7 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 	if err != nil {
 		return u, err
 	}
-	u.CPU, u.MemoryMB, u.StorageMB, u.Networks, u.CreditsPerHour = compute.CPU, compute.Memory, storage.MB, int(networks), compute.Credits
+	u.CPU, u.MemoryMB, u.StorageMB, u.VolumeUsedBytes, u.Networks, u.CreditsPerHour = compute.CPU, compute.Memory, storage.MB, 0, int(networks), compute.Credits
 	var usedBytes struct {
 		Bytes int64 `db:"bytes"`
 	}
@@ -240,6 +242,7 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 	if err != nil {
 		return u, err
 	}
+	u.VolumeUsedBytes = usedBytes.Bytes
 	var repoBytes int64
 	u.RepoMB, repoBytes, u.Repos, err = namespaceRepoUsage(app, namespaceID)
 	if err != nil {
