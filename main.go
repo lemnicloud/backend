@@ -47,6 +47,10 @@ func main() {
 			se.Router.GET("/{$}", func(e *core.RequestEvent) error {
 				return serveLanding(e, consoleDir)
 			})
+			// Leave API and admin misses as PocketBase errors; website misses get HTML.
+			se.Router.GET("/{path...}", func(e *core.RequestEvent) error {
+				return serveWebsiteNotFound(e, consoleDir)
+			})
 			return se.Next()
 		})
 	}
@@ -118,4 +122,23 @@ func fillDomain(page, domain string) string {
 		suffix = "." + html.EscapeString(domain)
 	}
 	return strings.ReplaceAll(page, "<!-- angel-domain -->", suffix)
+}
+
+// serveNotFound uses a separate built entry so public misses return an HTTP 404
+// without needing console authentication or redirecting to the landing page.
+func serveNotFound(e *core.RequestEvent, consoleDir string) error {
+	raw, err := os.ReadFile(filepath.Join(consoleDir, "404.html"))
+	if err != nil {
+		return e.NotFoundError("", nil)
+	}
+	e.Response.Header().Set("Cache-Control", "no-cache")
+	return e.HTML(http.StatusNotFound, string(raw))
+}
+
+func serveWebsiteNotFound(e *core.RequestEvent, consoleDir string) error {
+	path := e.Request.URL.Path
+	if path == "/api" || strings.HasPrefix(path, "/api/") || path == "/_" || strings.HasPrefix(path, "/_/") {
+		return e.NotFoundError("", nil)
+	}
+	return serveNotFound(e, consoleDir)
 }
