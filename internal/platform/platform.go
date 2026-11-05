@@ -17,6 +17,7 @@ type Platform struct {
 	notifier     *notifier
 	edgeNotifier *notifier
 	shells       *shellHub
+	files        *fileHub
 
 	// Serializes Grafana setup, so two first visits don't both create a namespace's org.
 	monitoringMu sync.Mutex
@@ -28,7 +29,7 @@ type Platform struct {
 
 // Register binds every hook and route to app.
 func Register(app core.App) *Platform {
-	p := &Platform{app: app, notifier: newNotifier(), edgeNotifier: newNotifier(), shells: newShellHub()}
+	p := &Platform{app: app, notifier: newNotifier(), edgeNotifier: newNotifier(), shells: newShellHub(), files: newFileHub()}
 
 	p.bindRevision()
 	p.bindNames()
@@ -47,6 +48,7 @@ func Register(app core.App) *Platform {
 	p.bindMonitoring()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		p.bindFileRoutes(se)
 		se.Router.POST("/api/services/{id}/deploy", requireVerified(p.deploy)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/deployed-source", p.deployedSource).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/releases/{release}/build-log", p.releaseBuildLog).Bind(apis.RequireAuth("users"))
@@ -82,6 +84,8 @@ func Register(app core.App) *Platform {
 		runner.POST("/releases/{id}/status", p.releaseStatus)
 		runner.POST("/runtime-versions/{id}/status", p.runtimeVersionStatus)
 		runner.POST("/volumes/{id}/status", p.volumeStatus)
+		runner.GET("/file-operations", p.filePoll)
+		runner.GET("/file-operations/{id}", p.fileRunner)
 		runner.GET("/shells", p.shellPoll)
 		runner.GET("/shells/{id}", p.shellRunner)
 
@@ -94,6 +98,14 @@ func Register(app core.App) *Platform {
 			p.runEdgeReconciler(ctx)
 		}()
 		app.OnTerminate().BindFunc(func(te *core.TerminateEvent) error {
+			p.files.mu.Lock()
+			select {
+			case <-p.files.stop:
+			default:
+				close(p.files.stop)
+			}
+			p.files.mu.Unlock()
+			p.files.active.Wait()
 			cancel()
 			// PocketBase clears its database handles downstream of this hook.
 			// Cancellation alone doesn't stop an in-flight reconciliation.
