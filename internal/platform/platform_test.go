@@ -835,7 +835,7 @@ func TestEdgeServiceProxy(t *testing.T) {
 	}
 	if _, err := create(t, app, "edge_configs", map[string]any{
 		"name": "bad-reserved", "hidden": true,
-		"config": map[string]any{"upstreams": []any{}, "handler": "static_response"},
+		"config": map[string]any{"upstreams": []any{}},
 	}); err == nil {
 		t.Fatal("accepted reserved proxy fields")
 	}
@@ -874,13 +874,37 @@ func TestProxyFieldConfig(t *testing.T) {
 			}}},
 		},
 	})
-	if !saved.GetBool("hidden") {
-		t.Fatal("proxy fields were stored as a shown handler")
+	if saved.GetBool("hidden") {
+		t.Fatal("proxy fields were forced hidden")
+	}
+	saved.Set("hidden", true)
+	if err := app.Save(saved); err != nil {
+		t.Fatal(err)
+	}
+	saved.Set("hidden", false)
+	if err := app.Save(saved); err != nil {
+		t.Fatal(err)
+	}
+	saved, _ = app.FindRecordById("edge_configs", saved.Id)
+	if saved.GetBool("hidden") {
+		t.Fatal("unhiding did not stick")
 	}
 	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})
 	mustCreate(t, app, "platform_config", map[string]any{"key": "edge.tls_ask_url", "scope": "global", "value": "http://127.0.0.1:3000/internal/tls/ask"})
 	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge1", "admin_url": "http://127.0.0.1:2019"})
 	raw, err := renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"handler":"copy_response"`) {
+		t.Fatal("an unattached proxy config was merged")
+	}
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("edge_configs", []string{saved.Id})
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = renderCaddyConfig(app, edge)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -933,9 +957,9 @@ func TestEdgeConfigHandlers(t *testing.T) {
 	}
 	if _, err := create(t, app, "edge_configs", map[string]any{
 		"name":   "bad",
-		"config": map[string]any{"directives": "SecRuleEngine On"},
+		"config": "nope",
 	}); err == nil {
-		t.Fatal("accepted a config without handler")
+		t.Fatal("accepted a config that is not an object")
 	}
 
 	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example"})

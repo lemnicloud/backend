@@ -82,16 +82,10 @@ func (p *Platform) bindEdges() {
 
 	p.app.OnRecordValidate("edge_configs").BindFunc(func(e *core.RecordEvent) error {
 		raw := e.Record.GetString("config")
-		if !e.Record.GetBool("hidden") {
-			if err := validateEdgeConfig(raw); err != nil {
-				// Proxy fields have no top-level handler. Store them as a hidden config.
-				if proxyErr := validateServiceProxy(raw); proxyErr != nil {
-					return validation.Errors{"config": err}
-				}
-				e.Record.Set("hidden", true)
+		if err := validateEdgeConfig(raw); err != nil {
+			if proxyErr := validateServiceProxy(raw); proxyErr != nil {
+				return validation.Errors{"config": err}
 			}
-		} else if err := validateServiceProxy(raw); err != nil {
-			return validation.Errors{"config": err}
 		}
 		if err := validateEdgeAdminBlock(e.Record.GetString("admin_block")); err != nil {
 			return validation.Errors{"admin_block": err}
@@ -391,10 +385,6 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			},
 		},
 	}
-	proxyExtras, err := hiddenProxyExtras(app)
-	if err != nil {
-		return nil, err
-	}
 	for _, svc := range services {
 		// Route to every cell its runner reports running and healthy, old or new release:
 		// during a rollout both serve until the old ones are stopped.
@@ -453,6 +443,14 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			})
 		}
 		slices.Sort(hosts)
+		configs, err := applicableEdgeConfigs(app, svc)
+		if err != nil {
+			return nil, err
+		}
+		extraHandlers, extras, err := mergeEdgeConfig(configs)
+		if err != nil {
+			return nil, err
+		}
 		var handle map[string]any
 		if len(upstreams) == 0 {
 			handle = map[string]any{"handler": "static_response", "status_code": 503, "body": "service not running\n"}
@@ -474,11 +472,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 				},
 				"health_checks": map[string]any{"passive": map[string]any{"fail_duration": "10s", "max_fails": 3}},
 			}
-			applyServiceProxy(handle, proxyExtras)
-		}
-		extraHandlers, err := edgeConfigHandlers(app, svc)
-		if err != nil {
-			return nil, err
+			applyServiceProxy(handle, extras)
 		}
 		chain := []any{
 			map[string]any{"handler": "log_append", "key": "logs_account_id", "value": fmt.Sprint(ns.logsAccount)},
@@ -726,31 +720,55 @@ func mergeProxyResponseHeaders(handle map[string]any, value any) {
 	headers["response"] = response
 }
 
-// hiddenProxyExtras merges every hidden edge config onto the reverse_proxy fields.
-// Name order applies, and a later config replaces the same key. Visible tiles are not included.
-func hiddenProxyExtras(app core.App) (map[string]any, error) {
-	records, err := app.FindAllRecords("edge_configs", dbx.HashExp{"hidden": true})
+// applicableEdgeConfigs is the hidden configs plus the ones this service has turned on.
+func applicableEdgeConfigs(app core.App, svc *core.Record) ([]*core.Record, error) {
+	byID := map[string]*core.Record{}
+	hidden, err := app.FindAllRecords("edge_configs", dbx.HashExp{"hidden": true})
 	if err != nil {
 		return nil, err
+	}
+	for _, rec := range hidden {
+		byID[rec.Id] = rec
+	}
+	for _, id := range svc.GetStringSlice("edge_configs") {
+		if _, ok := byID[id]; ok {
+			continue
+		}
+		rec, err := app.FindRecordById("edge_configs", id)
+		if err != nil {
+			continue
+		}
+		byID[id] = rec
+	}
+	records := make([]*core.Record, 0, len(byID))
+	for _, rec := range byID {
+		records = append(records, rec)
 	}
 	slices.SortFunc(records, func(a, b *core.Record) int {
 		return strings.Compare(a.GetString("name"), b.GetString("name"))
 	})
-	merged := map[string]any{}
+	return records, nil
+}
+
+// mergeEdgeConfig inserts handler JSON into the route and merges every other object onto the proxy.
+func mergeEdgeConfig(records []*core.Record) ([]any, map[string]any, error) {
+	var handlers []any
+	extras := map[string]any{}
 	for _, rec := range records {
 		raw := rec.GetString("config")
-		if raw == "" || raw == "null" {
+		if parsed, err := parseEdgeHandlers(raw); err == nil {
+			handlers = append(handlers, parsed...)
 			continue
 		}
-		extra := map[string]any{}
-		if err := json.Unmarshal([]byte(raw), &extra); err != nil || extra == nil {
-			return nil, fmt.Errorf("edge config %s: config must be a JSON object", rec.GetString("name"))
+		extra, err := proxyObject(raw)
+		if err != nil {
+			return nil, nil, fmt.Errorf("edge config %s: %w", rec.GetString("name"), err)
 		}
 		for key, value := range extra {
-			merged[key] = value
+			extras[key] = value
 		}
 	}
-	return merged, nil
+	return handlers, extras, nil
 }
 
 // attachDefaultEdgeConfigs adds every default_enabled config to a service being created.
@@ -791,36 +809,15 @@ func attachEdgeConfigToServices(app core.App, id string) error {
 	return nil
 }
 
-// edgeConfigHandlers returns the attached configs' handlers, in config name order.
-// A missing record is skipped. Handlers still apply when the service has no ready cell.
-func edgeConfigHandlers(app core.App, svc *core.Record) ([]any, error) {
-	ids := svc.GetStringSlice("edge_configs")
-	if len(ids) == 0 {
-		return nil, nil
+func proxyObject(raw string) (map[string]any, error) {
+	if raw == "" || raw == "null" {
+		return nil, errors.New("config must be a JSON object")
 	}
-	records := make([]*core.Record, 0, len(ids))
-	for _, id := range ids {
-		rec, err := app.FindRecordById("edge_configs", id)
-		if err != nil {
-			continue
-		}
-		if rec.GetBool("hidden") {
-			continue
-		}
-		records = append(records, rec)
+	extra := map[string]any{}
+	if err := json.Unmarshal([]byte(raw), &extra); err != nil || extra == nil {
+		return nil, errors.New("config must be a JSON object")
 	}
-	slices.SortFunc(records, func(a, b *core.Record) int {
-		return strings.Compare(a.GetString("name"), b.GetString("name"))
-	})
-	var out []any
-	for _, rec := range records {
-		handlers, err := parseEdgeHandlers(rec.GetString("config"))
-		if err != nil {
-			return nil, fmt.Errorf("edge config %s: %w", rec.GetString("name"), err)
-		}
-		out = append(out, handlers...)
-	}
-	return out, nil
+	return extra, nil
 }
 
 // mergeEdgeConfigAdmin overlays every defined edge_configs.admin_block onto admin.
