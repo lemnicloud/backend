@@ -47,7 +47,7 @@ var (
 	edgeConfigFields       = map[string][]string{
 		"edges": {
 			"admin_url", "admin_block", "tls_certificate", "tls_key", "trusted_proxies",
-			"client_ip_header", "console_upstream", "tls_dns_provider", "acme_email",
+			"client_ip_header", "console_upstream", "tls_dns_provider", "acme_email", "caddy_apps",
 		},
 		"domains":      {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
 		"services":     {"namespace", "name", "type", "port", "edge_configs"},
@@ -61,6 +61,9 @@ func (p *Platform) bindEdges() {
 	// Credentials for the DNS challenge live on the edge host, never in the database: any
 	// secret-looking setting must be an environment placeholder such as {env.CLOUDFLARE_API_TOKEN}.
 	p.app.OnRecordValidate("edges").BindFunc(func(e *core.RecordEvent) error {
+		if _, err := caddyApps(e.Record.GetString("caddy_apps")); err != nil {
+			return validation.Errors{"caddy_apps": validation.NewError("validation_caddy_apps", err.Error())}
+		}
 		raw := e.Record.GetString("tls_dns_provider")
 		if raw == "" || raw == "null" {
 			return e.Next()
@@ -645,8 +648,69 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		}
 	}
 
+	extra, err := caddyApps(edge.GetString("caddy_apps"))
+	if err != nil {
+		return nil, fmt.Errorf("edge caddy_apps: %w", err)
+	}
+	for name, value := range extra {
+		apps[name] = value
+	}
+
 	logging := map[string]any{"logs": accessLogs}
 	return json.Marshal(map[string]any{"admin": admin, "apps": apps, "logging": logging})
+}
+
+// caddyApps reads extra Caddy apps from an edge. http and tls stay as rendered.
+// A secret-looking string must be an environment placeholder.
+func caddyApps(raw string) (map[string]any, error) {
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	apps := map[string]any{}
+	if err := json.Unmarshal([]byte(raw), &apps); err != nil || apps == nil {
+		return nil, errors.New("caddy_apps must be a JSON object")
+	}
+	for name, value := range apps {
+		if name == "http" || name == "tls" {
+			return nil, fmt.Errorf("caddy_apps cannot set %s", name)
+		}
+		if value == nil {
+			delete(apps, name)
+			continue
+		}
+		obj, ok := value.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("caddy app %s must be a JSON object", name)
+		}
+		if key := literalSecret(obj, ""); key != "" {
+			return nil, fmt.Errorf("%s must be an environment placeholder like {env.CROWDSEC_API_KEY}. Keep the secret on the edge host.", key)
+		}
+	}
+	return apps, nil
+}
+
+func literalSecret(value any, key string) string {
+	switch v := value.(type) {
+	case map[string]any:
+		for k, child := range v {
+			if found := literalSecret(child, k); found != "" {
+				return found
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if found := literalSecret(child, key); found != "" {
+				return found
+			}
+		}
+	case string:
+		lk := strings.ToLower(key)
+		secret := strings.Contains(lk, "token") || strings.Contains(lk, "secret") || strings.Contains(lk, "key") || strings.Contains(lk, "password")
+		if secret && !(strings.HasPrefix(v, "{env.") && strings.HasSuffix(v, "}")) {
+			return key
+		}
+	}
+	return ""
 }
 
 // coveredBy reports whether host is one label under domain, so the domain's wildcard covers it.
