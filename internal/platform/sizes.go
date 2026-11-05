@@ -3,35 +3,87 @@ package platform
 import (
 	"bytes"
 	"html/template"
+	"math"
 	"strconv"
 	"strings"
 )
 
+// meterSegments is how many blocks a tier's CPU and memory meters have.
+const meterSegments = 10
+
 // sizePage is the landing sizes block: tier groups, then the volume price.
 // PerMBHour is credits.per_mb_hour, in billionths of a dollar. 0 means volumes are free.
 type sizePage struct {
-	Groups  []Model
-	Free    bool
-	GBMonth string
-	GBHour  string
+	Groups    []sizeGroup
+	PerMBHour float64
+	Free      bool
+	GBMonth   string
+	GBHour    string
+}
+
+type sizeGroup struct {
+	Name        string
+	Description string
+	Tiers       []sizeTier
+}
+
+// sizeTier is a tier with its CPU and memory meters, one bool per segment, filled against the
+// largest tier on offer so cards in different groups compare.
+type sizeTier struct {
+	ModelTier
+	CPUMeter    []bool
+	MemoryMeter []bool
 }
 
 // RenderSizes writes one block per tier group for the landing page: the group's name and
 // description, then a card per tier, then the volume price. Names and descriptions are
 // escaped. The class names are also listed in the frontend's landing.html, so its stylesheet includes them.
+// The volume block carries the rate for the frontend's storage slider, and shows the price without it.
 func RenderSizes(models []Model, perMBHour float64) (string, error) {
-	page := sizePage{Groups: models, Free: perMBHour <= 0}
+	page := sizePage{PerMBHour: max(perMBHour, 0), Free: perMBHour <= 0}
 	if !page.Free {
 		// A GB is 1024 MB. A month is 30 days.
 		perGBHour := perMBHour * 1024 / 1000000000
 		page.GBHour = formatDollars(perGBHour)
 		page.GBMonth = formatDollars(perGBHour * 24 * 30)
 	}
+	var maxCPU float64
+	var maxMemory int
+	for _, m := range models {
+		for _, t := range m.Tiers {
+			maxCPU = max(maxCPU, t.CPU)
+			maxMemory = max(maxMemory, t.MemoryMB)
+		}
+	}
+	for _, m := range models {
+		group := sizeGroup{Name: m.Name, Description: m.Description}
+		for _, t := range m.Tiers {
+			group.Tiers = append(group.Tiers, sizeTier{
+				ModelTier:   t,
+				CPUMeter:    meter(t.CPU, maxCPU),
+				MemoryMeter: meter(float64(t.MemoryMB), float64(maxMemory)),
+			})
+		}
+		page.Groups = append(page.Groups, group)
+	}
 	var buf bytes.Buffer
 	if err := sizesTmpl.Execute(&buf, page); err != nil {
 		return "", err
 	}
 	return buf.String(), nil
+}
+
+// meter fills at least one segment, so the smallest tier still shows.
+func meter(v, top float64) []bool {
+	filled := 1
+	if top > 0 {
+		filled = max(1, int(math.Ceil(v/top*meterSegments)))
+	}
+	segments := make([]bool, meterSegments)
+	for i := range min(filled, meterSegments) {
+		segments[i] = true
+	}
+	return segments
 }
 
 var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
@@ -52,29 +104,33 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	// Stored credits are billionths of a dollar. A month is 30 days.
 	"perHour":  func(stored float64) string { return formatDollars(stored / 1000000000) },
 	"perMonth": func(stored float64) string { return formatDollars(stored * 24 * 30 / 1000000000) },
+	"rate":     func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) },
 }).Parse(`{{if not .Groups}}<p class="mt-8 text-muted-foreground">No sizes are offered yet.</p>{{else}}{{range .Groups}}` +
-	`<div class="mt-10">` +
-	`<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 class="text-lg">{{.Name}}</h3>{{if .Description}}<p class="text-sm text-muted-foreground">{{.Description}}</p>{{end}}</div>` +
-	`<div class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{{range .Tiers}}` +
-	`<div class="border border-border bg-background p-4">` +
-	`<div class="font-mono text-sm text-muted-foreground">{{.Name}}</div>` +
-	// CPU and memory carry the card, at the same size.
-	`<div class="mt-3 flex flex-wrap items-baseline gap-x-5 gap-y-1">` +
-	`<div class="text-2xl font-semibold tracking-tight">{{cpu .CPU}} <span class="text-sm font-normal text-muted-foreground">vCPU</span></div>` +
-	`<div class="text-2xl font-semibold tracking-tight">{{memoryValue .MemoryMB}} <span class="text-sm font-normal text-muted-foreground">{{memoryUnit .MemoryMB}} memory</span></div>` +
+	`<div class="mt-12">` +
+	`<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><h3 class="text-xl">{{.Name}}</h3>{{if .Description}}<p class="text-sm text-muted-foreground">{{.Description}}</p>{{end}}</div>` +
+	`<div class="mt-4 grid grid-cols-[repeat(auto-fill,minmax(12.5rem,1fr))] gap-3">{{range .Tiers}}` +
+	`<div class="tier-card pixel-corners border flex flex-col bg-background p-4">` +
+	`<div class="flex items-center justify-between gap-2"><span class="font-mono text-sm font-medium">{{.Name}}</span><span class="brand-gradient size-2" aria-hidden="true"></span></div>` +
+	// CPU and memory carry the card, side by side, each over its meter.
+	`<div class="mt-4 grid grid-cols-2 gap-4">` +
+	`<div><div class="text-2xl font-semibold tracking-tight">{{cpu .CPU}}</div><div class="text-xs text-muted-foreground">vCPU</div>` +
+	`<div class="mt-2 flex gap-0.5" aria-hidden="true">{{range .CPUMeter}}<span class="h-1.5 flex-1 {{if .}}bg-primary{{else}}bg-muted{{end}}"></span>{{end}}</div></div>` +
+	`<div><div class="text-2xl font-semibold tracking-tight">{{memoryValue .MemoryMB}}</div><div class="text-xs text-muted-foreground">{{memoryUnit .MemoryMB}} memory</div>` +
+	`<div class="mt-2 flex gap-0.5" aria-hidden="true">{{range .MemoryMeter}}<span class="h-1.5 flex-1 {{if .}}bg-brand-turquoise{{else}}bg-muted{{end}}"></span>{{end}}</div></div>` +
 	`</div>` +
-	`<div class="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">{{if .CreditsPerHour}}` +
+	// Disk and network are secondary, as label and value rows of the same weight.
+	`{{if or .DiskReadMBps .DiskWriteMBps .NetUpMbps .NetDownMbps}}<dl class="mt-4 grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">` +
+	`{{if or .DiskReadMBps .DiskWriteMBps}}<dt class="uppercase tracking-wide">Disk</dt><dd>{{if .DiskReadMBps}}{{.DiskReadMBps}} MB/s read{{end}}{{if and .DiskReadMBps .DiskWriteMBps}} · {{end}}{{if .DiskWriteMBps}}{{.DiskWriteMBps}} MB/s write{{end}}</dd>{{end}}` +
+	`{{if or .NetUpMbps .NetDownMbps}}<dt class="uppercase tracking-wide">Network</dt><dd>{{if .NetUpMbps}}{{.NetUpMbps}} Mbit/s out{{end}}{{if and .NetUpMbps .NetDownMbps}} · {{end}}{{if .NetDownMbps}}{{.NetDownMbps}} Mbit/s in{{end}}</dd>{{end}}` +
+	`</dl>{{end}}` +
+	// The price sits at the bottom, so prices line up across a row of cards.
+	`<div class="mt-auto pt-4"><div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border pt-3">{{if .CreditsPerHour}}` +
 	`<span class="text-lg font-semibold">${{perMonth .CreditsPerHour}}<span class="text-sm font-normal text-muted-foreground">/month</span></span>` +
 	`<span class="text-xs text-muted-foreground">${{perHour .CreditsPerHour}}/hour</span>` +
-	`{{else}}<span class="text-lg font-semibold">Free</span>{{end}}</div>` +
-	// Disk and network are secondary, as label and value rows of the same weight.
-	`{{if or .DiskReadMBps .DiskWriteMBps .NetUpMbps .NetDownMbps}}<dl class="mt-3 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground">` +
-	`{{if or .DiskReadMBps .DiskWriteMBps}}<dt class="uppercase tracking-wide">Disk</dt><dd>Up to {{if .DiskReadMBps}}{{.DiskReadMBps}} MB/s read{{end}}{{if and .DiskReadMBps .DiskWriteMBps}} · {{end}}{{if .DiskWriteMBps}}{{.DiskWriteMBps}} MB/s write{{end}}</dd>{{end}}` +
-	`{{if or .NetUpMbps .NetDownMbps}}<dt class="uppercase tracking-wide">Network</dt><dd>Up to {{if .NetUpMbps}}{{.NetUpMbps}} Mbit/s out{{end}}{{if and .NetUpMbps .NetDownMbps}} · {{end}}{{if .NetDownMbps}}{{.NetDownMbps}} Mbit/s in{{end}}</dd>{{end}}` +
-	`</dl>{{end}}` +
+	`{{else}}<span class="text-lg font-semibold">Free</span>{{end}}</div></div>` +
 	`</div>{{end}}</div></div>{{end}}{{end}}` +
-	`<div class="mt-10 border-t border-border pt-10">` +
-	`<h3 class="text-lg">Volumes</h3>` +
+	`<div id="volume-price" class="mt-14 border-t border-border pt-12" data-per-mb-hour="{{rate .PerMBHour}}">` +
+	`<h3 class="text-xl">Volumes</h3>` +
 	`<p class="mt-2 max-w-2xl text-sm text-muted-foreground">Backed by ZFS. You pay for the bytes stored, not the size you reserve.</p>` +
 	`<div class="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">{{if .Free}}` +
 	`<span class="text-lg font-semibold">Free</span>` +
