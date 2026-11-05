@@ -661,7 +661,6 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 }
 
 // caddyApps reads extra Caddy apps from an edge. http and tls stay as rendered.
-// A secret-looking string must be an environment placeholder.
 func caddyApps(raw string) (map[string]any, error) {
 	if raw == "" || raw == "null" {
 		return nil, nil
@@ -678,39 +677,11 @@ func caddyApps(raw string) (map[string]any, error) {
 			delete(apps, name)
 			continue
 		}
-		obj, ok := value.(map[string]any)
-		if !ok {
+		if _, ok := value.(map[string]any); !ok {
 			return nil, fmt.Errorf("caddy app %s must be a JSON object", name)
-		}
-		if key := literalSecret(obj, ""); key != "" {
-			return nil, fmt.Errorf("%s must be an environment placeholder like {env.CROWDSEC_API_KEY}. Keep the secret on the edge host.", key)
 		}
 	}
 	return apps, nil
-}
-
-func literalSecret(value any, key string) string {
-	switch v := value.(type) {
-	case map[string]any:
-		for k, child := range v {
-			if found := literalSecret(child, k); found != "" {
-				return found
-			}
-		}
-	case []any:
-		for _, child := range v {
-			if found := literalSecret(child, key); found != "" {
-				return found
-			}
-		}
-	case string:
-		lk := strings.ToLower(key)
-		secret := strings.Contains(lk, "token") || strings.Contains(lk, "secret") || strings.Contains(lk, "key") || strings.Contains(lk, "password")
-		if secret && !(strings.HasPrefix(v, "{env.") && strings.HasSuffix(v, "}")) {
-			return key
-		}
-	}
-	return ""
 }
 
 // coveredBy reports whether host is one label under domain, so the domain's wildcard covers it.

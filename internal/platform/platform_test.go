@@ -1091,7 +1091,7 @@ func TestEdgeCaddyApps(t *testing.T) {
 	edge := mustCreate(t, app, "edges", map[string]any{
 		"name": "edge1", "admin_url": "http://127.0.0.1:2019",
 		"caddy_apps": map[string]any{"crowdsec": map[string]any{
-			"api_url": "http://127.0.0.1:8080", "api_key": "{env.CROWDSEC_API_KEY}",
+			"api_url": "http://127.0.0.1:8080", "api_key": "literal",
 			"appsec_url": "http://127.0.0.1:7422", "enable_caddy_error": true,
 		}},
 	})
@@ -1106,7 +1106,7 @@ func TestEdgeCaddyApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	crowdsec := doc.Apps["crowdsec"]
-	if crowdsec["api_key"] != "{env.CROWDSEC_API_KEY}" || doc.Apps["http"] == nil || doc.Apps["tls"] == nil {
+	if crowdsec["api_key"] != "literal" || doc.Apps["http"] == nil || doc.Apps["tls"] == nil {
 		t.Fatalf("apps = %v", doc.Apps)
 	}
 	if _, err := create(t, app, "edges", map[string]any{
@@ -1114,12 +1114,6 @@ func TestEdgeCaddyApps(t *testing.T) {
 		"caddy_apps": map[string]any{"http": map[string]any{}},
 	}); err == nil {
 		t.Fatal("accepted a caddy app named http")
-	}
-	if _, err := create(t, app, "edges", map[string]any{
-		"name": "bad-key", "admin_url": "http://127.0.0.1:2019",
-		"caddy_apps": map[string]any{"crowdsec": map[string]any{"api_key": "literal"}},
-	}); err == nil {
-		t.Fatal("accepted a literal api_key")
 	}
 }
 
