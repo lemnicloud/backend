@@ -230,17 +230,24 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 		return u, err
 	}
 	u.CPU, u.MemoryMB, u.StorageMB, u.Networks, u.CreditsPerHour = compute.CPU, compute.Memory, storage.MB, int(networks), compute.Credits
-	u.RepoMB, u.Repos, err = namespaceRepoUsage(app, namespaceID)
-	return u, err
+	var repoBytes int64
+	u.RepoMB, repoBytes, u.Repos, err = namespaceRepoUsage(app, namespaceID)
+	if err != nil {
+		return u, err
+	}
+	if ns, err := app.FindRecordById("namespaces", namespaceID); err == nil && ns.GetString("kind") != "system" {
+		u.CreditsPerHour += storageHourlyCredits(app, float64(storage.MB)*mebibyte+float64(repoBytes))
+	}
+	return u, nil
 }
 
 // namespaceRepoUsage sums repository bytes runners have reported for one namespace,
 // skipping dead runners. The total is rounded up to the next MB. Each service's bytes
 // stay exact.
-func namespaceRepoUsage(app core.App, namespaceID string) (int, []ServiceRepo, error) {
+func namespaceRepoUsage(app core.App, namespaceID string) (int, int64, []ServiceRepo, error) {
 	runners, err := app.FindAllRecords("runners")
 	if err != nil {
-		return 0, nil, err
+		return 0, 0, nil, err
 	}
 	var bytes int64
 	perService := map[string]int64{}
@@ -265,9 +272,9 @@ func namespaceRepoUsage(app core.App, namespaceID string) (int, []ServiceRepo, e
 	}
 	slices.SortFunc(repos, func(a, b ServiceRepo) int { return strings.Compare(a.ServiceID, b.ServiceID) })
 	if bytes <= 0 {
-		return 0, repos, nil
+		return 0, 0, repos, nil
 	}
-	return int((bytes + (1 << 20) - 1) >> 20), repos, nil
+	return int((bytes + (1 << 20) - 1) >> 20), bytes, repos, nil
 }
 
 // decodeRepoUsage reads a runner's repo_usage. A plain number is an older report that

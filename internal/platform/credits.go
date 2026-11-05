@@ -285,6 +285,17 @@ func reconcileNamespace(app core.App, namespaceID string) error {
 	return nil
 }
 
+// storageHourlyCredits is what the namespace's disk costs for an hour at its size now.
+// Volume bytes are the sizes that are set. Repository bytes are what runners last reported.
+// They are added, then rounded up to the next MB. A system namespace is not charged.
+func storageHourlyCredits(app core.App, bytes float64) float64 {
+	rate, ok := configNumber(app, creditsPerMBHourKey)
+	if !ok || rate <= 0 || bytes <= 0 {
+		return 0
+	}
+	return math.Ceil(bytes/mebibyte) * rate
+}
+
 // storageCredits is the hour's volume and repository charge for each namespace.
 // A price of 0 or an unset key charges nothing and does not query.
 func storageCredits(app core.App, base string, now time.Time, namespaceIDs []string) (map[string]float64, error) {
@@ -307,7 +318,7 @@ func storageCredits(app core.App, base string, now time.Time, namespaceIDs []str
 		}
 	}
 	for id, n := range bytes {
-		out[id] = math.Ceil(n/mebibyte) * rate
+		out[id] = storageHourlyCredits(app, n)
 	}
 	return out, nil
 }

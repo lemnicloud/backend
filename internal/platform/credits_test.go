@@ -301,4 +301,18 @@ func TestChargeStorage(t *testing.T) {
 	if ns.GetFloat("credits") != 4000 {
 		t.Fatalf("credits=%v", ns.GetFloat("credits"))
 	}
+
+	// Settings prices the sizes now: 1 MB of volume plus 200 KB of repository is 2 MB.
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	runner := mustCreate(t, app, "runners", map[string]any{"name": "vm1", "pool": pool.Id, "status": "ready", "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
+	runner.Set("last_heartbeat", time.Now().UTC())
+	runner.Set("repo_usage", map[string]any{ns.Id: map[string]any{"used": 204800}})
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	mustCreate(t, app, "volumes", map[string]any{"namespace": ns.Id, "name": "data", "pool": pool.Id, "size_mb": 1})
+	u, err := namespaceUsage(app, ns.Id, "", "")
+	if err != nil || u.CreditsPerHour != 2000 {
+		t.Fatalf("hourly rate = %v, %v", u.CreditsPerHour, err)
+	}
 }
