@@ -59,7 +59,7 @@ func snapshotProto(s *api.WatchResponse) (*runnerv1.Snapshot, error) {
 			return nil, fmt.Errorf("volume %s size is out of range", v.ID)
 		}
 		out.Volumes = append(out.Volumes, &runnerv1.Volume{
-			Id: v.ID, NamespaceId: v.NamespaceID, SizeMb: size, ServiceId: v.ServiceID, DesiredState: v.DesiredState,
+			Id: v.ID, NamespaceId: v.NamespaceID, SizeMb: size, ServiceId: v.ServiceID, DesiredState: v.DesiredState, S3: v.S3, Public: v.Public,
 		})
 	}
 	for _, q := range s.Quotas {

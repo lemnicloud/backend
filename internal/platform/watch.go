@@ -222,6 +222,8 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				SizeMB:       v.GetInt("size_mb"),
 				ServiceID:    v.GetString("service"),
 				DesiredState: v.GetString("desired_state"),
+				S3:           v.GetBool("s3"),
+				Public:       v.GetBool("public"),
 			})
 		}
 

@@ -93,6 +93,9 @@ type Volume struct {
 	ServiceID string `json:"service_id,omitempty"`
 	// "present", or "deleted": destroy the dataset, then report it destroyed.
 	DesiredState string `json:"desired_state"`
+	// Whether it's served over S3, and whether anyone can read it there. Runners only report these.
+	S3     bool `json:"s3,omitempty"`
+	Public bool `json:"public,omitempty"`
 }
 
 // CellVolume is a volume mounted into a cell, read-write at /srv/<Path>.

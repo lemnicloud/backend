@@ -52,8 +52,8 @@ type Usage struct {
 	Networks        int   `json:"networks"`
 	// CreditsPerHour is the running cells plus storage, at the sizes now.
 	CreditsPerHour float64 `json:"credits_per_hour"`
-	// StorageCreditsPerHour is the disk part of CreditsPerHour: volume bytes used
-	// plus repository bytes, rounded up to the next MB.
+	// StorageCreditsPerHour is the storage part of CreditsPerHour: repository bytes and volume
+	// bytes used, at the disk price or the S3 price, each rounded up to the next MB.
 	StorageCreditsPerHour float64 `json:"storage_credits_per_hour"`
 	// RepoMB is how much repository disk the namespace uses, rounded up to the next MB.
 	RepoMB int `json:"repo_mb"`
@@ -237,9 +237,10 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 	u.CPU, u.MemoryMB, u.StorageMB, u.VolumeUsedBytes, u.Networks, u.CreditsPerHour = compute.CPU, compute.Memory, storage.MB, 0, int(networks), compute.Credits
 	var usedBytes struct {
 		Bytes int64 `db:"bytes"`
+		S3    int64 `db:"s3"`
 	}
 	err = app.DB().NewQuery(`
-		SELECT COALESCE(SUM(used_bytes), 0) AS bytes FROM volumes
+		SELECT COALESCE(SUM(used_bytes), 0) AS bytes, COALESCE(SUM(CASE WHEN s3 THEN used_bytes ELSE 0 END), 0) AS s3 FROM volumes
 		WHERE namespace = {:ns} AND desired_state != 'deleted'`).
 		Bind(dbx.Params{"ns": namespaceID}).One(&usedBytes)
 	if err != nil {
@@ -252,7 +253,7 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 		return u, err
 	}
 	if ns, err := app.FindRecordById("namespaces", namespaceID); err == nil && ns.GetString("kind") != "system" {
-		u.StorageCreditsPerHour = storageHourlyCredits(app, float64(usedBytes.Bytes)+float64(repoBytes))
+		u.StorageCreditsPerHour = storageHourlyCredits(app, float64(usedBytes.Bytes-usedBytes.S3)+float64(repoBytes), float64(usedBytes.S3))
 		u.CreditsPerHour += u.StorageCreditsPerHour
 	}
 	return u, nil

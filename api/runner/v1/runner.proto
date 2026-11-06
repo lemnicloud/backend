@@ -380,6 +380,8 @@ message Volume {
   int32 size_mb = 3;
   string service_id = 4;
   string desired_state = 5;
+  bool s3 = 6;
+  bool public = 7;
 }
 
 message NamespaceQuota {

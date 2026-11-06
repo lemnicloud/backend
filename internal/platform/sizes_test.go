@@ -9,7 +9,7 @@ func TestRenderSizesPricingCatalog(t *testing.T) {
 	html, err := RenderSizes([]Model{{
 		Name:  `X "special"`,
 		Tiers: []ModelTier{{Name: "xp2", CPU: 0.25, MemoryMB: 256, CreditsPerHour: 4000000}},
-	}}, 1000)
+	}}, 1000, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,5 +21,22 @@ func TestRenderSizesPricingCatalog(t *testing.T) {
 		if !strings.Contains(html, want) {
 			t.Errorf("pricing catalog missing %s", want)
 		}
+	}
+}
+
+func TestRenderSizesShowsADifferentS3Price(t *testing.T) {
+	same, err := RenderSizes(nil, 75, 75)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(same, "With S3 access") {
+		t.Error("showed an S3 price equal to the disk price")
+	}
+	apart, err := RenderSizes(nil, 75, 150)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(apart, "With S3 access: $0.110592/GB/month") {
+		t.Errorf("no S3 price in: %s", apart)
 	}
 }

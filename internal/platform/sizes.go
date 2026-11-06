@@ -12,13 +12,15 @@ import (
 const meterSegments = 10
 
 // sizePage is the landing sizes block: tier groups, then the volume price.
-// PerMBHour is credits.per_mb_hour, in billionths of a dollar. 0 means volumes are free.
+// PerMBHour is storage.disk_per_mb_hour, in billionths of a dollar. 0 means volumes are free.
+// S3Month is what a volume with S3 on costs instead, or "" when that's the same price.
 type sizePage struct {
 	Groups    []sizeGroup
 	PerMBHour float64
 	Free      bool
 	GBMonth   string
 	GBHour    string
+	S3Month   string
 }
 
 type sizeGroup struct {
@@ -39,13 +41,19 @@ type sizeTier struct {
 // description, then a card per tier, then the volume price. Names and descriptions are
 // escaped. The class names are also listed in the frontend's landing.html, so its stylesheet includes them.
 // The volume block carries the rate for the frontend's storage slider, and shows the price without it.
-func RenderSizes(models []Model, perMBHour float64) (string, error) {
+func RenderSizes(models []Model, perMBHour, s3PerMBHour float64) (string, error) {
 	page := sizePage{PerMBHour: max(perMBHour, 0), Free: perMBHour <= 0}
+	// A GB is 1024 MB. A month is 30 days.
+	perGBHour := func(perMB float64) float64 { return perMB * 1024 / 1000000000 }
 	if !page.Free {
-		// A GB is 1024 MB. A month is 30 days.
-		perGBHour := perMBHour * 1024 / 1000000000
-		page.GBHour = formatDollars(perGBHour)
-		page.GBMonth = formatDollars(perGBHour * 24 * 30)
+		page.GBHour = formatDollars(perGBHour(perMBHour))
+		page.GBMonth = formatDollars(perGBHour(perMBHour) * 24 * 30)
+	}
+	if s3PerMBHour != perMBHour {
+		page.S3Month = "Free"
+		if s3PerMBHour > 0 {
+			page.S3Month = "$" + formatDollars(perGBHour(s3PerMBHour)*24*30) + "/GB/month"
+		}
 	}
 	var maxCPU float64
 	var maxMemory int
@@ -137,7 +145,7 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	`{{else}}` +
 	`<span class="text-lg font-semibold">${{.GBMonth}}<span class="text-sm font-normal text-muted-foreground">/GB/month</span></span>` +
 	`<span class="text-xs text-muted-foreground">${{.GBHour}}/GB/hour</span>` +
-	`{{end}}</div></div>`))
+	`{{end}}</div>{{if .S3Month}}<p class="mt-2 text-sm text-muted-foreground">With S3 access: {{.S3Month}}</p>{{end}}</div>`))
 
 // formatDollars keeps at least 2 decimals and at most 6, dropping trailing zeros past the second.
 func formatDollars(v float64) string {

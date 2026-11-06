@@ -22,17 +22,26 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// creditsPerMBHourKey is the price of one MB for an hour, in billionths of a dollar.
-// An MB is 1024^2 bytes. A fraction of an MB rounds up, so 200 KB is 1 MB. 0, or an unset key, means storage is free.
-const creditsPerMBHourKey = "credits.per_mb_hour"
+// Storage prices: one MB for an hour, in billionths of a dollar. An MB is 1024^2 bytes. A
+// fraction of an MB rounds up, so 200 KB is 1 MB. 0, or an unset key, means that storage is free.
+// Disk is repositories and volumes with S3 off. S3 is volumes with S3 on, private or public.
+const (
+	storageDiskPriceKey = "storage.disk_per_mb_hour"
+	storageS3PriceKey   = "storage.s3_per_mb_hour"
+)
 
-// StoragePricePerMBHour is credits.per_mb_hour, or 0 when it is unset or not a positive number.
-func StoragePricePerMBHour(app core.App) float64 {
-	v, ok := configNumber(app, creditsPerMBHourKey)
+// storagePrice is a storage price key's value, or 0 when it is unset or not a positive number.
+func storagePrice(app core.App, key string) float64 {
+	v, ok := configNumber(app, key)
 	if !ok || v <= 0 {
 		return 0
 	}
 	return v
+}
+
+// StoragePrices are the disk and S3 prices per MB-hour.
+func StoragePrices(app core.App) (disk, s3 float64) {
+	return storagePrice(app, storageDiskPriceKey), storagePrice(app, storageS3PriceKey)
 }
 
 const mebibyte = 1024 * 1024
@@ -46,8 +55,9 @@ func creditUsageQueryFor(namespaceIDs []string) string {
 
 // storageUsageQuery is the average bytes of one gauge over the past hour, per namespace.
 // Minutes with no sample add nothing and the divisor stays the full hour, so they count as zero.
-func storageUsageQuery(metric string, namespaceIDs []string) string {
-	match := `{namespace_id=~"` + strings.Join(namespaceIDs, "|") + `"}`
+// selector narrows it further, for example to one storage type.
+func storageUsageQuery(metric, selector string, namespaceIDs []string) string {
+	match := `{namespace_id=~"` + strings.Join(namespaceIDs, "|") + `"` + selector + `}`
 	return `sum by (namespace_id) (sum_over_time(` + metric + match + `[1h:1m])) / scalar(count_over_time(vector(1)[1h:1m]))`
 }
 
@@ -310,40 +320,61 @@ func reconcileNamespace(app core.App, namespaceID string) error {
 	return nil
 }
 
-// storageHourlyCredits is what the namespace's disk costs for an hour at its size now.
-// Volume bytes are what is used, not the size that was reserved. Repository bytes are what runners last reported.
-// They are added, then rounded up to the next MB. A system namespace is not charged.
-func storageHourlyCredits(app core.App, bytes float64) float64 {
-	rate, ok := configNumber(app, creditsPerMBHourKey)
-	if !ok || rate <= 0 || bytes <= 0 {
-		return 0
-	}
-	return math.Ceil(bytes/mebibyte) * rate
+// storageHourlyCredits is what a namespace's storage costs for an hour at its size now. Disk is
+// repository bytes and volumes with S3 off, S3 is volumes with S3 on. Each is what is used, not
+// the size reserved, and each rounds up to the next MB on its own.
+func storageHourlyCredits(app core.App, diskBytes, s3Bytes float64) float64 {
+	disk, s3 := StoragePrices(app)
+	return storageCost(diskBytes, disk) + storageCost(s3Bytes, s3)
 }
 
-// storageCredits is the hour's volume and repository charge for each namespace.
-// A price of 0 or an unset key charges nothing and does not query.
+func storageCost(bytes, price float64) float64 {
+	if bytes <= 0 || price <= 0 {
+		return 0
+	}
+	return math.Ceil(bytes/mebibyte) * price
+}
+
+// storageCredits is the hour's storage charge for each namespace. A price of 0 or an unset key
+// charges nothing and does not query.
 func storageCredits(app core.App, base string, now time.Time, namespaceIDs []string) (map[string]float64, error) {
 	out := map[string]float64{}
-	rate, ok := configNumber(app, creditsPerMBHourKey)
-	if !ok || rate <= 0 || len(namespaceIDs) == 0 {
+	if len(namespaceIDs) == 0 {
 		return out, nil
 	}
-	bytes := map[string]float64{}
-	for _, metric := range []string{"angelcloud_volume_used_bytes", "angelcloud_repo_used_bytes"} {
-		samples, err := creditSamples(base, now, storageUsageQuery(metric, namespaceIDs))
+	diskPrice, s3Price := StoragePrices(app)
+	average := func(bytes map[string]float64, metric, selector string) error {
+		samples, err := creditSamples(base, now, storageUsageQuery(metric, selector, namespaceIDs))
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, s := range samples {
-			if s.cells <= 0 {
-				continue
+			if s.cells > 0 {
+				bytes[s.namespaceID] += s.cells
 			}
-			bytes[s.namespaceID] += s.cells
+		}
+		return nil
+	}
+	disk, s3 := map[string]float64{}, map[string]float64{}
+	if diskPrice > 0 {
+		// Not "= disk": a runner not yet updated reports volumes with no storage_type.
+		if err := average(disk, "angelcloud_volume_used_bytes", `,storage_type!~"s3_.*"`); err != nil {
+			return nil, err
+		}
+		if err := average(disk, "angelcloud_repo_used_bytes", ""); err != nil {
+			return nil, err
 		}
 	}
-	for id, n := range bytes {
-		out[id] = storageHourlyCredits(app, n)
+	if s3Price > 0 {
+		if err := average(s3, "angelcloud_volume_used_bytes", `,storage_type=~"s3_.*"`); err != nil {
+			return nil, err
+		}
+	}
+	for id, n := range disk {
+		out[id] += storageCost(n, diskPrice)
+	}
+	for id, n := range s3 {
+		out[id] += storageCost(n, s3Price)
 	}
 	return out, nil
 }

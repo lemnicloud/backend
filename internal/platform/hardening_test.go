@@ -15,6 +15,7 @@ import (
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
+	"github.com/pocketbase/pocketbase/tools/types"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -408,5 +409,42 @@ func TestS3UploadsSkipBodyLimit(t *testing.T) {
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusRequestEntityTooLarge {
 		t.Fatal("a 40 MiB S3 PUT hit the body limit")
+	}
+}
+
+func TestSnapshotCarriesVolumeS3Settings(t *testing.T) {
+	app := newApp(t)
+	svc, _, runner := deployFixture(t, app, 0)
+	runner.Set("last_heartbeat", types.NowDateTime())
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	tier, _ := app.FindRecordById("tiers", svc.GetString("tier"))
+	vol := readyVolume(t, app, svc.GetString("namespace"), tierPool(app, tier), "files", true, true)
+	before := revision(t, app)
+	snap, err := snapshot(app, runner.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := snapshotProto(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *runnerv1.Volume
+	for _, v := range body.GetVolumes() {
+		if v.GetId() == vol.Id {
+			found = v
+		}
+	}
+	if found == nil || !found.GetS3() || !found.GetPublic() {
+		t.Fatalf("volume in snapshot = %v", found)
+	}
+	vol, _ = app.FindRecordById("volumes", vol.Id)
+	vol.Set("public", false)
+	if err := app.Save(vol); err != nil {
+		t.Fatal(err)
+	}
+	if revision(t, app) == before {
+		t.Error("changing a volume's S3 setting didn't reach runners")
 	}
 }

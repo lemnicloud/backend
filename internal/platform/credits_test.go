@@ -260,7 +260,7 @@ func TestChargeCreditsFlag(t *testing.T) {
 
 func TestChargeStorage(t *testing.T) {
 	app := newApp(t)
-	if _, err := create(t, app, "platform_config", map[string]any{"key": creditsPerMBHourKey, "scope": "global", "value": -1}); err == nil {
+	if _, err := create(t, app, "platform_config", map[string]any{"key": storageS3PriceKey, "scope": "global", "value": -1}); err == nil {
 		t.Fatal("a negative storage price was saved")
 	}
 	user, err := newUser(t, app, "erin")
@@ -277,6 +277,8 @@ func TestChargeStorage(t *testing.T) {
 		q := r.URL.Query().Get("query")
 		var value string
 		switch {
+		case strings.Contains(q, `storage_type=~"s3_.*"`):
+			value = "3145728" // 3 MB
 		case strings.Contains(q, "angelcloud_volume_used_bytes"):
 			value = "204800" // 200 KB, which rounds up to 1 MB
 		default:
@@ -289,7 +291,10 @@ func TestChargeStorage(t *testing.T) {
 	if _, err := create(t, app, "platform_config", map[string]any{"key": "monitoring.datasource_url", "scope": "global", "value": srv.URL}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := create(t, app, "platform_config", map[string]any{"key": creditsPerMBHourKey, "scope": "global", "value": 1000}); err != nil {
+	if _, err := create(t, app, "platform_config", map[string]any{"key": storageDiskPriceKey, "scope": "global", "value": 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create(t, app, "platform_config", map[string]any{"key": storageS3PriceKey, "scope": "global", "value": 500}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 11, 4, 18, 0, 0, 0, time.UTC)
@@ -297,12 +302,13 @@ func TestChargeStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	ns, _ = app.FindRecordById("namespaces", ns.Id)
-	// 200 KB rounds up to 1 MB at 1000 billionths per MB-hour.
-	if ns.GetFloat("credits") != 4000 {
+	// Disk: 200 KB rounds up to 1 MB at 1000. S3: 3 MB at 500.
+	if ns.GetFloat("credits") != 2500 {
 		t.Fatalf("credits=%v", ns.GetFloat("credits"))
 	}
 
-	// Settings prices the sizes now: 1 MB of volume plus 200 KB of repository is 2 MB.
+	// Settings prices the sizes now: 1 MB of volume plus 200 KB of repository is 2 MB of disk,
+	// and a volume with S3 on is 1 MB of S3.
 	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
 	runner := mustCreate(t, app, "runners", map[string]any{"name": "vm1", "pool": pool.Id, "status": "ready", "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
 	runner.Set("last_heartbeat", time.Now().UTC())
@@ -311,8 +317,9 @@ func TestChargeStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustCreate(t, app, "volumes", map[string]any{"namespace": ns.Id, "name": "data", "pool": pool.Id, "size_mb": 1, "used_bytes": 1048576})
+	mustCreate(t, app, "volumes", map[string]any{"namespace": ns.Id, "name": "bucket", "pool": pool.Id, "size_mb": 1, "used_bytes": 1048576, "s3": true})
 	u, err := namespaceUsage(app, ns.Id, "", "")
-	if err != nil || u.CreditsPerHour != 2000 || u.StorageCreditsPerHour != 2000 {
+	if err != nil || u.CreditsPerHour != 2500 || u.StorageCreditsPerHour != 2500 {
 		t.Fatalf("hourly rate = %v storage = %v, %v", u.CreditsPerHour, u.StorageCreditsPerHour, err)
 	}
 }

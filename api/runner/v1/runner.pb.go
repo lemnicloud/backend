@@ -3052,6 +3052,8 @@ type Volume struct {
 	SizeMb        int32                  `protobuf:"varint,3,opt,name=size_mb,json=sizeMb,proto3" json:"size_mb,omitempty"`
 	ServiceId     string                 `protobuf:"bytes,4,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
 	DesiredState  string                 `protobuf:"bytes,5,opt,name=desired_state,json=desiredState,proto3" json:"desired_state,omitempty"`
+	S3            bool                   `protobuf:"varint,6,opt,name=s3,proto3" json:"s3,omitempty"`
+	Public        bool                   `protobuf:"varint,7,opt,name=public,proto3" json:"public,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3119,6 +3121,20 @@ func (x *Volume) GetDesiredState() string {
 		return x.DesiredState
 	}
 	return ""
+}
+
+func (x *Volume) GetS3() bool {
+	if x != nil {
+		return x.S3
+	}
+	return false
+}
+
+func (x *Volume) GetPublic() bool {
+	if x != nil {
+		return x.Public
+	}
+	return false
 }
 
 type NamespaceQuota struct {
@@ -5378,14 +5394,16 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x127\n" +
 	"\x05value\x18\x02 \x01(\v2!.angelcloud.runner.v1.AddressListR\x05value:\x028\x01\"+\n" +
 	"\vAddressList\x12\x1c\n" +
-	"\taddresses\x18\x01 \x03(\tR\taddresses\"\x98\x01\n" +
+	"\taddresses\x18\x01 \x03(\tR\taddresses\"\xc0\x01\n" +
 	"\x06Volume\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fnamespace_id\x18\x02 \x01(\tR\vnamespaceId\x12\x17\n" +
 	"\asize_mb\x18\x03 \x01(\x05R\x06sizeMb\x12\x1d\n" +
 	"\n" +
 	"service_id\x18\x04 \x01(\tR\tserviceId\x12#\n" +
-	"\rdesired_state\x18\x05 \x01(\tR\fdesiredState\"X\n" +
+	"\rdesired_state\x18\x05 \x01(\tR\fdesiredState\x12\x0e\n" +
+	"\x02s3\x18\x06 \x01(\bR\x02s3\x12\x16\n" +
+	"\x06public\x18\a \x01(\bR\x06public\"X\n" +
 	"\x0eNamespaceQuota\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12\x19\n" +
 	"\x05bytes\x18\x02 \x01(\x03H\x00R\x05bytes\x88\x01\x01B\b\n" +
