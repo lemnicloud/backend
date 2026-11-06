@@ -119,7 +119,7 @@ func serveConsole(e *core.RequestEvent, consoleDir string) error {
 	return e.HTML(http.StatusOK, fillDomain(string(raw), platform.ServicesDomain(e.App)))
 }
 
-// fillDomain writes the services domain after the sample name my-app--angel.
+// fillDomain writes the services domain after the sample name my-app.angel.
 // An unset domain leaves the name with no fake suffix.
 func fillDomain(page, domain string) string {
 	suffix := ""

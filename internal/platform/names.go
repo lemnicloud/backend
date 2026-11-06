@@ -18,32 +18,23 @@ var reservedSlugs = []string{"system", "admin", "api", "app", "www", "root"}
 // the namespace slug: the console keeps its own hostname.
 var reservedServiceNames = []string{"www", "api", "admin", "app", "status", "console"}
 
-// serviceHost is a web service's public hostname: <name>--<namespace slug>.<domain>.
-// The separator is two hyphens because a slug cannot contain "--", so the split is
-// the last "--" even when the service name has hyphens.
+// serviceHost is a web service's public hostname: <name>.<namespace slug>.<domain>.
 func serviceHost(name, slug, domain string) string {
-	return name + "--" + slug + "." + domain
+	return name + "." + slug + "." + domain
 }
 
-// hostLabel is the single label under the services domain, or false when host
-// is not a service hostname.
-func hostLabel(host, domain string) (string, bool) {
+// serviceNames splits host into the service name and namespace slug.
+// The host is exactly two labels under domain. A one-label name is not a service hostname.
+func serviceNames(host, domain string) (name, slug string, ok bool) {
 	domain = strings.ToLower(domain)
-	label, ok := strings.CutSuffix(strings.ToLower(host), "."+domain)
-	if domain == "" || !ok || label == "" || strings.Contains(label, ".") {
-		return "", false
-	}
-	return label, true
-}
-
-// splitServiceLabel splits <name>--<slug>. The slug is the part after the last
-// "--"; a slug is not allowed to contain that sequence.
-func splitServiceLabel(label string) (name, slug string, ok bool) {
-	i := strings.LastIndex(label, "--")
-	if i <= 0 || i+2 >= len(label) {
+	rest, found := strings.CutSuffix(strings.ToLower(host), "."+domain)
+	if domain == "" || !found {
 		return "", "", false
 	}
-	name, slug = label[:i], label[i+2:]
+	name, slug, found = strings.Cut(rest, ".")
+	if !found || strings.Contains(slug, ".") {
+		return "", "", false
+	}
 	if !migrations.ServiceNameRe.MatchString(name) || !migrations.SlugRe.MatchString(slug) {
 		return "", "", false
 	}
@@ -52,11 +43,7 @@ func splitServiceLabel(label string) (name, slug string, ok bool) {
 
 // webServiceByHost is the web service served at host, or nil when there isn't one.
 func webServiceByHost(app core.App, host, domain string) (*core.Record, error) {
-	label, ok := hostLabel(host, domain)
-	if !ok {
-		return nil, nil
-	}
-	name, slug, ok := splitServiceLabel(label)
+	name, slug, ok := serviceNames(host, domain)
 	if !ok {
 		return nil, nil
 	}

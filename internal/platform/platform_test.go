@@ -1870,14 +1870,14 @@ func TestServiceHost(t *testing.T) {
 	if got, _ := webServiceByHost(app, "hello."+domain, domain); got != nil {
 		t.Error("a hostname without the namespace slug was accepted")
 	}
-	if got, _ := webServiceByHost(app, "hello-"+slug+"."+domain, domain); got != nil {
-		t.Error("a single hyphen was treated as the separator")
+	if got, _ := webServiceByHost(app, "hello--"+slug+"."+domain, domain); got != nil {
+		t.Error("the old one-label hostname was accepted")
 	}
-	if got, _ := webServiceByHost(app, "hello--"+slug+".other.example", domain); got != nil {
+	if got, _ := webServiceByHost(app, "hello."+slug+".other.example", domain); got != nil {
 		t.Error("a hostname on another domain was accepted")
 	}
 
-	// my-app--erin is my-app in erin, not my in a namespace named app-erin.
+	// my-app.erin is my-app in erin, not my in a namespace named app.erin.
 	mine := map[string]any{"namespace": ns, "name": "my-app", "type": "web", "repo_url": "https://git.example.com/hello.git",
 		"runtime": svc.GetString("runtime"), "entrypoint": "./bin/hello", "tier": svc.GetString("tier")}
 	myApp := mustCreate(t, app, "services", mine)
@@ -1885,7 +1885,7 @@ func TestServiceHost(t *testing.T) {
 		t.Fatalf("hyphenated name resolved to %v", got)
 	}
 
-	// A single hyphen can sit in either part. "--" keeps the two addresses apart.
+	// A hyphen can sit in either label. The dot keeps the two addresses apart.
 	acme := mustCreate(t, app, "namespaces", map[string]any{"slug": "acme", "kind": "shared"})
 	dashed := mustCreate(t, app, "namespaces", map[string]any{"slug": "app-acme", "kind": "shared"})
 	shared := map[string]any{"namespace": acme.Id, "name": "web-app", "type": "web", "repo_url": "https://git.example.com/hello.git",
@@ -1895,19 +1895,22 @@ func TestServiceHost(t *testing.T) {
 	shared["name"] = "web"
 	second := mustCreate(t, app, "services", shared)
 	if got, _ := webServiceByHost(app, serviceHost("web-app", "acme", domain), domain); got == nil || got.Id != first.Id {
-		t.Fatalf("web-app--acme resolved to %v", got)
+		t.Fatalf("web-app.acme resolved to %v", got)
 	}
 	if got, _ := webServiceByHost(app, serviceHost("web", "app-acme", domain), domain); got == nil || got.Id != second.Id {
-		t.Fatalf("web--app-acme resolved to %v", got)
+		t.Fatalf("web.app-acme resolved to %v", got)
 	}
 
-	// Two characters would put "--" at the label's 3rd and 4th, the "xn--" form.
+	// Two characters are still refused. The name pattern stays at least 3.
 	shared["name"] = "db"
 	if _, err := create(t, app, "services", shared); err == nil || !strings.Contains(err.Error(), "at least 3") {
 		t.Errorf("a 2-character name: %v", err)
 	}
-	if _, _, ok := splitServiceLabel("db--acme"); ok {
-		t.Error("db--acme was read as a service hostname")
+	if _, _, ok := serviceNames("db.acme."+domain, domain); ok {
+		t.Error("db.acme was read as a service hostname")
+	}
+	if _, _, ok := serviceNames("db--acme."+domain, domain); ok {
+		t.Error("the old one-label form was read as a service hostname")
 	}
 	shared["name"] = "dbx"
 	if _, err := create(t, app, "services", shared); err != nil {
@@ -2060,7 +2063,22 @@ func TestEdgeWildcardDNS(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"*.in.angelcloud.example", "angelcloud.example"}
+	if len(cfg.Apps.TLS.Certificates.Automate) != 1 || cfg.Apps.TLS.Certificates.Automate[0] != "angelcloud.example" ||
+		len(cfg.Apps.TLS.Automation.Policies) != 1 || !slices.Equal(cfg.Apps.TLS.Automation.Policies[0].Subjects, []string{"angelcloud.example"}) {
+		t.Fatalf("tls without a web service = %+v", cfg.Apps.TLS)
+	}
+	svc, _, _ := deployFixture(t, app, 1)
+	workerNS := mustCreate(t, app, "namespaces", map[string]any{"slug": "workers", "kind": "shared"})
+	mustCreate(t, app, "services", map[string]any{"namespace": workerNS.Id, "name": "clock", "type": "worker", "repo_url": "https://git.example.com/clock.git",
+		"runtime": svc.GetString("runtime"), "entrypoint": "./bin/clock", "tier": svc.GetString("tier")})
+	raw, err = renderCaddyConfig(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"*.erin.in.angelcloud.example", "angelcloud.example"}
 	if !slices.Equal(cfg.Apps.TLS.Certificates.Automate, want) || len(cfg.Apps.TLS.Automation.Policies) != 1 || !slices.Equal(cfg.Apps.TLS.Automation.Policies[0].Subjects, want) {
 		t.Fatalf("tls = %+v", cfg.Apps.TLS)
 	}

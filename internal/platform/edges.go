@@ -372,6 +372,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	for _, ns := range namespaces {
 		namespaceByID[ns.Id] = namespaceInfo{slug: ns.GetString("slug"), logsAccount: ns.GetInt("logs_account_id")}
 	}
+	wildcardSlugs := map[string]struct{}{}
 	accessLogs := map[string]any{
 		// Runtime and admin logs stay in Caddy's process log; every access record goes
 		// to one structured file and carries its account as a field instead.
@@ -403,6 +404,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		if !ok || ns.slug == "" {
 			return nil, fmt.Errorf("service %s has no namespace", svc.GetString("name"))
 		}
+		wildcardSlugs[ns.slug] = struct{}{}
 		host := serviceHost(svc.GetString("name"), ns.slug, domain)
 		var hosts []string
 		redirect := ""
@@ -541,16 +543,14 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	}
 	switch askURL := configString(app, "edge.tls_ask_url"); {
 	case dnsProvider != "":
-		// One wildcard for every service, plus the console's own name, through the DNS challenge:
-		// new services get HTTPS at once, and their names never appear in certificate logs.
+		// One wildcard per namespace that has a web service, plus the console's own name
+		// when that name sits outside those wildcards. A wildcard covers a single label,
+		// so *.<services domain> does not cover <service>.<namespace>.<services domain>.
 		var provider map[string]any
 		if err := json.Unmarshal([]byte(dnsProvider), &provider); err != nil || provider["name"] == nil {
 			return nil, fmt.Errorf("edge tls_dns_provider: needs a Caddy DNS provider config with a \"name\"")
 		}
-		names := []string{"*." + domain}
-		if consoleHost != "" && !coveredBy(consoleHost, domain) {
-			names = append(names, consoleHost)
-		}
+		names := tlsDNSNames(wildcardSlugs, domain, consoleHost)
 		issuer := map[string]any{"module": "acme", "challenges": map[string]any{"dns": map[string]any{"provider": provider}}}
 		if email := edge.GetString("acme_email"); email != "" {
 			issuer["email"] = email
@@ -682,6 +682,28 @@ func caddyApps(raw string) (map[string]any, error) {
 		}
 	}
 	return apps, nil
+}
+
+// tlsDNSNames is the ACME subject list for DNS-01: *.<slug>.<domain> for each namespace
+// that has a web service, then the console hostname when no namespace wildcard covers it.
+func tlsDNSNames(slugs map[string]struct{}, domain, consoleHost string) []string {
+	names := make([]string, 0, len(slugs)+1)
+	parents := make([]string, 0, len(slugs))
+	for slug := range slugs {
+		parent := slug + "." + domain
+		parents = append(parents, parent)
+		names = append(names, "*."+parent)
+	}
+	slices.Sort(names)
+	if consoleHost == "" {
+		return names
+	}
+	for _, parent := range parents {
+		if coveredBy(consoleHost, parent) {
+			return names
+		}
+	}
+	return append(names, consoleHost)
 }
 
 // coveredBy reports whether host is one label under domain, so the domain's wildcard covers it.
