@@ -1,0 +1,610 @@
+package platform
+
+import (
+	"context"
+	"encoding/xml"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"angelcloud/backend/api"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+var dnsLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func (p *Platform) storageHost(host string) bool {
+	domain := strings.ToLower(configString(p.app, "storage.domain"))
+	if domain == "" {
+		return false
+	}
+	host = strings.ToLower(host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
+func splitStorageHost(host, domain string) (slug, volume string, virtual bool, ok bool) {
+	host = strings.ToLower(host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	rest, found := strings.CutSuffix(host, "."+strings.ToLower(domain))
+	if !found || rest == "" || strings.Contains(rest, "..") {
+		return "", "", false, false
+	}
+	parts := strings.Split(rest, ".")
+	switch len(parts) {
+	case 1:
+		return parts[0], "", false, dnsLabelRe.MatchString(parts[0])
+	case 2:
+		return parts[1], parts[0], true, dnsLabelRe.MatchString(parts[1]) && dnsLabelRe.MatchString(parts[0])
+	default:
+		return "", "", false, false
+	}
+}
+
+func (p *Platform) serveS3(e *core.RequestEvent) error {
+	domain := configString(p.app, "storage.domain")
+	slug, virtualVolume, virtual, ok := splitStorageHost(e.Request.Host, domain)
+	if !ok {
+		return s3Error(e, 404, "NoSuchBucket", "The specified bucket does not exist.")
+	}
+	ns, err := p.app.FindFirstRecordByData("namespaces", "slug", slug)
+	if err != nil {
+		return s3Error(e, 404, "NoSuchBucket", "The specified bucket does not exist.")
+	}
+	sig, signed := parseSigV4(e.Request)
+	var actor string
+	if signed {
+		key, found := p.storageSecret(sig.accessKey)
+		if !found || key.namespace != ns.Id || !sig.valid(e.Request, key.secret, time.Now().UTC()) {
+			return s3Error(e, 403, "SignatureDoesNotMatch", "The request signature does not match.")
+		}
+		if strings.HasPrefix(sig.payloadHash, "STREAMING-AWS4-HMAC-SHA256-PAYLOAD") {
+			return s3Error(e, 400, "InvalidRequest", "Signed streaming payload is not supported.")
+		}
+		actor = sig.accessKey
+	}
+	bucket, keyPath := s3Path(e.Request.URL.Path, virtual, virtualVolume)
+	if bucket == "" && !virtual {
+		if !signed {
+			return s3Error(e, 403, "AccessDenied", "Access Denied.")
+		}
+		if e.Request.Method == http.MethodGet {
+			return p.s3ListBuckets(e, ns.Id)
+		}
+		return s3Error(e, 405, "MethodNotAllowed", "The specified method is not allowed.")
+	}
+	volume := p.s3Volume(ns.Id, bucket)
+	if volume == nil {
+		return s3Error(e, 404, "NoSuchBucket", "The specified bucket does not exist.")
+	}
+	if !signed && !s3AnonymousRead(e.Request, volume, keyPath) {
+		return s3Error(e, 403, "AccessDenied", "Access Denied.")
+	}
+	return p.s3Object(e, volume, keyPath, actor)
+}
+
+func s3AnonymousRead(r *http.Request, volume *core.Record, key string) bool {
+	if !volume.GetBool("public") || key == "" {
+		return false
+	}
+	if r.URL.RawQuery != "" && !onlyPresignQuery(r.URL.Query()) {
+		return false
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		return r.URL.Query().Get("uploadId") == ""
+	default:
+		return false
+	}
+}
+
+func onlyPresignQuery(v url.Values) bool {
+	for key := range v {
+		if !strings.HasPrefix(key, "X-Amz-") {
+			return false
+		}
+	}
+	return true
+}
+
+func s3Path(raw string, virtual bool, virtualVolume string) (bucket, key string) {
+	raw = strings.TrimPrefix(raw, "/")
+	if virtual {
+		return virtualVolume, raw
+	}
+	bucket, key, _ = strings.Cut(raw, "/")
+	return bucket, key
+}
+
+func (p *Platform) s3Volume(namespace, name string) *core.Record {
+	if name == "" || strings.Contains(name, "/") {
+		return nil
+	}
+	row, err := p.app.FindFirstRecordByFilter("volumes", "namespace = {:n} && name = {:name}", map[string]any{"n": namespace, "name": name})
+	if err != nil || !row.GetBool("s3") || row.GetString("status") != "ready" || row.GetString("desired_state") == "deleted" {
+		return nil
+	}
+	return row
+}
+
+func (p *Platform) s3ListBuckets(e *core.RequestEvent, namespace string) error {
+	rows, err := p.app.FindRecordsByFilter("volumes", "namespace = {:n} && s3 = true && status = 'ready' && desired_state != 'deleted'", "name", 0, 0, map[string]any{"n": namespace})
+	if err != nil {
+		return s3Error(e, 500, "InternalError", "Could not list buckets.")
+	}
+	type bucket struct {
+		XMLName      xml.Name `xml:"Bucket"`
+		Name         string   `xml:"Name"`
+		CreationDate string   `xml:"CreationDate"`
+	}
+	out := struct {
+		XMLName xml.Name `xml:"ListAllMyBucketsResult"`
+		Buckets []bucket `xml:"Buckets>Bucket"`
+	}{}
+	for _, row := range rows {
+		out.Buckets = append(out.Buckets, bucket{Name: row.GetString("name"), CreationDate: row.GetDateTime("created").Time().UTC().Format(time.RFC3339)})
+	}
+	return writeXML(e, 200, out)
+}
+
+func (p *Platform) s3Object(e *core.RequestEvent, volume *core.Record, key, actor string) error {
+	q := e.Request.URL.Query()
+	switch {
+	case q.Has("uploads") && e.Request.Method == http.MethodPost && key != "":
+		return p.s3Call(e, volume, actor, api.FileRequest{Op: "multipart-create", Path: key}, nil, func(resp api.FileResponse) error {
+			return writeXML(e, 200, struct {
+				XMLName  xml.Name `xml:"InitiateMultipartUploadResult"`
+				Bucket   string   `xml:"Bucket"`
+				Key      string   `xml:"Key"`
+				UploadId string   `xml:"UploadId"`
+			}{Bucket: volume.GetString("name"), Key: key, UploadId: resp.UploadID})
+		})
+	case q.Get("uploadId") != "" && q.Get("partNumber") != "" && e.Request.Method == http.MethodPut:
+		n, _ := strconv.Atoi(q.Get("partNumber"))
+		req := api.FileRequest{Op: "part", UploadID: q.Get("uploadId"), PartNumber: n, Path: key}
+		if src := q.Get("x-amz-copy-source"); src != "" {
+			return p.s3CopyPart(e, volume, actor, req, src)
+		}
+		return p.s3Upload(e, volume, actor, req)
+	case q.Get("uploadId") != "" && e.Request.Method == http.MethodPost:
+		return p.s3Complete(e, volume, actor, key, q.Get("uploadId"))
+	case q.Get("uploadId") != "" && e.Request.Method == http.MethodDelete:
+		return p.s3Call(e, volume, actor, api.FileRequest{Op: "abort", UploadID: q.Get("uploadId"), Path: key}, nil, func(api.FileResponse) error {
+			e.Response.WriteHeader(204)
+			return nil
+		})
+	case q.Has("uploadId") && e.Request.Method == http.MethodGet:
+		return p.s3Call(e, volume, actor, api.FileRequest{Op: "list-parts", UploadID: q.Get("uploadId")}, nil, func(resp api.FileResponse) error {
+			type part struct {
+				Number int    `xml:"PartNumber"`
+				ETag   string `xml:"ETag"`
+			}
+			out := struct {
+				XMLName xml.Name `xml:"ListPartsResult"`
+				Parts   []part   `xml:"Part"`
+			}{}
+			for _, item := range resp.Parts {
+				out.Parts = append(out.Parts, part{Number: item.Number, ETag: `"` + item.ETag + `"`})
+			}
+			return writeXML(e, 200, out)
+		})
+	case q.Has("uploads") && e.Request.Method == http.MethodGet && key == "":
+		return p.s3Call(e, volume, actor, api.FileRequest{Op: "list-uploads"}, nil, func(resp api.FileResponse) error {
+			type up struct {
+				Key      string `xml:"Key"`
+				UploadId string `xml:"UploadId"`
+			}
+			out := struct {
+				XMLName xml.Name `xml:"ListMultipartUploadsResult"`
+				Uploads []up     `xml:"Upload"`
+			}{}
+			for _, item := range resp.Entries {
+				out.Uploads = append(out.Uploads, up{Key: item.Name, UploadId: item.Type})
+			}
+			return writeXML(e, 200, out)
+		})
+	case e.Request.Method == http.MethodPost && q.Has("delete") && key == "":
+		return p.s3DeleteMany(e, volume, actor)
+	}
+	switch e.Request.Method {
+	case http.MethodGet, http.MethodHead:
+		if key == "" {
+			if e.Request.Method == http.MethodHead {
+				e.Response.WriteHeader(200)
+				return nil
+			}
+			return p.s3List(e, volume, key)
+		}
+		if e.Request.Method == http.MethodHead {
+			return p.s3Head(e, volume, actor, key)
+		}
+		return p.s3Get(e, volume, actor, key)
+	case http.MethodPut:
+		if src := e.Request.Header.Get("X-Amz-Copy-Source"); src != "" && key != "" {
+			return p.s3Copy(e, volume, actor, key, src)
+		}
+		if key == "" {
+			e.Response.WriteHeader(200)
+			return nil
+		}
+		return p.s3Upload(e, volume, actor, api.FileRequest{Op: "upload", Path: key, Replace: true, Parents: true})
+	case http.MethodDelete:
+		if key == "" {
+			return s3Error(e, 405, "MethodNotAllowed", "Bucket deletion is not supported.")
+		}
+		return p.s3Call(e, volume, actor, api.FileRequest{Op: "delete", Path: key}, nil, func(api.FileResponse) error {
+			e.Response.WriteHeader(204)
+			return nil
+		})
+	default:
+		return s3Error(e, 405, "MethodNotAllowed", "The specified method is not allowed.")
+	}
+}
+
+func (p *Platform) s3List(e *core.RequestEvent, volume *core.Record, _ string) error {
+	q := e.Request.URL.Query()
+	maxKeys, _ := strconv.Atoi(q.Get("max-keys"))
+	resp, err := p.callVolume(e.Request.Context(), volume, "", api.FileRequest{
+		Op: "list", Prefix: q.Get("prefix"), Delimiter: q.Get("delimiter"), MaxKeys: maxKeys, Cursor: q.Get("continuation-token"), Recursive: q.Get("delimiter") == "",
+	}, nil)
+	if err != nil {
+		return s3Status(e, err)
+	}
+	if resp.Status >= 400 {
+		return s3FromFile(e, resp)
+	}
+	type content struct {
+		Key          string `xml:"Key"`
+		Size         int64  `xml:"Size"`
+		LastModified string `xml:"LastModified"`
+	}
+	type prefix struct {
+		Prefix string `xml:"Prefix"`
+	}
+	out := struct {
+		XMLName               xml.Name  `xml:"ListBucketResult"`
+		Name                  string    `xml:"Name"`
+		Contents              []content `xml:"Contents"`
+		CommonPrefixes        []prefix  `xml:"CommonPrefixes"`
+		IsTruncated           bool      `xml:"IsTruncated"`
+		NextContinuationToken string    `xml:"NextContinuationToken,omitempty"`
+		KeyCount              int       `xml:"KeyCount"`
+	}{Name: volume.GetString("name"), IsTruncated: resp.Next != "", NextContinuationToken: resp.Next}
+	for _, item := range resp.Entries {
+		if item.Type == "prefix" {
+			out.CommonPrefixes = append(out.CommonPrefixes, prefix{Prefix: item.Name})
+			continue
+		}
+		out.Contents = append(out.Contents, content{Key: item.Name, Size: item.Size, LastModified: item.Modified.UTC().Format(time.RFC3339)})
+	}
+	out.KeyCount = len(out.Contents) + len(out.CommonPrefixes)
+	return writeXML(e, 200, out)
+}
+
+func (p *Platform) s3Head(e *core.RequestEvent, volume *core.Record, actor, key string) error {
+	resp, err := p.callVolume(e.Request.Context(), volume, actor, api.FileRequest{Op: "stat", Path: key}, nil)
+	if err != nil {
+		return s3Status(e, err)
+	}
+	if resp.Status >= 400 || resp.Content != "file" {
+		if resp.Status < 400 {
+			resp.Status = 404
+		}
+		return s3FromFile(e, resp)
+	}
+	e.Response.Header().Set("ETag", `"`+resp.ETag+`"`)
+	e.Response.Header().Set("Content-Length", strconv.FormatInt(resp.Size, 10))
+	e.Response.Header().Set("Last-Modified", resp.Modified.UTC().Format(http.TimeFormat))
+	e.Response.Header().Set("Accept-Ranges", "bytes")
+	e.Response.WriteHeader(200)
+	return nil
+}
+
+func (p *Platform) s3Get(e *core.RequestEvent, volume *core.Record, actor, key string) error {
+	req := api.FileRequest{Op: "download", Path: key}
+	if start, length, ok := parseRange(e.Request.Header.Get("Range")); ok {
+		req.Offset, req.Length = start, length
+	}
+	return p.s3Download(e, volume, actor, req)
+}
+
+func (p *Platform) s3Upload(e *core.RequestEvent, volume *core.Record, actor string, req api.FileRequest) error {
+	body, err := decodeS3Body(e.Request)
+	if err != nil {
+		return s3Error(e, 400, "InvalidRequest", "The request body could not be read.")
+	}
+	resp, err := p.callVolume(e.Request.Context(), volume, actor, req, body)
+	if err != nil {
+		return s3Status(e, err)
+	}
+	if resp.Status >= 400 {
+		return s3FromFile(e, resp)
+	}
+	if resp.ETag != "" {
+		e.Response.Header().Set("ETag", `"`+resp.ETag+`"`)
+	}
+	e.Response.WriteHeader(200)
+	return nil
+}
+
+func (p *Platform) s3Copy(e *core.RequestEvent, volume *core.Record, actor, key, src string) error {
+	src = strings.TrimPrefix(src, "/")
+	srcBucket, srcKey, _ := strings.Cut(src, "/")
+	source := p.s3Volume(volume.GetString("namespace"), srcBucket)
+	if source == nil {
+		return s3Error(e, 404, "NoSuchBucket", "The specified bucket does not exist.")
+	}
+	req := api.FileRequest{Op: "copy", Path: srcKey, Destination: key, Replace: true, Parents: true}
+	if source.Id != volume.Id {
+		req.DestinationVolume = source.Id
+		req.Path = srcKey
+		req.Destination = key
+	}
+	resp, err := p.callVolume(e.Request.Context(), volume, actor, req, nil)
+	if err != nil {
+		return s3Status(e, err)
+	}
+	if resp.Status >= 400 {
+		return s3FromFile(e, resp)
+	}
+	return writeXML(e, 200, struct {
+		XMLName xml.Name `xml:"CopyObjectResult"`
+		ETag    string   `xml:"ETag"`
+	}{ETag: `"` + resp.ETag + `"`})
+}
+
+func (p *Platform) s3CopyPart(e *core.RequestEvent, volume *core.Record, actor string, req api.FileRequest, src string) error {
+	src = strings.TrimPrefix(src, "/")
+	srcBucket, srcKey, _ := strings.Cut(src, "/")
+	source := p.s3Volume(volume.GetString("namespace"), srcBucket)
+	if source == nil {
+		return s3Error(e, 404, "NoSuchBucket", "The specified bucket does not exist.")
+	}
+	start, length, _ := parseRange(e.Request.Header.Get("X-Amz-Copy-Source-Range"))
+	part := api.FileRequest{Op: "part-copy", Path: srcKey, Destination: req.Path, UploadID: req.UploadID, PartNumber: req.PartNumber, DestinationVolume: source.Id, Offset: start, Length: length}
+	if source.Id == volume.Id {
+		part.DestinationVolume = ""
+	}
+	return p.s3Call(e, volume, actor, part, nil, func(resp api.FileResponse) error {
+		e.Response.Header().Set("ETag", `"`+resp.ETag+`"`)
+		e.Response.WriteHeader(200)
+		return nil
+	})
+}
+
+func (p *Platform) s3Complete(e *core.RequestEvent, volume *core.Record, actor, key, uploadID string) error {
+	var body struct {
+		Parts []struct {
+			Number int    `xml:"PartNumber"`
+			ETag   string `xml:"ETag"`
+		} `xml:"Part"`
+	}
+	if err := xml.NewDecoder(e.Request.Body).Decode(&body); err != nil {
+		return s3Error(e, 400, "MalformedXML", "The XML you provided was not well-formed.")
+	}
+	parts := make([]api.FilePart, 0, len(body.Parts))
+	for _, part := range body.Parts {
+		parts = append(parts, api.FilePart{Number: part.Number, ETag: strings.Trim(part.ETag, `"`)})
+	}
+	return p.s3Call(e, volume, actor, api.FileRequest{Op: "complete", Path: key, UploadID: uploadID, Parts: parts}, nil, func(resp api.FileResponse) error {
+		return writeXML(e, 200, struct {
+			XMLName xml.Name `xml:"CompleteMultipartUploadResult"`
+			Bucket  string   `xml:"Bucket"`
+			Key     string   `xml:"Key"`
+			ETag    string   `xml:"ETag"`
+		}{Bucket: volume.GetString("name"), Key: key, ETag: `"` + resp.ETag + `"`})
+	})
+}
+
+func (p *Platform) s3DeleteMany(e *core.RequestEvent, volume *core.Record, actor string) error {
+	var body struct {
+		Objects []struct {
+			Key string `xml:"Key"`
+		} `xml:"Object"`
+	}
+	if err := xml.NewDecoder(e.Request.Body).Decode(&body); err != nil {
+		return s3Error(e, 400, "MalformedXML", "The XML you provided was not well-formed.")
+	}
+	paths := make([]string, 0, len(body.Objects))
+	for _, object := range body.Objects {
+		paths = append(paths, object.Key)
+	}
+	return p.s3Call(e, volume, actor, api.FileRequest{Op: "delete-many", Paths: paths}, nil, func(resp api.FileResponse) error {
+		type errItem struct {
+			Key     string `xml:"Key"`
+			Code    string `xml:"Code"`
+			Message string `xml:"Message"`
+		}
+		out := struct {
+			XMLName xml.Name  `xml:"DeleteResult"`
+			Errors  []errItem `xml:"Error"`
+		}{}
+		for _, item := range resp.Entries {
+			out.Errors = append(out.Errors, errItem{Key: item.Name, Code: "InternalError", Message: item.Type})
+		}
+		return writeXML(e, 200, out)
+	})
+}
+
+func (p *Platform) s3Call(e *core.RequestEvent, volume *core.Record, actor string, req api.FileRequest, body io.Reader, ok func(api.FileResponse) error) error {
+	resp, err := p.callVolume(e.Request.Context(), volume, actor, req, body)
+	if err != nil {
+		return s3Status(e, err)
+	}
+	if resp.Status >= 400 {
+		return s3FromFile(e, resp)
+	}
+	return ok(resp)
+}
+
+func (p *Platform) callVolume(ctx context.Context, volume *core.Record, actor string, req api.FileRequest, body io.Reader) (api.FileResponse, error) {
+	op, err := p.stageVolumeOp(volume, actor, req)
+	if err != nil {
+		return api.FileResponse{}, err
+	}
+	op.skipUser = true
+	h := p.files
+	defer func() {
+		h.mu.Lock()
+		delete(h.ops, op.offer.ID)
+		close(op.done)
+		h.mu.Unlock()
+		h.active.Done()
+	}()
+	if !p.dispatchFileGRPC(op) {
+		return api.FileResponse{Status: 503, Error: "Runner didn't accept the operation."}, nil
+	}
+	if req.Op == "upload" || req.Op == "part" {
+		resp, ready, err := p.waitReady(ctx, op)
+		if err != nil {
+			p.cancelFile(op)
+			return api.FileResponse{}, err
+		}
+		if !ready {
+			return resp, nil
+		}
+		if err := copyUpload(ctx, op, body); err != nil {
+			p.cancelFile(op)
+			return api.FileResponse{}, err
+		}
+	}
+	return p.waitFileResult(ctx, op)
+}
+
+func (p *Platform) s3Download(e *core.RequestEvent, volume *core.Record, actor string, req api.FileRequest) error {
+	ctx := e.Request.Context()
+	op, err := p.stageVolumeOp(volume, actor, req)
+	if err != nil {
+		return s3Status(e, err)
+	}
+	op.skipUser = true
+	h := p.files
+	defer func() {
+		h.mu.Lock()
+		delete(h.ops, op.offer.ID)
+		close(op.done)
+		h.mu.Unlock()
+		h.active.Done()
+	}()
+	if !p.dispatchFileGRPC(op) {
+		return s3Error(e, 503, "ServiceUnavailable", "The volume's runner is unavailable.")
+	}
+	header := false
+	for {
+		select {
+		case resp := <-op.result:
+			if !header {
+				return s3FromFile(e, resp)
+			}
+			return nil
+		case <-ctx.Done():
+			p.cancelFile(op)
+			return ctx.Err()
+		case msg := <-op.fromRun:
+			if res := msg.GetResult(); res != nil && !res.GetOk() {
+				if header {
+					return nil
+				}
+				return s3FromFile(e, transferResponse(res))
+			}
+			if hdr := msg.GetHeader(); hdr != nil {
+				header = true
+				e.Response.Header().Set("Accept-Ranges", "bytes")
+				e.Response.Header().Set("Content-Length", strconv.FormatInt(hdr.GetSize(), 10))
+				e.Response.Header().Set("Content-Type", "application/octet-stream")
+				if hdr.GetEtag() != "" {
+					e.Response.Header().Set("ETag", `"`+hdr.GetEtag()+`"`)
+				}
+				if req.Offset > 0 || req.Length > 0 {
+					e.Response.WriteHeader(206)
+				} else {
+					e.Response.WriteHeader(200)
+				}
+				continue
+			}
+			if chunk := msg.GetChunk(); chunk != nil {
+				if _, err := e.Response.Write(chunk.GetData()); err != nil {
+					return err
+				}
+				continue
+			}
+			if msg.GetEnd() != nil {
+				return nil
+			}
+		}
+	}
+}
+
+func parseRange(h string) (start, length int64, ok bool) {
+	h = strings.TrimPrefix(h, "bytes=")
+	left, right, found := strings.Cut(h, "-")
+	if !found || left == "" {
+		return 0, 0, false
+	}
+	start, err := strconv.ParseInt(left, 10, 64)
+	if err != nil || start < 0 {
+		return 0, 0, false
+	}
+	if right == "" {
+		return start, 0, true
+	}
+	end, err := strconv.ParseInt(right, 10, 64)
+	if err != nil || end < start {
+		return 0, 0, false
+	}
+	return start, end - start + 1, true
+}
+
+func s3Error(e *core.RequestEvent, status int, code, message string) error {
+	e.Response.Header().Set("Content-Type", "application/xml")
+	e.Response.WriteHeader(status)
+	_, _ = e.Response.Write([]byte("<Error><Code>" + code + "</Code><Message>" + message + "</Message></Error>"))
+	return nil
+}
+
+func s3FromFile(e *core.RequestEvent, resp api.FileResponse) error {
+	code := "InternalError"
+	status := resp.Status
+	switch status {
+	case 404:
+		code = "NoSuchKey"
+	case 409:
+		code = "ConditionalRequestConflict"
+	case 429:
+		code = "SlowDown"
+		status = 503
+	case 507:
+		code = "InsufficientStorage"
+	case 503:
+		code = "ServiceUnavailable"
+	}
+	if status < 400 {
+		status = 500
+	}
+	return s3Error(e, status, code, resp.Error)
+}
+
+func s3Status(e *core.RequestEvent, err error) error {
+	if errors.Is(err, errFileShutdown) {
+		return s3Error(e, 503, "ServiceUnavailable", "Server is shutting down.")
+	}
+	return s3Error(e, 503, "ServiceUnavailable", "The volume's runner is unavailable.")
+}
+
+func writeXML(e *core.RequestEvent, status int, v any) error {
+	e.Response.Header().Set("Content-Type", "application/xml")
+	e.Response.WriteHeader(status)
+	_, _ = e.Response.Write([]byte(xml.Header))
+	enc := xml.NewEncoder(e.Response)
+	return enc.Encode(v)
+}

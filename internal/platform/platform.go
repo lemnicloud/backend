@@ -29,6 +29,8 @@ type Platform struct {
 	grpcCfg   GRPCConfig
 	grpcOnce  sync.Once
 	runnerSrv *runnerServer
+
+	storageKeys storageKeyCache
 }
 
 // Register binds every hook and route to app.
@@ -52,7 +54,14 @@ func Register(app core.App) *Platform {
 	p.bindMonitoring()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		se.Router.BindFunc(func(e *core.RequestEvent) error {
+			if p.storageHost(e.Request.Host) {
+				return p.serveS3(e)
+			}
+			return e.Next()
+		})
 		p.bindFileRoutes(se)
+		p.bindStorageKeyRoutes(se)
 		se.Router.POST("/api/services/{id}/deploy", requireVerified(p.deploy)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/deployed-source", p.deployedSource).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/releases/{release}/build-log", p.releaseBuildLog).Bind(apis.RequireAuth("users"))

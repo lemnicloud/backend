@@ -169,7 +169,7 @@ func (s *runnerServer) Connect(stream runnerv1.Runner_ConnectServer) error {
 
 	if err := stream.Send(&runnerv1.BackendToRunner{Body: &runnerv1.BackendToRunner_Welcome{Welcome: &runnerv1.Welcome{
 		ProtocolVersion: protocolVersionV1, SessionId: sess.id, Generation: sess.generation,
-		HeartbeatIntervalSeconds: 10, MaxFileOperations: 16, ServerInstance: s.instance,
+		HeartbeatIntervalSeconds: 10, MaxFileOperations: 64, ServerInstance: s.instance,
 		Capabilities: []runnerv1.Capability{
 			runnerv1.Capability_CAPABILITY_DESIRED_STATE,
 			runnerv1.Capability_CAPABILITY_FILES,

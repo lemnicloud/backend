@@ -43,7 +43,7 @@ var serviceProxyReserved = map[string]bool{
 }
 
 var (
-	edgePlatformConfigKeys = []string{"services.domain", "console.host", "edge.tls_ask_url", "edge.tls_issuer"}
+	edgePlatformConfigKeys = []string{"services.domain", "console.host", "storage.domain", "edge.tls_ask_url", "edge.tls_issuer"}
 	edgeConfigFields       = map[string][]string{
 		"edges": {
 			"admin_url", "admin_block", "tls_certificate", "tls_key", "trusted_proxies",
@@ -54,6 +54,7 @@ var (
 		"edge_configs": {"name", "config", "hidden"},
 		"cells":        {"service", "desired_state", "actual_state", "ip", "ready_at"},
 		"namespaces":   {"slug", "logs_account_id"},
+		"volumes":      {"namespace", "name", "s3"},
 	}
 )
 
@@ -118,7 +119,7 @@ func (p *Platform) bindEdges() {
 		}
 		return e.Next()
 	}
-	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs"}
+	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs", "volumes"}
 	p.app.OnRecordAfterCreateSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterDeleteSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterUpdateSuccess(collections...).BindFunc(updated)
@@ -133,6 +134,8 @@ func edgeRecordAffectsConfig(app core.App, r *core.Record) bool {
 		return true
 	case "services":
 		return r.GetString("type") == "web" || (orig != nil && orig.GetString("type") == "web")
+	case "volumes":
+		return r.GetBool("s3") || (orig != nil && orig.GetBool("s3"))
 	case "cells":
 		serviceIDs := []string{r.GetString("service")}
 		if orig != nil {
@@ -176,6 +179,7 @@ func fieldsChanged(r *core.Record, fields ...string) bool {
 func (p *Platform) info(e *core.RequestEvent) error {
 	return e.JSON(200, map[string]any{
 		"services_domain":    configString(e.App, "services.domain"),
+		"storage_domain":     configString(e.App, "storage.domain"),
 		"namespace_creation": userMayCreateNamespaces(e.App, e.Auth),
 		"monitoring_url":     configString(e.App, "monitoring.public_url"),
 	})
@@ -191,11 +195,72 @@ func (p *Platform) tlsAsk(e *core.RequestEvent) error {
 		}
 		return e.NotFoundError("", nil)
 	}
+	if storageTLSHost(e.App, host) {
+		return e.NoContent(200)
+	}
 	svc, err := webServiceByHost(e.App, host, configString(e.App, "services.domain"))
 	if err != nil || svc == nil {
 		return e.NotFoundError("", nil)
 	}
 	return e.NoContent(200)
+}
+
+func storageTLSHost(app core.App, host string) bool {
+	domain := strings.ToLower(configString(app, "storage.domain"))
+	if domain == "" {
+		return false
+	}
+	rest, ok := strings.CutSuffix(strings.ToLower(host), "."+domain)
+	if !ok || rest == "" || strings.Contains(rest, "..") {
+		return false
+	}
+	parts := strings.Split(rest, ".")
+	switch len(parts) {
+	case 1:
+		if !dnsLabelRe.MatchString(parts[0]) {
+			return false
+		}
+		_, err := app.FindFirstRecordByData("namespaces", "slug", parts[0])
+		return err == nil
+	case 2:
+		if !dnsLabelRe.MatchString(parts[0]) || !dnsLabelRe.MatchString(parts[1]) {
+			return false
+		}
+		ns, err := app.FindFirstRecordByData("namespaces", "slug", parts[1])
+		if err != nil {
+			return false
+		}
+		row, err := app.FindFirstRecordByFilter("volumes", "namespace = {:n} && name = {:name} && s3 = true && desired_state != 'deleted'", map[string]any{"n": ns.Id, "name": parts[0]})
+		return err == nil && dnsLabelRe.MatchString(row.GetString("name"))
+	default:
+		return false
+	}
+}
+
+func storageDNSSlugs(app core.App) []string {
+	rows, err := app.FindRecordsByFilter("volumes", "s3 = true && desired_state != 'deleted'", "name", 0, 0)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var slugs []string
+	for _, row := range rows {
+		if !dnsLabelRe.MatchString(row.GetString("name")) {
+			continue
+		}
+		ns, err := app.FindRecordById("namespaces", row.GetString("namespace"))
+		if err != nil {
+			continue
+		}
+		slug := ns.GetString("slug")
+		if _, ok := seen[slug]; ok || !dnsLabelRe.MatchString(slug) {
+			continue
+		}
+		seen[slug] = struct{}{}
+		slugs = append(slugs, slug)
+	}
+	slices.Sort(slugs)
+	return slugs
 }
 
 // runEdgeReconciler checks every registered edge when its rendered config may have changed,
@@ -504,6 +569,23 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			"terminal": true,
 		}}, routes...)
 	}
+	if upstream := edge.GetString("console_upstream"); upstream != "" {
+		if storageDomain := configString(app, "storage.domain"); storageDomain != "" {
+			hosts := []string{"*." + storageDomain}
+			for _, slug := range storageDNSSlugs(app) {
+				hosts = append(hosts, "*."+slug+"."+storageDomain)
+			}
+			routes = append([]any{map[string]any{
+				"@id":   "storage",
+				"match": []any{map[string]any{"host": hosts}},
+				"handle": []any{
+					map[string]any{"handler": "log_append", "key": "logs_account_id", "value": "0"},
+					map[string]any{"handler": "reverse_proxy", "upstreams": []any{map[string]string{"dial": upstream}}},
+				},
+				"terminal": true,
+			}}, routes...)
+		}
+	}
 
 	admin := map[string]any{"listen": "127.0.0.1:2019"}
 	if raw := edge.GetString("admin_block"); raw != "" && raw != "null" {
@@ -551,6 +633,12 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			return nil, fmt.Errorf("edge tls_dns_provider: needs a Caddy DNS provider config with a \"name\"")
 		}
 		names := tlsDNSNames(wildcardSlugs, domain, consoleHost)
+		if storageDomain := configString(app, "storage.domain"); storageDomain != "" {
+			names = append(names, "*."+storageDomain)
+			for _, slug := range storageDNSSlugs(app) {
+				names = append(names, "*."+slug+"."+storageDomain)
+			}
+		}
 		issuer := map[string]any{"module": "acme", "challenges": map[string]any{"dns": map[string]any{"provider": provider}}}
 		if email := edge.GetString("acme_email"); email != "" {
 			issuer["email"] = email

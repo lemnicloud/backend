@@ -84,6 +84,14 @@ enum FileOp {
   FILE_OP_DELETE = 9;
   FILE_OP_UPLOAD = 10;
   FILE_OP_DOWNLOAD = 11;
+  FILE_OP_STAT = 12;
+  FILE_OP_DELETE_MANY = 13;
+  FILE_OP_MULTIPART_CREATE = 14;
+  FILE_OP_PART = 15;
+  FILE_OP_COMPLETE = 16;
+  FILE_OP_ABORT = 17;
+  FILE_OP_LIST_PARTS = 18;
+  FILE_OP_LIST_UPLOADS = 19;
 }
 
 enum TransferDirection {
@@ -410,6 +418,23 @@ message FileOperation {
   int64 deadline_unix_ms = 14;
   // nonce is the one-use attachment secret for upload and download.
   string nonce = 15;
+  bool parents = 16;
+  int64 offset = 17;
+  int64 length = 18;
+  bool recursive = 19;
+  string prefix = 20;
+  string delimiter = 21;
+  int32 max_keys = 22;
+  string upload_id = 23;
+  int32 part_number = 24;
+  repeated string paths = 25;
+  repeated FilePart parts = 26;
+  string destination_volume_id = 27;
+}
+
+message FilePart {
+  int32 number = 1;
+  string etag = 2;
 }
 
 message FileResult {
@@ -427,6 +452,10 @@ message FileResult {
   string revision = 12;
   int64 size = 13;
   string next = 14;
+  string etag = 15;
+  int64 modified_unix_ms = 16;
+  string upload_id = 17;
+  repeated FilePart parts = 18;
 }
 
 message FileEntryResult {
@@ -434,6 +463,7 @@ message FileEntryResult {
   string type = 2;
   int64 size = 3;
   int64 modified_unix_ms = 4;
+  string etag = 5;
 }
 
 message CancelOperation {
@@ -461,6 +491,7 @@ message TransferRunner {
 
 message TransferHeader {
   int64 size = 1;
+  string etag = 2;
 }
 
 message TransferBackend {
@@ -498,6 +529,8 @@ message TransferResult {
   bool ok = 2;
   ErrorReason reason = 3;
   string message = 4;
+  string etag = 5;
+  int64 size = 6;
 }
 
 // The runner owns the PTY, so it sends output and receives input.

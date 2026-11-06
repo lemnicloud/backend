@@ -23,6 +23,7 @@ type fileOperation struct {
 	runner     string
 	claimed    bool
 	attached   bool
+	skipUser   bool
 	done       chan struct{}
 	grpc       bool
 	nonce      string
@@ -158,6 +159,10 @@ func (p *Platform) stageFileOp(volume, user string, req api.FileRequest) (*fileO
 	if err != nil {
 		return nil, err
 	}
+	return p.stageVolumeOp(v, user, req)
+}
+
+func (p *Platform) stageVolumeOp(v *core.Record, actor string, req api.FileRequest) (*fileOperation, error) {
 	r := v.GetString("runner")
 	runner, err := p.app.FindRecordById("runners", r)
 	if err != nil || !fresh(runner) {
@@ -175,7 +180,7 @@ func (p *Platform) stageFileOp(volume, user string, req api.FileRequest) (*fileO
 			count++
 		}
 	}
-	if count >= 16 {
+	if count >= 64 {
 		return nil, apis.NewApiError(429, "Runner is busy. Try again shortly.", nil)
 	}
 	select {
@@ -183,7 +188,7 @@ func (p *Platform) stageFileOp(volume, user string, req api.FileRequest) (*fileO
 		return nil, apis.NewApiError(503, "Server is shutting down.", nil)
 	default:
 	}
-	op := &fileOperation{offer: api.FileOffer{ID: fileID(), Volume: volume, Namespace: v.GetString("namespace"), Request: req}, user: user, runner: r, done: make(chan struct{})}
+	op := &fileOperation{offer: api.FileOffer{ID: fileID(), Volume: v.Id, Namespace: v.GetString("namespace"), Request: req}, user: actor, runner: r, done: make(chan struct{})}
 	h.active.Add(1)
 	h.ops[op.offer.ID] = op
 	return op, nil

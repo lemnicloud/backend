@@ -12,6 +12,7 @@ import (
 
 	"angelcloud/backend/api"
 	runnerv1 "angelcloud/backend/api/runner/v1"
+	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -454,7 +455,16 @@ func (p *Platform) takeTransfer(runnerID string, attach *runnerv1.TransferAttach
 		deliverFile(op, api.FileResponse{Status: 400, Error: "Invalid runner response."})
 		return nil, status.Error(codes.InvalidArgument, "wrong transfer direction")
 	}
-	v, err := p.fileAccess(op.offer.Volume, op.user)
+	var v *core.Record
+	var err error
+	if op.skipUser {
+		v, err = p.app.FindRecordById("volumes", op.offer.Volume)
+		if err != nil || !v.GetBool("s3") || v.GetString("status") != "ready" {
+			err = apis.NewNotFoundError("", nil)
+		}
+	} else {
+		v, err = p.fileAccess(op.offer.Volume, op.user)
+	}
 	if err != nil || v.GetString("runner") != runnerID {
 		deliverFile(op, api.FileResponse{Status: 404, Error: "Operation no longer authorized."})
 		return nil, status.Error(codes.NotFound, "operation not found")
@@ -545,11 +555,19 @@ func fileOpProto(op *fileOperation) *runnerv1.FileOperation {
 	if req.Page < 0 || int(page) != req.Page {
 		page = 0
 	}
+	parts := make([]*runnerv1.FilePart, 0, len(req.Parts))
+	for _, part := range req.Parts {
+		parts = append(parts, &runnerv1.FilePart{Number: int32(part.Number), Etag: part.ETag})
+	}
 	return &runnerv1.FileOperation{
 		RequestId: op.offer.ID, VolumeId: op.offer.Volume, NamespaceId: op.offer.Namespace,
 		Op: fileOpEnum(req.Op), Path: req.Path, Destination: req.Destination, Replace: req.Replace,
 		Revision: req.Revision, Content: req.Content, Sort: req.Sort, Desc: req.Desc, Page: page,
 		Cursor: req.Cursor, DeadlineUnixMs: time.Now().Add(api.FileIdle).UnixMilli(), Nonce: op.nonce,
+		Parents: req.Parents, Offset: req.Offset, Length: req.Length, Recursive: req.Recursive,
+		Prefix: req.Prefix, Delimiter: req.Delimiter, MaxKeys: int32(req.MaxKeys),
+		UploadId: req.UploadID, PartNumber: int32(req.PartNumber), Paths: req.Paths, Parts: parts,
+		DestinationVolumeId: req.DestinationVolume,
 	}
 }
 
@@ -577,6 +595,22 @@ func fileOpEnum(op string) runnerv1.FileOp {
 		return runnerv1.FileOp_FILE_OP_UPLOAD
 	case "download":
 		return runnerv1.FileOp_FILE_OP_DOWNLOAD
+	case "stat":
+		return runnerv1.FileOp_FILE_OP_STAT
+	case "delete-many":
+		return runnerv1.FileOp_FILE_OP_DELETE_MANY
+	case "multipart-create":
+		return runnerv1.FileOp_FILE_OP_MULTIPART_CREATE
+	case "part", "part-copy":
+		return runnerv1.FileOp_FILE_OP_PART
+	case "complete":
+		return runnerv1.FileOp_FILE_OP_COMPLETE
+	case "abort":
+		return runnerv1.FileOp_FILE_OP_ABORT
+	case "list-parts":
+		return runnerv1.FileOp_FILE_OP_LIST_PARTS
+	case "list-uploads":
+		return runnerv1.FileOp_FILE_OP_LIST_UPLOADS
 	default:
 		return runnerv1.FileOp_FILE_OP_UNSPECIFIED
 	}
@@ -586,6 +620,10 @@ func fileResponseFromProto(res *runnerv1.FileResult) api.FileResponse {
 	out := api.FileResponse{
 		Status: int(res.GetHttpStatus()), Error: res.GetError(), Total: int(res.GetTotal()),
 		Content: res.GetContent(), Revision: res.GetRevision(), Size: res.GetSize(), Next: res.GetNext(),
+		ETag: res.GetEtag(), UploadID: res.GetUploadId(), Modified: time.UnixMilli(res.GetModifiedUnixMs()),
+	}
+	for _, part := range res.GetParts() {
+		out.Parts = append(out.Parts, api.FilePart{Number: int(part.GetNumber()), ETag: part.GetEtag()})
 	}
 	if out.Error == "" && out.Status >= 400 {
 		out.Error = res.GetMessage()
@@ -611,7 +649,7 @@ func transferResponse(res *runnerv1.TransferResult) api.FileResponse {
 		return api.FileResponse{Status: 502, Error: "Runner disconnected before the operation completed. Refresh before retrying changes."}
 	}
 	if res.GetOk() {
-		return api.FileResponse{Status: 200}
+		return api.FileResponse{Status: 200, ETag: res.GetEtag(), Size: res.GetSize()}
 	}
 	msg := res.GetMessage()
 	if msg == "" {
