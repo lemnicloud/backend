@@ -448,3 +448,51 @@ func TestSnapshotCarriesVolumeS3Settings(t *testing.T) {
 		t.Error("changing a volume's S3 setting didn't reach runners")
 	}
 }
+
+func TestOnlyOperatorsShrinkVolumes(t *testing.T) {
+	app := newApp(t)
+	svc, _, runner := deployFixture(t, app, 0)
+	runner.Set("last_heartbeat", types.NowDateTime())
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	tier, _ := app.FindRecordById("tiers", svc.GetString("tier"))
+	vol := readyVolume(t, app, svc.GetString("namespace"), tierPool(app, tier), "files", false, false)
+	vol, _ = app.FindRecordById("volumes", vol.Id)
+	vol.Set("size_mb", 1024)
+	vol.Set("status", "ready")
+	vol.Set("used_bytes", 50<<20)
+	if err := app.Save(vol); err != nil {
+		t.Fatal(err)
+	}
+	srv := serveApp(t, app)
+	path := "/api/collections/volumes/records/" + vol.Id
+	operator := superuserToken(t, app)
+	size := func() int {
+		r, _ := app.FindRecordById("volumes", vol.Id)
+		return r.GetInt("size_mb")
+	}
+	if res := jsonRequest(t, srv.URL, "PATCH", path, userToken(t, app, "erin"), `{"size_mb":512}`); res.status != 403 || size() != 1024 {
+		t.Fatalf("user shrink: %d, size %d, %s", res.status, size(), res.body)
+	}
+	if res := jsonRequest(t, srv.URL, "PATCH", path, userToken(t, app, "erin"), `{"size_mb":2048}`); res.status != 200 || size() != 2048 {
+		t.Fatalf("user grow: %d, size %d, %s", res.status, size(), res.body)
+	}
+	if res := jsonRequest(t, srv.URL, "PATCH", path, operator, `{"size_mb":60}`); res.status != 400 || size() != 2048 {
+		t.Fatalf("operator below the floor: %d, size %d, %s", res.status, size(), res.body)
+	}
+	if res := jsonRequest(t, srv.URL, "PATCH", path, operator, `{"size_mb":66}`); res.status != 200 || size() != 66 {
+		t.Fatalf("operator shrink: %d, size %d, %s", res.status, size(), res.body)
+	}
+	vol, _ = app.FindRecordById("volumes", vol.Id)
+	vol.Set("status", "pending")
+	if err := app.Save(vol); err != nil {
+		t.Fatal(err)
+	}
+	if res := jsonRequest(t, srv.URL, "PATCH", path, operator, `{"size_mb":200}`); res.status != 200 {
+		t.Fatalf("operator grow while pending: %d %s", res.status, res.body)
+	}
+	if res := jsonRequest(t, srv.URL, "PATCH", path, operator, `{"size_mb":100}`); res.status != 400 {
+		t.Fatalf("operator shrink while not ready: %d %s", res.status, res.body)
+	}
+}

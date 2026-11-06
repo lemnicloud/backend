@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path"
 	"regexp"
 	"slices"
@@ -35,6 +36,9 @@ func (p *Platform) bindVolumes() {
 	p.app.OnRecordUpdateRequest("volumes").BindFunc(func(e *core.RecordRequestEvent) error {
 		for _, f := range volumeBackendFields {
 			e.Record.Set(f, e.Record.Original().Get(f))
+		}
+		if !e.HasSuperuserAuth() && e.Record.GetInt("size_mb") < e.Record.Original().GetInt("size_mb") {
+			return e.ForbiddenError("Volumes can only grow.", nil)
 		}
 		return e.Next()
 	})
@@ -102,6 +106,23 @@ func (p *Platform) bindVolumes() {
 	})
 }
 
+// volumeShrinkMarginMB is the room a shrunk volume keeps above what it stores. The stored size
+// is the runner's last report, and an app may be writing.
+const volumeShrinkMarginMB = 16
+
+// checkVolumeShrink refuses a size the volume's data wouldn't fit in. Who may shrink is decided
+// by the request hook: operators only.
+func checkVolumeShrink(v, orig *core.Record) error {
+	if orig.GetString("status") != "ready" {
+		return validation.Errors{"size_mb": validation.NewError("validation_shrink", "A volume can only be made smaller while it's ready.")}
+	}
+	floor := int((orig.GetInt("used_bytes")+1<<20-1)>>20) + volumeShrinkMarginMB
+	if v.GetInt("size_mb") < floor {
+		return validation.Errors{"size_mb": validation.NewError("validation_shrink", fmt.Sprintf("This volume needs at least %s for the data it stores.", formatMB(floor)))}
+	}
+	return nil
+}
+
 func validateVolume(app core.App, v *core.Record) error {
 	if !v.IsNew() {
 		orig := v.Original()
@@ -111,7 +132,9 @@ func validateVolume(app core.App, v *core.Record) error {
 			}
 		}
 		if v.GetInt("size_mb") < orig.GetInt("size_mb") {
-			return validation.Errors{"size_mb": validation.NewError("validation_shrink", "Volumes can only grow.")}
+			if err := checkVolumeShrink(v, orig); err != nil {
+				return err
+			}
 		}
 	}
 
