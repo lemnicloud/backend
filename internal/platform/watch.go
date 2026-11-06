@@ -1,51 +1,16 @@
 package platform
 
 import (
-	"context"
 	"encoding/json"
 	"net/netip"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 
 	"angelcloud/backend/api"
 )
-
-// How long a watch request waits for a new revision before answering "no change".
-var watchTimeout = 55 * time.Second
-
-// watchDesired waits until the revision is newer than since, then returns a full snapshot.
-// A nil snapshot and a nil error means the wait timed out with no change.
-// A cancelled context is "Shutting down." and never an empty success.
-func (p *Platform) watchDesired(ctx context.Context, app core.App, runnerID string, since int64) (*api.WatchResponse, error) {
-	deadline := time.NewTimer(watchTimeout)
-	defer deadline.Stop()
-
-	for {
-		// Take the channel before reading the revision, so a change in between still wakes us.
-		changed := p.notifier.wait()
-		rev, err := CurrentRevision(app)
-		if err != nil {
-			return nil, err
-		}
-		if rev > since {
-			return snapshot(app, runnerID)
-		}
-		select {
-		case <-changed:
-		case <-deadline.C:
-			return nil, nil
-		case <-ctx.Done():
-			// Shutting down or the runner went away: never answer 200 without a snapshot,
-			// which a runner could mistake for "run nothing".
-			return nil, apis.NewApiError(503, "Shutting down.", nil)
-		}
-	}
-}
 
 // snapshot builds a runner's complete desired state, read in one transaction
 // so the revision and the records it returns belong together.

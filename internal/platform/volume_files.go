@@ -43,13 +43,12 @@ type fileHub struct {
 	active  sync.WaitGroup
 	mu      sync.Mutex
 	ops     map[string]*fileOperation
-	wake    map[string]chan struct{}
 	seen    map[string]time.Time
 	tickets map[string]fileTicket
 }
 
 func newFileHub() *fileHub {
-	return &fileHub{stop: make(chan struct{}), ops: map[string]*fileOperation{}, wake: map[string]chan struct{}{}, seen: map[string]time.Time{}, tickets: map[string]fileTicket{}}
+	return &fileHub{stop: make(chan struct{}), ops: map[string]*fileOperation{}, seen: map[string]time.Time{}, tickets: map[string]fileTicket{}}
 }
 func fileID() string {
 	var b [24]byte
@@ -57,14 +56,6 @@ func fileID() string {
 		panic(err)
 	}
 	return hex.EncodeToString(b[:])
-}
-func (h *fileHub) signalLocked(r string) chan struct{} {
-	ch := h.wake[r]
-	if ch == nil {
-		ch = make(chan struct{}, 1)
-		h.wake[r] = ch
-	}
-	return ch
 }
 func (p *Platform) bindFileRoutes(se *core.ServeEvent) {
 	se.Router.POST("/api/volumes/{id}/files", p.volumeFiles).Bind(apis.RequireAuth("users"), apis.BodyLimit(16<<20))
@@ -195,10 +186,6 @@ func (p *Platform) stageFileOp(volume, user string, req api.FileRequest) (*fileO
 	op := &fileOperation{offer: api.FileOffer{ID: fileID(), Volume: volume, Namespace: v.GetString("namespace"), Request: req}, user: user, runner: r, done: make(chan struct{})}
 	h.active.Add(1)
 	h.ops[op.offer.ID] = op
-	select {
-	case h.signalLocked(r) <- struct{}{}:
-	default:
-	}
 	return op, nil
 }
 
@@ -231,41 +218,6 @@ func (p *Platform) runVolumeFile(e *core.RequestEvent, volume, user string, req 
 		return e.Error(503, "Runner didn't accept the operation. It may need an update.", nil)
 	}
 	return p.finishFileGRPC(e, op, req, responseControl, &outcome)
-}
-// nextFileOffer waits for a file operation queued for this runner.
-// A nil offer means the wait ended with nothing to run. The runner's poll
-// also marks it recently seen, which is what lets browsers dispatch work.
-func (p *Platform) nextFileOffer(ctx context.Context, runnerID string) (*api.FileOffer, error) {
-	h := p.files
-	deadline := time.NewTimer(50 * time.Second)
-	defer deadline.Stop()
-	for {
-		h.mu.Lock()
-		h.seen[runnerID] = time.Now()
-		ch := h.signalLocked(runnerID)
-		var found *fileOperation
-		for _, op := range h.ops {
-			if op.runner == runnerID && !op.claimed {
-				op.claimed = true
-				found = op
-				break
-			}
-		}
-		h.mu.Unlock()
-		if found != nil {
-			offer := found.offer
-			return &offer, nil
-		}
-		select {
-		case <-ch:
-		case <-h.stop:
-			return nil, nil
-		case <-deadline.C:
-			return nil, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
 }
 
 // fileHTTPReader turns the HTTP server's absolute upload deadline into a sliding

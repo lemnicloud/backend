@@ -140,12 +140,6 @@ func TestRunnerGRPCFilesAndShell(t *testing.T) {
 		if op.GetOp() != runnerv1.FileOp_FILE_OP_LIST || op.GetPath() != "folder" || op.GetVolumeId() != volume.Id {
 			t.Fatalf("op = %+v", op)
 		}
-		pollCtx, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		offer, _ := p.nextFileOffer(pollCtx, runner.Id)
-		stop()
-		if offer != nil {
-			t.Fatal("http poll claimed a grpc file operation")
-		}
 		if err := stream.Send(&runnerv1.RunnerToBackend{Body: &runnerv1.RunnerToBackend_FileResult{FileResult: &runnerv1.FileResult{
 			RequestId: op.GetRequestId(), SessionGeneration: welcome.GetGeneration(), Completed: true, HttpStatus: 200,
 			Entries: []*runnerv1.FileEntryResult{{Name: "notes", Type: "file", Size: 4, ModifiedUnixMs: time.Now().UnixMilli()}},
@@ -275,12 +269,6 @@ func TestRunnerGRPCFilesAndShell(t *testing.T) {
 		open := recvControl(t, ctx, stream, func(msg *runnerv1.BackendToRunner) bool { return msg.GetOpenShell() != nil }).GetOpenShell()
 		if open.GetCellId() != cells[0].Id || open.GetShell() != "/bin/sh" || open.GetNonce() == "" {
 			t.Fatalf("open shell = %+v", open)
-		}
-		pollCtx, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		offer, _ := p.nextShell(pollCtx, runner.Id)
-		stop()
-		if offer != nil {
-			t.Fatal("http poll claimed a grpc shell")
 		}
 		sh, err := client.Shell(runnerCtx(t, auth.GetAccessToken()))
 		if err != nil {

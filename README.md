@@ -53,14 +53,9 @@ bin/angelcloud-backend superuser upsert angelkawaii@example.com '<password>' --d
 | `DELETE /api/services/{id}/domains/{domain}/certificate` | verified namespace admin | Delete the uploaded certificate and return to automatic HTTPS |
 | `DELETE /api/services/{id}/domains/{domain}` | verified namespace admin | Remove a custom-domain binding |
 | `GET /internal/tls/ask?domain=` | none | Permit platform web hostnames and verified custom domains using automatic HTTPS |
-| `POST /internal/runners/register` | join token in body | Create a runner identity; returns its name and secret once |
-| `POST /api/collections/runners/auth-with-password` | runner name + secret | PocketBase login for runners |
-| `POST /internal/heartbeat` | runner | Liveness and the revision the runner has applied |
-| `GET /internal/watch?since=<rev>` | runner | Long-poll: the runner's full desired state once the revision is newer than `since`, or 204 after 55s |
-| `POST /internal/cells/{id}/status` | runner | Report a cell's state |
-| `POST /internal/releases/{id}/status` | runner | Report a checkout's or build's progress and result, with the build log |
-| `POST /internal/volumes/{id}/status` | runner | Report a volume's state and used space, or that its dataset was destroyed |
-| `POST /internal/runtime-versions/{id}/status` | runner | Report a runtime version build, or that a retired version's dataset was destroyed |
+| `POST /api/collections/runners/auth-with-password` | runner name + secret | PocketBase password check. gRPC `Authenticate` uses the same password |
+
+Runners enroll, receive desired state, report status, and transfer files and shells over gRPC.
 
 Join tokens are stored as SHA-256 hashes (`token_hash`); create one in the dashboard with the hash of a random token and give the token to the runner's admin.
 

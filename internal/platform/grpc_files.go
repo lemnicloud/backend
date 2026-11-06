@@ -46,7 +46,7 @@ func (s *runnerServer) push(ctx context.Context, runnerID string, msg *runnerv1.
 }
 
 // dispatchFileGRPC claims the operation for the open control session.
-// A failed push stays on gRPC and finishes as unavailable. It is not offered to HTTP.
+// A failed push finishes as unavailable.
 func (p *Platform) dispatchFileGRPC(op *fileOperation) bool {
 	if p.runnerSrv == nil {
 		return false

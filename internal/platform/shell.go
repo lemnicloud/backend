@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	shellWait      = 50 * time.Second
 	shellAttach    = 20 * time.Second
 	shellIdle      = 10 * time.Minute
 	shellTicketTTL = 30 * time.Second
@@ -29,7 +28,6 @@ const (
 type shellHub struct {
 	mu       sync.Mutex
 	sessions map[string]*shellSession
-	waiters  map[string][]chan struct{}
 }
 
 type shellSession struct {
@@ -51,7 +49,7 @@ type shellSession struct {
 }
 
 func newShellHub() *shellHub {
-	return &shellHub{sessions: map[string]*shellSession{}, waiters: map[string][]chan struct{}{}}
+	return &shellHub{sessions: map[string]*shellSession{}}
 }
 
 // open starts a shell for the service. A ticket the console never connected is replaced,
@@ -98,67 +96,6 @@ func (h *shellHub) dropStaleLocked() {
 	}
 }
 
-func (h *shellHub) wake(runner string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, ch := range h.waiters[runner] {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
-}
-
-// poll waits until a console is connected to a shell on this runner.
-func (h *shellHub) poll(ctx context.Context, runner string) (*shellSession, error) {
-	deadline := time.NewTimer(shellWait)
-	defer deadline.Stop()
-	for {
-		h.mu.Lock()
-		h.dropStaleLocked()
-		ch := make(chan struct{}, 1)
-		h.waiters[runner] = append(h.waiters[runner], ch)
-		s := h.claimLocked(runner)
-		h.mu.Unlock()
-		if s != nil {
-			h.removeWaiter(runner, ch)
-			return s, nil
-		}
-		select {
-		case <-ch:
-			h.removeWaiter(runner, ch)
-		case <-deadline.C:
-			h.removeWaiter(runner, ch)
-			return nil, nil
-		case <-ctx.Done():
-			h.removeWaiter(runner, ch)
-			return nil, ctx.Err()
-		}
-	}
-}
-
-func (h *shellHub) claimLocked(runner string) *shellSession {
-	for _, s := range h.sessions {
-		if s.runner == runner && s.user != nil && !s.claimed && !s.closed && !s.grpc {
-			s.claimed = true
-			return s
-		}
-	}
-	return nil
-}
-
-func (h *shellHub) removeWaiter(runner string, ch chan struct{}) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	list := h.waiters[runner]
-	for i, c := range list {
-		if c == ch {
-			h.waiters[runner] = append(list[:i], list[i+1:]...)
-			return
-		}
-	}
-}
-
 func (h *shellHub) connectUser(id string, conn *websocket.Conn) *shellSession {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -192,14 +129,6 @@ func (p *Platform) openShell(e *core.RequestEvent) error {
 		return err
 	}
 	return e.JSON(http.StatusOK, map[string]string{"ticket": ticket})
-}
-
-// shellDispatch is the offer a runner receives once a console is attached.
-type shellDispatch struct {
-	ID      string `json:"id"`
-	Cell    string `json:"cell"`
-	Workdir string `json:"workdir"`
-	Shell   string `json:"shell"`
 }
 
 // openShellTicket authorizes a shell and returns the console ticket.
@@ -263,7 +192,6 @@ func (p *Platform) shellUser(e *core.RequestEvent) error {
 		return nil
 	}
 	conn.SetReadLimit(1 << 20)
-	p.shells.wake(s.runner)
 	p.dispatchShellGRPC(s)
 	select {
 	case <-s.attached:
@@ -279,19 +207,6 @@ func (p *Platform) shellUser(e *core.RequestEvent) error {
 	}
 	<-s.done
 	return nil
-}
-
-// nextShell waits for a console attached to a shell on this runner.
-// A nil offer means the wait ended with nothing to run.
-func (p *Platform) nextShell(ctx context.Context, runnerID string) (*shellDispatch, error) {
-	s, err := p.shells.poll(ctx, runnerID)
-	if err != nil {
-		return nil, apis.NewApiError(http.StatusServiceUnavailable, "Shutting down.", nil)
-	}
-	if s == nil {
-		return nil, nil
-	}
-	return &shellDispatch{ID: s.id, Cell: s.cell, Workdir: s.workdir, Shell: s.shell}, nil
 }
 
 // shellPath is an absolute program path the runner may execute. Empty is not a shell.
@@ -315,4 +230,3 @@ func writeShellError(conn *websocket.Conn, msg string) {
 	defer cancel()
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"error":"`+msg+`"}`))
 }
-
