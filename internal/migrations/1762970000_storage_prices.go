@@ -7,7 +7,8 @@ import (
 )
 
 // credits.per_mb_hour becomes one price for disk and one for S3. Both start at the old price,
-// so nobody's charges change until an operator sets them apart.
+// so nobody's charges change until an operator sets them apart. A price an operator has already
+// set stays as it is.
 func init() {
 	m.Register(splitStoragePrice, joinStoragePrice)
 }
@@ -19,6 +20,13 @@ func splitStoragePrice(app core.App) error {
 	}
 	for _, old := range rows {
 		for _, key := range []string{"storage.disk_per_mb_hour", "storage.s3_per_mb_hour"} {
+			set, err := app.CountRecords("platform_config", dbx.HashExp{"key": key, "scope": old.GetString("scope")})
+			if err != nil {
+				return err
+			}
+			if set > 0 {
+				continue
+			}
 			r := core.NewRecord(old.Collection())
 			r.Set("key", key)
 			r.Set("scope", old.GetString("scope"))
