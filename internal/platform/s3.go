@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"angelcloud/backend/api"
+	runnerv1 "angelcloud/backend/api/runner/v1"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -500,47 +501,58 @@ func (p *Platform) s3Download(e *core.RequestEvent, volume *core.Record, actor s
 		return s3Error(e, 503, "ServiceUnavailable", "The volume's runner is unavailable.")
 	}
 	header := false
+	var terminal *api.FileResponse
 	for {
-		select {
-		case resp := <-op.result:
-			if !header {
-				return s3FromFile(e, resp)
-			}
-			return nil
-		case <-ctx.Done():
-			p.cancelFile(op)
-			return ctx.Err()
-		case msg := <-op.fromRun:
-			if res := msg.GetResult(); res != nil && !res.GetOk() {
-				if header {
-					return nil
+		var msg *runnerv1.TransferRunner
+		if terminal != nil {
+			select {
+			case msg = <-op.fromRun:
+			default:
+				if !header {
+					return s3FromFile(e, *terminal)
 				}
-				return s3FromFile(e, transferResponse(res))
-			}
-			if hdr := msg.GetHeader(); hdr != nil {
-				header = true
-				e.Response.Header().Set("Accept-Ranges", "bytes")
-				e.Response.Header().Set("Content-Length", strconv.FormatInt(hdr.GetSize(), 10))
-				e.Response.Header().Set("Content-Type", "application/octet-stream")
-				if hdr.GetEtag() != "" {
-					e.Response.Header().Set("ETag", `"`+hdr.GetEtag()+`"`)
-				}
-				if req.Offset > 0 || req.Length > 0 {
-					e.Response.WriteHeader(206)
-				} else {
-					e.Response.WriteHeader(200)
-				}
-				continue
-			}
-			if chunk := msg.GetChunk(); chunk != nil {
-				if _, err := e.Response.Write(chunk.GetData()); err != nil {
-					return err
-				}
-				continue
-			}
-			if msg.GetEnd() != nil {
 				return nil
 			}
+		} else {
+			select {
+			case msg = <-op.fromRun:
+			case resp := <-op.result:
+				terminal = &resp
+				continue
+			case <-ctx.Done():
+				p.cancelFile(op)
+				return ctx.Err()
+			}
+		}
+		if res := msg.GetResult(); res != nil && !res.GetOk() {
+			if header {
+				return nil
+			}
+			return s3FromFile(e, transferResponse(res))
+		}
+		if hdr := msg.GetHeader(); hdr != nil {
+			header = true
+			e.Response.Header().Set("Accept-Ranges", "bytes")
+			e.Response.Header().Set("Content-Length", strconv.FormatInt(hdr.GetSize(), 10))
+			e.Response.Header().Set("Content-Type", "application/octet-stream")
+			if hdr.GetEtag() != "" {
+				e.Response.Header().Set("ETag", `"`+hdr.GetEtag()+`"`)
+			}
+			if req.Offset > 0 || req.Length > 0 {
+				e.Response.WriteHeader(206)
+			} else {
+				e.Response.WriteHeader(200)
+			}
+			continue
+		}
+		if chunk := msg.GetChunk(); chunk != nil {
+			if _, err := e.Response.Write(chunk.GetData()); err != nil {
+				return err
+			}
+			continue
+		}
+		if msg.GetEnd() != nil {
+			return nil
 		}
 	}
 }

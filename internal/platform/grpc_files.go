@@ -537,6 +537,7 @@ func (s *runnerServer) pumpDownload(stream runnerv1.Runner_TransferServer, op *f
 				return status.Error(codes.InvalidArgument, "invalid transfer chunk")
 			}
 			written += uint64(len(chunk.GetData()))
+			chunk.Data = append([]byte(nil), chunk.GetData()...)
 		}
 		select {
 		case <-op.done:
