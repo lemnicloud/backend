@@ -4,20 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
-	"fmt"
 	"io"
-	"mime"
 	"net/http"
-	"path"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
 	"angelcloud/backend/api"
 	runnerv1 "angelcloud/backend/api/runner/v1"
-	"github.com/coder/websocket"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
@@ -29,7 +23,6 @@ type fileOperation struct {
 	runner     string
 	claimed    bool
 	attached   bool
-	conn       chan *websocket.Conn
 	done       chan struct{}
 	grpc       bool
 	nonce      string
@@ -199,7 +192,7 @@ func (p *Platform) stageFileOp(volume, user string, req api.FileRequest) (*fileO
 		return nil, apis.NewApiError(503, "Server is shutting down.", nil)
 	default:
 	}
-	op := &fileOperation{offer: api.FileOffer{ID: fileID(), Volume: volume, Namespace: v.GetString("namespace"), Request: req}, user: user, runner: r, conn: make(chan *websocket.Conn, 1), done: make(chan struct{})}
+	op := &fileOperation{offer: api.FileOffer{ID: fileID(), Volume: volume, Namespace: v.GetString("namespace"), Request: req}, user: user, runner: r, done: make(chan struct{})}
 	h.active.Add(1)
 	h.ops[op.offer.ID] = op
 	select {
@@ -234,127 +227,11 @@ func (p *Platform) runVolumeFile(e *core.RequestEvent, volume, user string, req 
 		h.mu.Unlock()
 		p.app.Logger().Info("volume file operation", "user", user, "volume", volume, "action", req.Op, "outcome", outcome, "duration", time.Since(started).String())
 	}()
-	if p.dispatchFileGRPC(op) {
-		return p.finishFileGRPC(e, op, req, responseControl, &outcome)
-	}
-	var conn *websocket.Conn
-	select {
-	case <-h.stop:
-		return e.Error(503, "Server is shutting down.", nil)
-	case conn = <-op.conn:
-	case <-time.After(20 * time.Second):
+	if !p.dispatchFileGRPC(op) {
 		return e.Error(503, "Runner didn't accept the operation. It may need an update.", nil)
-	case <-e.Request.Context().Done():
-		return e.Request.Context().Err()
 	}
-	defer conn.CloseNow()
-	ctx, cancel := context.WithCancel(e.Request.Context())
-	var body *fileHTTPReader
-	var uploadDone chan struct{}
-	defer func() {
-		cancel()
-		if body != nil {
-			body.interrupt()
-			<-uploadDone
-		}
-	}()
-	go func() {
-		select {
-		case <-h.stop:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	wire := &api.FileWire{Conn: websocket.NetConn(ctx, conn, websocket.MessageBinary)}
-	go func() {
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if wire.Write(api.FileHeartbeat, nil) != nil {
-					return
-				}
-			}
-		}
-	}()
-	if req.Op == "upload" {
-		body = &fileHTTPReader{ctx: ctx, body: e.Request.Body, control: responseControl}
-		uploadDone = make(chan struct{})
-		go func() {
-			defer close(uploadDone)
-			if err := wire.Send(body); err != nil {
-				conn.CloseNow()
-			}
-		}()
-	}
-	var response api.FileResponse
-	for {
-		kind, b, err := wire.Read()
-		if err != nil {
-			return e.Error(502, "Runner disconnected before the operation completed. Refresh before retrying changes.", nil)
-		}
-		if kind == api.FileHeartbeat {
-			continue
-		}
-		if kind != api.FileMeta || json.Unmarshal(b, &response) != nil {
-			return e.Error(502, "Invalid runner response.", nil)
-		}
-		break
-	}
-	if response.Status < 200 || response.Status >= 300 {
-		if response.Status < 400 || response.Status > 599 {
-			response.Status = 500
-		}
-		return e.Error(response.Status, response.Error, nil)
-	}
-	if req.Op != "download" {
-		outcome = "completed"
-		_ = responseControl.SetWriteDeadline(time.Now().Add(api.FileIdle))
-		return e.JSON(200, response)
-	}
-	e.Response.Header().Set("Content-Length", strconv.FormatInt(response.Size, 10))
-	e.Response.Header().Set("Content-Type", "application/octet-stream")
-	e.Response.Header().Set("X-Content-Type-Options", "nosniff")
-	e.Response.Header().Set("Cache-Control", "no-store")
-	e.Response.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(req.Path)}))
-	_ = responseControl.SetWriteDeadline(time.Now().Add(api.FileIdle))
-	e.Response.WriteHeader(200)
-	for {
-		kind, b, err := wire.Read()
-		if err != nil {
-			return fmt.Errorf("download interrupted: %w", err)
-		}
-		switch kind {
-		case api.FileData:
-			_ = responseControl.SetWriteDeadline(time.Now().Add(api.FileIdle))
-			if _, err = e.Response.Write(b); err != nil {
-				return err
-			}
-			if f, ok := e.Response.(http.Flusher); ok {
-				f.Flush()
-			}
-		case api.FileEnd:
-			outcome = "completed"
-			return nil
-		case api.FileMeta:
-			return fmt.Errorf("download interrupted by runner")
-		}
-	}
+	return p.finishFileGRPC(e, op, req, responseControl, &outcome)
 }
-func (p *Platform) filePoll(e *core.RequestEvent) error {
-	offer, err := p.nextFileOffer(e.Request.Context(), e.Auth.Id)
-	if err != nil {
-		return err
-	}
-	if offer == nil {
-		return e.NoContent(204)
-	}
-	return e.JSON(200, offer)
-}
-
 // nextFileOffer waits for a file operation queued for this runner.
 // A nil offer means the wait ended with nothing to run. The runner's poll
 // also marks it recently seen, which is what lets browsers dispatch work.
@@ -389,56 +266,6 @@ func (p *Platform) nextFileOffer(ctx context.Context, runnerID string) (*api.Fil
 			return nil, ctx.Err()
 		}
 	}
-}
-
-// takeFileAttach marks one claimed operation attached, after checking the
-// volume is still assigned to this runner. A failed check leaves it attached
-// so the browser side fails closed instead of running against a stale grant.
-func (p *Platform) takeFileAttach(runnerID, opID string) (*fileOperation, error) {
-	h := p.files
-	h.mu.Lock()
-	op := h.ops[opID]
-	if op == nil || op.runner != runnerID || !op.claimed || op.attached {
-		h.mu.Unlock()
-		return nil, apis.NewNotFoundError("Operation not found.", nil)
-	}
-	op.attached = true
-	h.mu.Unlock()
-	v, err := p.fileAccess(op.offer.Volume, op.user)
-	if err != nil || v.GetString("runner") != runnerID {
-		return nil, apis.NewNotFoundError("Operation no longer authorized.", nil)
-	}
-	return op, nil
-}
-
-func (p *Platform) fileRunner(e *core.RequestEvent) error {
-	op, err := p.takeFileAttach(e.Auth.Id, e.Request.PathValue("id"))
-	if err != nil {
-		return err
-	}
-	h := p.files
-	conn, err := websocket.Accept(e.Response, e.Request, nil)
-	if err != nil {
-		return nil
-	}
-	defer conn.CloseNow()
-	conn.SetReadLimit(128 << 10)
-	h.mu.Lock()
-	active := h.ops[op.offer.ID] == op
-	if active {
-		op.conn <- conn
-	}
-	h.mu.Unlock()
-	if !active {
-		conn.CloseNow()
-		return nil
-	}
-	select {
-	case <-op.done:
-	case <-e.Request.Context().Done():
-		conn.CloseNow()
-	}
-	return nil
 }
 
 // fileHTTPReader turns the HTTP server's absolute upload deadline into a sliding

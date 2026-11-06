@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	runnerv1 "angelcloud/backend/api/runner/v1"
 	"github.com/coder/websocket"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/apis"
@@ -17,9 +18,9 @@ import (
 )
 
 func TestShell(t *testing.T) {
-	app := newApp(t)
+	app, p := newRPCApp(t)
 	srv := serveApp(t, app)
-	svc, rel, runner := deployFixture(t, app, 2)
+	svc, rel, _ := deployFixture(t, app, 2)
 	if err := setRelease(app, svc.Id, rel); err != nil {
 		t.Fatal(err)
 	}
@@ -91,44 +92,45 @@ func TestShell(t *testing.T) {
 	}
 	json.Unmarshal([]byte(body), &opened)
 
+	client := dialRunner(t, p)
+	auth, err := client.Authenticate(context.Background(), &runnerv1.AuthenticateRequest{Name: "vm1", Secret: "0123456789abcdef"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	stream, err := client.Connect(runnerCtx(t, auth.GetAccessToken()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&runnerv1.RunnerToBackend{Body: &runnerv1.RunnerToBackend_Hello{Hello: &runnerv1.Hello{ProtocolVersions: []uint32{1}}}}); err != nil {
+		t.Fatal(err)
+	}
+	welcome := recvControl(t, ctx, stream, func(msg *runnerv1.BackendToRunner) bool { return msg.GetWelcome() != nil }).GetWelcome()
+	_ = recvControl(t, ctx, stream, func(msg *runnerv1.BackendToRunner) bool { return msg.GetSnapshot() != nil })
+
 	userConn, _, err := websocket.Dial(ctx, wsURL(srv.URL)+"/api/shells/"+opened.Ticket, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer userConn.Close(websocket.StatusNormalClosure, "")
-
-	pollReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/internal/shells", nil)
-	token, err := runner.NewAuthToken()
+	open := recvControl(t, ctx, stream, func(msg *runnerv1.BackendToRunner) bool { return msg.GetOpenShell() != nil }).GetOpenShell()
+	if open.GetCellId() != low.Id || open.GetWorkdir() != "/srv" || open.GetShell() != "/bin/sh" {
+		t.Fatalf("open shell = %+v", open)
+	}
+	sh, err := client.Shell(runnerCtx(t, auth.GetAccessToken()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pollReq.Header.Set("Authorization", token)
-	pollRes, err := http.DefaultClient.Do(pollReq)
-	if err != nil {
+	if err := sh.Send(&runnerv1.ShellRunner{Body: &runnerv1.ShellRunner_Attach{Attach: &runnerv1.ShellAttach{
+		RequestId: open.GetRequestId(), SessionGeneration: welcome.GetGeneration(), Nonce: open.GetNonce(),
+	}}}); err != nil {
 		t.Fatal(err)
 	}
-	pollBody, _ := io.ReadAll(pollRes.Body)
-	pollRes.Body.Close()
-	if pollRes.StatusCode != 200 || !strings.Contains(string(pollBody), low.Id) {
-		t.Fatalf("poll = %d %s", pollRes.StatusCode, pollBody)
+	if attached, err := sh.Recv(); err != nil || attached.GetAttached() == nil {
+		t.Fatalf("attached: %v %+v", err, attached)
 	}
-	var offer struct {
-		ID, Cell, Workdir, Shell string
-	}
-	if err := json.Unmarshal(pollBody, &offer); err != nil || offer.Cell != low.Id || offer.Workdir != "/srv" || offer.Shell != "/bin/sh" {
-		t.Fatalf("offer = %s", pollBody)
-	}
-
-	runConn, _, err := websocket.Dial(ctx, wsURL(srv.URL)+"/internal/shells/"+offer.ID, &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": []string{token}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer runConn.Close(websocket.StatusNormalClosure, "")
-	if err := runConn.Write(ctx, websocket.MessageBinary, []byte("hi")); err != nil {
+	if err := sh.Send(&runnerv1.ShellRunner{Body: &runnerv1.ShellRunner_Stdout{Stdout: &runnerv1.ShellStdout{Data: []byte("hi")}}}); err != nil {
 		t.Fatal(err)
 	}
 	typ, data, err := userConn.Read(ctx)
@@ -138,9 +140,9 @@ func TestShell(t *testing.T) {
 	if err := userConn.Write(ctx, websocket.MessageText, []byte(`{"cols":80,"rows":24}`)); err != nil {
 		t.Fatal(err)
 	}
-	typ, data, err = runConn.Read(ctx)
-	if err != nil || typ != websocket.MessageText || string(data) != `{"cols":80,"rows":24}` {
-		t.Fatalf("runner got %v %q %v", typ, data, err)
+	resize, err := sh.Recv()
+	if err != nil || resize.GetResize().GetCols() != 80 || resize.GetResize().GetRows() != 24 {
+		t.Fatalf("resize: %v %+v", err, resize)
 	}
 
 	res, body = post(user)

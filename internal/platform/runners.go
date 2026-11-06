@@ -33,19 +33,6 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// registerRunner turns a pool join token into a runner identity.
-func (p *Platform) registerRunner(e *core.RequestEvent) error {
-	var req api.RegisterRequest
-	if err := e.BindBody(&req); err != nil {
-		return e.BadRequestError("Invalid body.", err)
-	}
-	resp, err := enrollRunner(e.Request.Context(), e.App, req)
-	if err != nil {
-		return err
-	}
-	return e.JSON(200, resp)
-}
-
 // enrollRunner exchanges a one-use join token for runner credentials.
 // The caller supplies the app it wants the write to land on.
 func enrollRunner(ctx context.Context, app core.App, req api.RegisterRequest) (api.RegisterResponse, error) {
@@ -131,18 +118,6 @@ func nextJailSubnet(app core.App) (string, error) {
 	return "", fmt.Errorf("no jail subnets left")
 }
 
-func (p *Platform) heartbeat(e *core.RequestEvent) error {
-	var hb api.Heartbeat
-	if err := e.BindBody(&hb); err != nil {
-		return e.BadRequestError("Invalid body.", err)
-	}
-	rev, err := applyHeartbeat(e.Request.Context(), e.App, e.Auth, hb)
-	if err != nil {
-		return err
-	}
-	return e.JSON(200, map[string]int64{"revision": rev})
-}
-
 // applyHeartbeat records liveness, the applied revision, and repository usage.
 // It returns the backend's current revision. Transport connectivity is not applied state.
 func applyHeartbeat(ctx context.Context, app core.App, runner *core.Record, hb api.Heartbeat) (int64, error) {
@@ -174,22 +149,6 @@ func recordOwnedBy(app core.App, runnerID, collection, id, field string) (*core.
 }
 
 var cellStates = []string{"pending", "starting", "running", "stopping", "stopped", "failed"}
-
-// cellStatus records what a runner reports about one of its cells.
-func (p *Platform) cellStatus(e *core.RequestEvent) error {
-	cell, err := recordOwnedBy(e.App, e.Auth.Id, "cells", e.Request.PathValue("id"), "runner")
-	if err != nil {
-		return err
-	}
-	var s api.CellStatus
-	if err := e.BindBody(&s); err != nil {
-		return e.BadRequestError("Invalid status.", err)
-	}
-	if err := applyCellStatus(e.Request.Context(), e.App, cell, s); err != nil {
-		return err
-	}
-	return e.NoContent(204)
-}
 
 // applyCellStatus writes a cell report and runs the follow-up reconciliation.
 func applyCellStatus(ctx context.Context, app core.App, cell *core.Record, s api.CellStatus) error {
@@ -229,21 +188,6 @@ func applyCellStatus(ctx context.Context, app core.App, cell *core.Record, s api
 		app.Logger().Error("updating deployments", "error", err)
 	}
 	return nil
-}
-
-func (p *Platform) releaseStatus(e *core.RequestEvent) error {
-	rel, err := recordOwnedBy(e.App, e.Auth.Id, "releases", e.Request.PathValue("id"), "runner")
-	if err != nil {
-		return err
-	}
-	var s api.ReleaseStatus
-	if err := e.BindBody(&s); err != nil {
-		return e.BadRequestError("Invalid status.", err)
-	}
-	if err := applyReleaseStatus(e.Request.Context(), e.App, rel, s); err != nil {
-		return err
-	}
-	return e.NoContent(204)
 }
 
 // applyReleaseStatus writes a checkout report. An empty status with DatasetGone
@@ -308,21 +252,6 @@ type RuntimeVersionStatus struct {
 	Audit          map[string]any `json:"audit"`
 	// Set once the runner has destroyed a retired version's dataset.
 	Destroyed bool `json:"destroyed"`
-}
-
-func (p *Platform) runtimeVersionStatus(e *core.RequestEvent) error {
-	v, err := loadPoolRuntimeVersion(e.App, e.Auth, e.Request.PathValue("id"))
-	if err != nil {
-		return err
-	}
-	var s RuntimeVersionStatus
-	if err := e.BindBody(&s); err != nil {
-		return e.BadRequestError("Invalid status.", err)
-	}
-	if err := applyRuntimeVersionStatus(e.Request.Context(), e.App, e.Auth.Id, v, s); err != nil {
-		return err
-	}
-	return e.NoContent(204)
 }
 
 // loadPoolRuntimeVersion returns a runtime version in the runner's pool.

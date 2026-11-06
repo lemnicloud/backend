@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -334,92 +335,75 @@ func TestServiceNeedsRuntimeInTierPool(t *testing.T) {
 }
 
 func TestRegisterRunnerAndSnapshot(t *testing.T) {
-	var pool *core.Record
-	scenario := tests.ApiScenario{
-		Name:   "register with a join token",
-		Method: http.MethodPost,
-		URL:    "/internal/runners/register",
-		Body: strings.NewReader(`{"token": "join-me", "name": "vm1", "machine_arch": "aarch64", "osversion": 1501000,
-			"cpu_count": 2, "memory_bytes": 4294967296, "private_address": "192.168.64.10"}`),
-		TestAppFactory: func(t testing.TB) *tests.TestApp {
-			app, err := tests.NewTestApp(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			Register(app)
-			pool = mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 4, "memory_overcommit": 1})
-			mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": pool.Id, "token_hash": HashToken("join-me")})
-			mustCreate(t, app, "platform_config", map[string]any{"key": "zfs.prefix", "scope": "global", "value": "zroot/angelcloud"})
-			return app
-		},
-		ExpectedStatus:  200,
-		ExpectedContent: []string{`"name":"vm1"`, `"secret":"`},
-		AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
-			runner, err := app.FindFirstRecordByData("runners", "name", "vm1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if runner.GetString("jail_subnet") != "100.96.1.0/24" {
-				t.Errorf("jail_subnet = %q", runner.GetString("jail_subnet"))
-			}
-			// 2 CPUs * 4 overcommit; 4 GiB * 1.
-			if runner.GetFloat("allocatable_cpu") != 8 || runner.GetInt("allocatable_memory") != 4294967296 {
-				t.Errorf("allocatable = %v CPU, %v bytes", runner.GetFloat("allocatable_cpu"), runner.GetInt("allocatable_memory"))
-			}
-			token, _ := app.FindFirstRecordByData("pool_join_tokens", "token_hash", HashToken("join-me"))
-			if token.GetString("used_by") != runner.Id {
-				t.Error("the token wasn't marked as used")
-			}
-
-			snap, err := snapshot(app, runner.Id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if snap.Runner.JailSubnet != "100.96.1.0/24" {
-				t.Errorf("runner in snapshot = %+v", snap.Runner)
-			}
-			if string(snap.Config["zfs.prefix"]) != `"zroot/angelcloud"` {
-				t.Errorf("config in snapshot = %s", snap.Config["zfs.prefix"])
-			}
-			if rev, _ := CurrentRevision(app); snap.Revision != rev {
-				t.Errorf("snapshot revision %d, current %d", snap.Revision, rev)
-			}
-		},
+	app, err := tests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	scenario.Test(t)
-
-	reuse := scenario
-	reuse.Name = "a used token is refused"
-	reuse.Body = strings.NewReader(`{"token": "join-me", "name": "vm2", "machine_arch": "aarch64"}`)
-	reuse.TestAppFactory = func(t testing.TB) *tests.TestApp {
-		app, _ := tests.NewTestApp(t.TempDir())
-		Register(app)
-		p := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
-		r := mustCreate(t, app, "runners", map[string]any{"name": "vm1", "pool": p.Id, "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
-		mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": p.Id, "token_hash": HashToken("join-me"), "used_by": r.Id})
-		return app
+	t.Cleanup(app.Cleanup)
+	Register(app)
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 4, "memory_overcommit": 1})
+	mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": pool.Id, "token_hash": HashToken("join-me")})
+	mustCreate(t, app, "platform_config", map[string]any{"key": "zfs.prefix", "scope": "global", "value": "zroot/angelcloud"})
+	resp, err := enrollRunner(context.Background(), app, api.RegisterRequest{
+		Token: "join-me", Name: "vm1", MachineArch: "aarch64", OSVersion: 1501000,
+		CPUCount: 2, MemoryBytes: 4294967296, PrivateAddress: "192.168.64.10",
+	})
+	if err != nil || resp.Name != "vm1" || resp.Secret == "" {
+		t.Fatal(err, resp)
 	}
-	reuse.ExpectedStatus = 401
-	reuse.ExpectedContent = []string{"Unknown or used join token"}
-	reuse.AfterTestFunc = nil
-	reuse.Test(t)
-
-	// The pool's first runner set its architecture; a runner of another one is refused.
-	wrongArch := scenario
-	wrongArch.Name = "a runner of the wrong architecture is refused"
-	wrongArch.Body = strings.NewReader(`{"token": "join-me-too", "name": "vm3", "machine_arch": "amd64"}`)
-	wrongArch.TestAppFactory = func(t testing.TB) *tests.TestApp {
-		app, _ := tests.NewTestApp(t.TempDir())
-		Register(app)
-		p := mustCreate(t, app, "runner_pools", map[string]any{"name": "arm", "cpu_overcommit": 1, "memory_overcommit": 1})
-		mustCreate(t, app, "runners", map[string]any{"name": "vm1", "pool": p.Id, "machine_arch": "aarch64", "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
-		mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": p.Id, "token_hash": HashToken("join-me-too")})
-		return app
+	runner, err := app.FindFirstRecordByData("runners", "name", "vm1")
+	if err != nil {
+		t.Fatal(err)
 	}
-	wrongArch.ExpectedStatus = 400
-	wrongArch.ExpectedContent = []string{"This pool's runners are aarch64"}
-	wrongArch.AfterTestFunc = nil
-	wrongArch.Test(t)
+	if runner.GetString("jail_subnet") != "100.96.1.0/24" {
+		t.Errorf("jail_subnet = %q", runner.GetString("jail_subnet"))
+	}
+	if runner.GetFloat("allocatable_cpu") != 8 || runner.GetInt("allocatable_memory") != 4294967296 {
+		t.Errorf("allocatable = %v CPU, %v bytes", runner.GetFloat("allocatable_cpu"), runner.GetInt("allocatable_memory"))
+	}
+	token, _ := app.FindFirstRecordByData("pool_join_tokens", "token_hash", HashToken("join-me"))
+	if token.GetString("used_by") != runner.Id {
+		t.Error("the token wasn't marked as used")
+	}
+	snap, err := snapshot(app, runner.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Runner.JailSubnet != "100.96.1.0/24" {
+		t.Errorf("runner in snapshot = %+v", snap.Runner)
+	}
+	if string(snap.Config["zfs.prefix"]) != `"zroot/angelcloud"` {
+		t.Errorf("config in snapshot = %s", snap.Config["zfs.prefix"])
+	}
+	if rev, _ := CurrentRevision(app); snap.Revision != rev {
+		t.Errorf("snapshot revision %d, current %d", snap.Revision, rev)
+	}
+
+	used, err := tests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(used.Cleanup)
+	Register(used)
+	usedPool := mustCreate(t, used, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	usedRunner := mustCreate(t, used, "runners", map[string]any{"name": "vm1", "pool": usedPool.Id, "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
+	mustCreate(t, used, "pool_join_tokens", map[string]any{"pool": usedPool.Id, "token_hash": HashToken("join-me"), "used_by": usedRunner.Id})
+	if _, err = enrollRunner(context.Background(), used, api.RegisterRequest{Token: "join-me", Name: "vm2", MachineArch: "aarch64"}); err == nil || !strings.Contains(err.Error(), "Unknown or used join token") {
+		t.Fatal(err)
+	}
+
+	wrong, err := tests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(wrong.Cleanup)
+	Register(wrong)
+	arm := mustCreate(t, wrong, "runner_pools", map[string]any{"name": "arm", "cpu_overcommit": 1, "memory_overcommit": 1})
+	mustCreate(t, wrong, "runners", map[string]any{"name": "vm1", "pool": arm.Id, "machine_arch": "aarch64", "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
+	mustCreate(t, wrong, "pool_join_tokens", map[string]any{"pool": arm.Id, "token_hash": HashToken("join-me-too")})
+	if _, err = enrollRunner(context.Background(), wrong, api.RegisterRequest{Token: "join-me-too", Name: "vm3", MachineArch: "amd64"}); err == nil || !strings.Contains(err.Error(), "This pool's runners are aarch64") {
+		t.Fatal(err)
+	}
 }
 
 // userToken issues an auth token for the user with the given handle.
@@ -2127,23 +2111,18 @@ func TestMemoryOversell(t *testing.T) {
 	app := newApp(t)
 	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "oversold", "cpu_overcommit": 4, "memory_overcommit": 2.5})
 	mustCreate(t, app, "pool_join_tokens", map[string]any{"pool": pool.Id, "token_hash": HashToken("join-oversold")})
-	(&tests.ApiScenario{
-		Method:          http.MethodPost,
-		URL:             "/internal/runners/register",
-		Body:            strings.NewReader(`{"token": "join-oversold", "name": "big", "machine_arch": "amd64", "cpu_count": 1, "memory_bytes": 3221225472}`),
-		TestAppFactory:  func(testing.TB) *tests.TestApp { return app },
-		ExpectedStatus:  200,
-		ExpectedContent: []string{`"name":"big"`},
-		AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
-			r, err := app.FindFirstRecordByData("runners", "name", "big")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r.GetFloat("allocatable_cpu") != 4 || r.GetInt("allocatable_memory") != 8053063680 {
-				t.Errorf("allocatable = %v CPU, %v bytes; want 4 and 7.5 GiB", r.GetFloat("allocatable_cpu"), r.GetInt("allocatable_memory"))
-			}
-		},
-	}).Test(t)
+	if _, err := enrollRunner(context.Background(), app, api.RegisterRequest{
+		Token: "join-oversold", Name: "big", MachineArch: "amd64", CPUCount: 1, MemoryBytes: 3221225472,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := app.FindFirstRecordByData("runners", "name", "big")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.GetFloat("allocatable_cpu") != 4 || r.GetInt("allocatable_memory") != 8053063680 {
+		t.Errorf("allocatable = %v CPU, %v bytes; want 4 and 7.5 GiB", r.GetFloat("allocatable_cpu"), r.GetInt("allocatable_memory"))
+	}
 }
 
 // A runtime's display name, description, icon and order are presentation only: editing them
@@ -2340,23 +2319,12 @@ func TestBuilds(t *testing.T) {
 	}
 
 	// The runner reports the build. The output is not stored on the release.
-	token, err := runner.NewAuthToken()
-	if err != nil {
+	if err = applyReleaseStatus(context.Background(), app, build, api.ReleaseStatus{Status: "building", CommitSHA: "abc1234def"}); err != nil {
 		t.Fatal(err)
 	}
-	report := func(body string) {
-		(&tests.ApiScenario{
-			Method:                http.MethodPost,
-			URL:                   "/internal/releases/" + build.Id + "/status",
-			Body:                  strings.NewReader(body),
-			Headers:               map[string]string{"Authorization": token},
-			TestAppFactory:        func(testing.TB) *tests.TestApp { return app },
-			ExpectedStatus:        204,
-			DisableTestAppCleanup: true,
-		}).Test(t)
+	if err = applyReleaseStatus(context.Background(), app, build, api.ReleaseStatus{Status: "failed", Error: "The build failed (exit status 1)."}); err != nil {
+		t.Fatal(err)
 	}
-	report(`{"status": "building", "commit_sha": "abc1234def"}`)
-	report(`{"status": "failed", "error": "The build failed (exit status 1)."}`)
 	build, _ = app.FindRecordById("releases", build.Id)
 	if build.GetString("status") != "failed" || build.GetString("error") != "The build failed (exit status 1)." {
 		t.Errorf("release = %v", build.FieldsData())

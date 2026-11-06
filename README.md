@@ -22,7 +22,7 @@ go run . serve --http 127.0.0.1:8090
 
 The PocketBase dashboard is at `/_/`. Operators edit the platform's own collections there for now: runner pools, tier groups and tiers, runtimes, join tokens and `platform_config`. They also verify users there (`verified`): only verified users can create or change anything.
 
-Runner gRPC listens on `127.0.0.1:7443` unless `--grpcListen` is set. An empty value turns it off. A non-loopback address needs `--grpcCert` and `--grpcKey`. Runners keep using HTTP until their own `grpc_target` is set.
+Runner gRPC listens on `127.0.0.1:7443` unless `--grpcListen` is set. An empty value turns it off. A non-loopback address needs `--grpcCert` and `--grpcKey`. Runners reach this process over gRPC. `GET /internal/tls/ask` stays for Caddy.
 
 ## Deploy with Ansible
 

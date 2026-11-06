@@ -454,6 +454,11 @@ func (p *Platform) takeTransfer(runnerID string, attach *runnerv1.TransferAttach
 		deliverFile(op, api.FileResponse{Status: 400, Error: "Invalid runner response."})
 		return nil, status.Error(codes.InvalidArgument, "wrong transfer direction")
 	}
+	v, err := p.fileAccess(op.offer.Volume, op.user)
+	if err != nil || v.GetString("runner") != runnerID {
+		deliverFile(op, api.FileResponse{Status: 404, Error: "Operation no longer authorized."})
+		return nil, status.Error(codes.NotFound, "operation not found")
+	}
 	p.files.mu.Lock()
 	if op.attached || p.files.ops[attach.GetRequestId()] != op {
 		p.files.mu.Unlock()

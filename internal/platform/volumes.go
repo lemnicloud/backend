@@ -81,7 +81,7 @@ func (p *Platform) bindVolumes() {
 	})
 
 	// Deleting a volume destroys its data, so it must be detached first, and the record goes
-	// only after its runner has destroyed the dataset (see volumeStatus).
+	// only after its runner has destroyed the dataset (see applyVolumeStatus).
 	p.app.OnRecordDeleteRequest("volumes").BindFunc(func(e *core.RecordRequestEvent) error {
 		v := e.Record
 		if id := v.GetString("service"); id != "" {
@@ -272,23 +272,6 @@ func volumeRunner(app core.App, serviceID string) (*core.Record, error) {
 		return nil, errors.New("the service's volumes have no machine")
 	}
 	return r, nil
-}
-
-// volumeStatus records what a runner reports about one of its volumes. A deleted volume's
-// record goes once its dataset is destroyed.
-func (p *Platform) volumeStatus(e *core.RequestEvent) error {
-	v, err := recordOwnedBy(e.App, e.Auth.Id, "volumes", e.Request.PathValue("id"), "runner")
-	if err != nil {
-		return err
-	}
-	var s api.VolumeStatus
-	if err := e.BindBody(&s); err != nil {
-		return e.BadRequestError("Invalid status.", err)
-	}
-	if err := applyVolumeStatus(e.Request.Context(), e.App, v, s); err != nil {
-		return err
-	}
-	return e.NoContent(204)
 }
 
 // applyVolumeStatus writes a volume report. Destroyed deletes a volume the

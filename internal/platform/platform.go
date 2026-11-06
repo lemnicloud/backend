@@ -1,5 +1,5 @@
 // Package platform holds angelcloud's backend logic on top of PocketBase:
-// record hooks, the config revision, and the internal API used by runners.
+// record hooks, the config revision, and the runner gRPC service.
 package platform
 
 import (
@@ -77,21 +77,7 @@ func Register(app core.App) *Platform {
 		se.Router.GET("/api/monitoring/verify", p.verifyMonitoring)
 
 		internal := se.Router.Group("/internal")
-		internal.POST("/runners/register", p.registerRunner)
 		internal.GET("/tls/ask", p.tlsAsk)
-
-		runner := internal.Group("")
-		runner.Bind(apis.RequireAuth("runners"))
-		runner.POST("/heartbeat", p.heartbeat)
-		runner.GET("/watch", p.watch)
-		runner.POST("/cells/{id}/status", p.cellStatus)
-		runner.POST("/releases/{id}/status", p.releaseStatus)
-		runner.POST("/runtime-versions/{id}/status", p.runtimeVersionStatus)
-		runner.POST("/volumes/{id}/status", p.volumeStatus)
-		runner.GET("/file-operations", p.filePoll)
-		runner.GET("/file-operations/{id}", p.fileRunner)
-		runner.GET("/shells", p.shellPoll)
-		runner.GET("/shells/{id}", p.shellRunner)
 		if err := p.serveGRPC(); err != nil {
 			return err
 		}

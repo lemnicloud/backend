@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	shellWait      = 50 * time.Second // under the runner's 75s HTTP timeout
+	shellWait      = 50 * time.Second
 	shellAttach    = 20 * time.Second
 	shellIdle      = 10 * time.Minute
 	shellTicketTTL = 30 * time.Second
@@ -170,17 +170,6 @@ func (h *shellHub) connectUser(id string, conn *websocket.Conn) *shellSession {
 	return s
 }
 
-func (h *shellHub) claimRunner(id, runner string) *shellSession {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	s := h.sessions[id]
-	if s == nil || s.closed || !s.claimed || s.runnerOn || s.runner != runner || s.user == nil {
-		return nil
-	}
-	s.runnerOn = true
-	return s
-}
-
 func (h *shellHub) end(s *shellSession) {
 	h.mu.Lock()
 	if s.closed {
@@ -292,17 +281,6 @@ func (p *Platform) shellUser(e *core.RequestEvent) error {
 	return nil
 }
 
-func (p *Platform) shellPoll(e *core.RequestEvent) error {
-	offer, err := p.nextShell(e.Request.Context(), e.Auth.Id)
-	if err != nil {
-		return err
-	}
-	if offer == nil {
-		return e.NoContent(http.StatusNoContent)
-	}
-	return e.JSON(http.StatusOK, offer)
-}
-
 // nextShell waits for a console attached to a shell on this runner.
 // A nil offer means the wait ended with nothing to run.
 func (p *Platform) nextShell(ctx context.Context, runnerID string) (*shellDispatch, error) {
@@ -314,35 +292,6 @@ func (p *Platform) nextShell(ctx context.Context, runnerID string) (*shellDispat
 		return nil, nil
 	}
 	return &shellDispatch{ID: s.id, Cell: s.cell, Workdir: s.workdir, Shell: s.shell}, nil
-}
-
-// claimShell binds the runner websocket to a shell the console already joined.
-func (p *Platform) claimShell(runnerID, id string) (*shellSession, error) {
-	s := p.shells.claimRunner(id, runnerID)
-	if s == nil {
-		return nil, apis.NewNotFoundError("Shell not found.", nil)
-	}
-	return s, nil
-}
-
-func (p *Platform) shellRunner(e *core.RequestEvent) error {
-	s, err := p.claimShell(e.Auth.Id, e.Request.PathValue("id"))
-	if err != nil {
-		return err
-	}
-	conn, err := websocket.Accept(e.Response, e.Request, &websocket.AcceptOptions{InsecureSkipVerify: true})
-	if err != nil {
-		return nil
-	}
-	conn.SetReadLimit(1 << 20)
-	select {
-	case <-s.attached:
-	default:
-		close(s.attached)
-	}
-	bridgeShells(s.user, conn)
-	p.shells.end(s)
-	return nil
 }
 
 // shellPath is an absolute program path the runner may execute. Empty is not a shell.
@@ -367,71 +316,3 @@ func writeShellError(conn *websocket.Conn, msg string) {
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"error":"`+msg+`"}`))
 }
 
-// bridgeShells copies frames both ways until one side stops or the user is idle.
-func bridgeShells(user, runner *websocket.Conn) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var last struct {
-		mu sync.Mutex
-		at time.Time
-	}
-	last.at = time.Now()
-	go func() {
-		t := time.NewTicker(30 * time.Second)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				last.mu.Lock()
-				idle := time.Since(last.at) > shellIdle
-				last.mu.Unlock()
-				if idle {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		defer cancel()
-		copyShell(ctx, user, runner, func() {
-			last.mu.Lock()
-			last.at = time.Now()
-			last.mu.Unlock()
-		})
-	}()
-	go func() {
-		defer wg.Done()
-		defer cancel()
-		copyShell(ctx, runner, user, nil)
-	}()
-	wg.Wait()
-	user.Close(websocket.StatusNormalClosure, "")
-	runner.Close(websocket.StatusNormalClosure, "")
-}
-
-func copyShell(ctx context.Context, from, to *websocket.Conn, onRead func()) {
-	for {
-		typ, data, err := from.Read(ctx)
-		if err != nil {
-			return
-		}
-		if typ != websocket.MessageText && typ != websocket.MessageBinary {
-			continue
-		}
-		if onRead != nil {
-			onRead()
-		}
-		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err = to.Write(wctx, typ, data)
-		cancel()
-		if err != nil {
-			return
-		}
-	}
-}

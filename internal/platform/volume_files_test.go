@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"angelcloud/backend/api"
-	"github.com/coder/websocket"
+	runnerv1 "angelcloud/backend/api/runner/v1"
 	"github.com/pocketbase/pocketbase/tests"
 	"github.com/pocketbase/pocketbase/tools/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type fileHTTPResult struct {
@@ -54,7 +56,6 @@ func TestVolumeFileBridge(t *testing.T) {
 	mustCreate(t, app, "namespace_members", map[string]any{"namespace": volume.GetString("namespace"), "user": viewer.Id, "role": "viewer"})
 	srv := serveApp(t, app)
 	token := userToken(t, app, "erin")
-	runnerToken, _ := runner.NewAuthToken()
 	request := func(ctx context.Context, method, url, auth string, body io.Reader) fileHTTPResult {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -88,38 +89,83 @@ func TestVolumeFileBridge(t *testing.T) {
 	if res.status != 503 || !bytes.Contains(res.body, []byte("runner update")) {
 		t.Fatalf("old runner: %d %s", res.status, res.body)
 	}
-	p.files.mu.Lock()
-	p.files.seen[runner.Id] = time.Now()
-	p.files.mu.Unlock()
-	attach := func(t *testing.T) (*api.FileOffer, *websocket.Conn, *api.FileWire) {
+	client := dialRunner(t, p)
+	auth, err := client.Authenticate(context.Background(), &runnerv1.AuthenticateRequest{Name: "vm1", Secret: "0123456789abcdef"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stream, err := client.Connect(runnerCtx(t, auth.GetAccessToken()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&runnerv1.RunnerToBackend{Body: &runnerv1.RunnerToBackend_Hello{Hello: &runnerv1.Hello{ProtocolVersions: []uint32{1}}}}); err != nil {
+		t.Fatal(err)
+	}
+	welcome := recvControl(t, ctx, stream, func(msg *runnerv1.BackendToRunner) bool { return msg.GetWelcome() != nil }).GetWelcome()
+	_ = recvControl(t, ctx, stream, func(msg *runnerv1.BackendToRunner) bool { return msg.GetSnapshot() != nil })
+	nextOp := func(t *testing.T, want runnerv1.FileOp) *runnerv1.FileOperation {
 		t.Helper()
-		res := request(context.Background(), "GET", "/internal/file-operations", runnerToken, nil)
-		if res.status != 200 {
-			t.Fatalf("poll: %d %s", res.status, res.body)
-		}
-		var offer api.FileOffer
-		if err := json.Unmarshal(res.body, &offer); err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		t.Cleanup(cancel)
-		conn, _, err := websocket.Dial(ctx, wsURL(srv.URL)+"/internal/file-operations/"+offer.ID, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{runnerToken}}})
+		return recvControl(t, ctx, stream, func(msg *runnerv1.BackendToRunner) bool {
+			return msg.GetFileOperation().GetOp() == want
+		}).GetFileOperation()
+	}
+	finishUpload := func(t *testing.T, op *runnerv1.FileOperation, ok bool) int {
+		t.Helper()
+		up, err := client.Transfer(runnerCtx(t, auth.GetAccessToken()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &offer, conn, &api.FileWire{Conn: websocket.NetConn(ctx, conn, websocket.MessageBinary)}
+		if err := up.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Attach{Attach: &runnerv1.TransferAttach{
+			RequestId: op.GetRequestId(), SessionGeneration: welcome.GetGeneration(),
+			Direction: runnerv1.TransferDirection_TRANSFER_DIRECTION_UPLOAD, Nonce: op.GetNonce(),
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := up.Recv(); err != nil {
+			t.Fatal(err)
+		}
+		total := 0
+		for {
+			msg, err := up.Recv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if chunk := msg.GetChunk(); chunk != nil {
+				if len(chunk.GetData()) > api.FileChunk {
+					t.Fatal("unbounded chunk")
+				}
+				total += len(chunk.GetData())
+			}
+			if msg.GetEnd() != nil {
+				break
+			}
+		}
+		reason := runnerv1.ErrorReason_ERROR_REASON_UNSPECIFIED
+		if !ok {
+			reason = runnerv1.ErrorReason_ERROR_REASON_FAILED_PRECONDITION
+		}
+		if err := up.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Result{Result: &runnerv1.TransferResult{
+			RequestId: op.GetRequestId(), Ok: ok, Reason: reason, Message: "Destination already exists.",
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		return total
 	}
 	t.Run("listing round trip", func(t *testing.T) {
 		done := make(chan fileHTTPResult, 1)
 		go func() {
 			done <- request(context.Background(), "POST", base, token, strings.NewReader(`{"op":"list","path":"folder"}`))
 		}()
-		offer, conn, wire := attach(t)
-		defer conn.CloseNow()
-		if offer.Volume != volume.Id || offer.Request.Path != "folder" {
-			t.Fatal("bad offer")
+		op := nextOp(t, runnerv1.FileOp_FILE_OP_LIST)
+		if op.GetVolumeId() != volume.Id || op.GetPath() != "folder" {
+			t.Fatalf("op = %+v", op)
 		}
-		if err := wire.JSON(api.FileResponse{Status: 200, Entries: []api.FileEntry{{Name: "file.txt", Type: "file"}}, Total: 1}); err != nil {
+		if err := stream.Send(&runnerv1.RunnerToBackend{Body: &runnerv1.RunnerToBackend_FileResult{FileResult: &runnerv1.FileResult{
+			RequestId: op.GetRequestId(), SessionGeneration: welcome.GetGeneration(), Completed: true, HttpStatus: 200,
+			Entries: []*runnerv1.FileEntryResult{{Name: "file.txt", Type: "file"}}, Total: 1,
+		}}}); err != nil {
 			t.Fatal(err)
 		}
 		res := <-done
@@ -133,51 +179,25 @@ func TestVolumeFileBridge(t *testing.T) {
 		go func() {
 			done <- request(context.Background(), "PUT", base+"/upload?path=large.bin", token, io.LimitReader(zeroFileReader{}, size))
 		}()
-		offer, conn, wire := attach(t)
-		defer conn.CloseNow()
-		if offer.Request.Op != "upload" {
-			t.Fatal("not upload")
-		}
-		total := 0
-		for {
-			kind, b, e := wire.Read()
-			if e != nil {
-				t.Fatal(e)
-			}
-			if kind == api.FileEnd {
-				break
-			}
-			if kind == api.FileData {
-				total += len(b)
-				if len(b) > api.FileChunk {
-					t.Fatal("unbounded frame")
-				}
-			}
-		}
-		if total != size {
+		op := nextOp(t, runnerv1.FileOp_FILE_OP_UPLOAD)
+		if total := finishUpload(t, op, true); total != size {
 			t.Fatalf("upload size %d", total)
-		}
-		if err := wire.JSON(api.FileResponse{Status: 200}); err != nil {
-			t.Fatal(err)
 		}
 		res := <-done
 		if res.status != 200 {
 			t.Fatalf("upload: %d %s", res.status, res.body)
 		}
 	})
-	t.Run("early upload conflict does not drain the whole body", func(t *testing.T) {
+	t.Run("upload conflict", func(t *testing.T) {
 		done := make(chan fileHTTPResult, 1)
 		go func() {
-			done <- request(context.Background(), "PUT", base+"/upload?path=exists.bin", token, io.LimitReader(zeroFileReader{}, 35<<20))
+			done <- request(context.Background(), "PUT", base+"/upload?path=exists.bin", token, strings.NewReader("nope"))
 		}()
-		_, conn, wire := attach(t)
-		defer conn.CloseNow()
-		if e := wire.JSON(api.FileResponse{Status: 409, Error: "Destination already exists."}); e != nil {
-			t.Fatal(e)
-		}
+		op := nextOp(t, runnerv1.FileOp_FILE_OP_UPLOAD)
+		finishUpload(t, op, false)
 		res := <-done
 		if res.err != nil || res.status != 409 {
-			t.Fatalf("early conflict: %+v", res)
+			t.Fatalf("conflict: %+v", res)
 		}
 	})
 	t.Run("download one use and expired tickets", func(t *testing.T) {
@@ -190,12 +210,27 @@ func TestVolumeFileBridge(t *testing.T) {
 		}
 		done := make(chan fileHTTPResult, 1)
 		go func() { done <- request(context.Background(), "GET", ticket.URL, "", nil) }()
-		_, conn, wire := attach(t)
-		defer conn.CloseNow()
-		if err := wire.JSON(api.FileResponse{Status: 200, Size: 5}); err != nil {
+		op := nextOp(t, runnerv1.FileOp_FILE_OP_DOWNLOAD)
+		down, err := client.Transfer(runnerCtx(t, auth.GetAccessToken()))
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := wire.Send(strings.NewReader("hello")); err != nil {
+		if err := down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Attach{Attach: &runnerv1.TransferAttach{
+			RequestId: op.GetRequestId(), SessionGeneration: welcome.GetGeneration(),
+			Direction: runnerv1.TransferDirection_TRANSFER_DIRECTION_DOWNLOAD, Nonce: op.GetNonce(),
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := down.Recv(); err != nil {
+			t.Fatal(err)
+		}
+		if err := down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Header{Header: &runnerv1.TransferHeader{Size: 5}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Chunk{Chunk: &runnerv1.TransferChunk{Data: []byte("hello")}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_End{End: &runnerv1.TransferEnd{TotalBytes: 5}}}); err != nil {
 			t.Fatal(err)
 		}
 		res = <-done
@@ -224,96 +259,91 @@ func TestVolumeFileBridge(t *testing.T) {
 		}
 	})
 	t.Run("wrong runner cannot attach", func(t *testing.T) {
-		op := &fileOperation{runner: runner.Id, claimed: true, offer: api.FileOffer{ID: "pending"}}
-		p.files.mu.Lock()
-		p.files.ops["pending"] = op
-		p.files.mu.Unlock()
 		other := mustCreate(t, app, "runners", map[string]any{"name": "otherfiles", "pool": runner.GetString("pool"), "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
-		otherToken, _ := other.NewAuthToken()
-		res := request(context.Background(), "GET", "/internal/file-operations/pending", otherToken, nil)
-		if res.status != 404 {
-			t.Fatal("wrong runner claimed operation")
+		otherAuth, err := client.Authenticate(context.Background(), &runnerv1.AuthenticateRequest{Name: "otherfiles", Secret: "0123456789abcdef"})
+		if err != nil {
+			t.Fatal(err)
 		}
-		p.files.mu.Lock()
-		delete(p.files.ops, "pending")
-		p.files.mu.Unlock()
-	})
-	t.Run("revoked authorization at attachment", func(t *testing.T) {
-		op := &fileOperation{runner: runner.Id, user: viewer.Id, claimed: true, offer: api.FileOffer{ID: "revoked-attach", Volume: volume.Id}}
-		p.files.mu.Lock()
-		p.files.ops[op.offer.ID] = op
-		p.files.mu.Unlock()
-		result := request(context.Background(), "GET", "/internal/file-operations/"+op.offer.ID, runnerToken, nil)
-		if result.status != 404 {
-			t.Fatalf("revoked attachment: %d", result.status)
+		done := make(chan fileHTTPResult, 1)
+		go func() {
+			done <- request(context.Background(), "PUT", base+"/upload?path=owned.bin", token, strings.NewReader("x"))
+		}()
+		op := nextOp(t, runnerv1.FileOp_FILE_OP_UPLOAD)
+		bad, err := client.Transfer(runnerCtx(t, otherAuth.GetAccessToken()))
+		if err != nil {
+			t.Fatal(err)
 		}
-		p.files.mu.Lock()
-		delete(p.files.ops, op.offer.ID)
-		p.files.mu.Unlock()
+		if err := bad.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Attach{Attach: &runnerv1.TransferAttach{
+			RequestId: op.GetRequestId(), SessionGeneration: welcome.GetGeneration(),
+			Direction: runnerv1.TransferDirection_TRANSFER_DIRECTION_UPLOAD, Nonce: op.GetNonce(),
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bad.Recv(); status.Code(err) != codes.Aborted && status.Code(err) != codes.NotFound {
+			t.Fatalf("wrong runner attach: %v", err)
+		}
+		_ = other
+		finishUpload(t, op, true)
+		if res := <-done; res.status != 200 {
+			t.Fatalf("owner upload: %+v", res)
+		}
 	})
 	t.Run("assignment checked again at attachment", func(t *testing.T) {
-		other, e := app.FindFirstRecordByData("runners", "name", "otherfiles")
-		if e != nil {
-			t.Fatal(e)
+		other, err := app.FindFirstRecordByData("runners", "name", "otherfiles")
+		if err != nil {
+			t.Fatal(err)
 		}
-		otherToken, _ := other.NewAuthToken()
-		op := &fileOperation{runner: other.Id, user: user.Id, claimed: true, offer: api.FileOffer{ID: "moved-runner", Volume: volume.Id}}
-		p.files.mu.Lock()
-		p.files.ops[op.offer.ID] = op
-		p.files.mu.Unlock()
-		result := request(context.Background(), "GET", "/internal/file-operations/"+op.offer.ID, otherToken, nil)
-		if result.status != 404 {
-			t.Fatalf("moved runner attachment: %d", result.status)
+		done := make(chan fileHTTPResult, 1)
+		go func() {
+			done <- request(context.Background(), "PUT", base+"/upload?path=moved.bin", token, strings.NewReader("x"))
+		}()
+		op := nextOp(t, runnerv1.FileOp_FILE_OP_UPLOAD)
+		volume.Set("runner", other.Id)
+		if err := app.Save(volume); err != nil {
+			t.Fatal(err)
 		}
-		p.files.mu.Lock()
-		delete(p.files.ops, op.offer.ID)
-		p.files.mu.Unlock()
+		moved, err := client.Transfer(runnerCtx(t, auth.GetAccessToken()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := moved.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Attach{Attach: &runnerv1.TransferAttach{
+			RequestId: op.GetRequestId(), SessionGeneration: welcome.GetGeneration(),
+			Direction: runnerv1.TransferDirection_TRANSFER_DIRECTION_UPLOAD, Nonce: op.GetNonce(),
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := moved.Recv(); status.Code(err) != codes.NotFound {
+			t.Fatalf("moved volume attach: %v", err)
+		}
+		res := <-done
+		volume.Set("runner", runner.Id)
+		if err := app.Save(volume); err != nil {
+			t.Fatal(err)
+		}
+		if res.status != 404 {
+			t.Fatalf("moved volume response: %+v", res)
+		}
 	})
 	t.Run("cancelled requests release pending operations", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+		reqCtx, stop := context.WithCancel(context.Background())
+		defer stop()
 		done := make(chan fileHTTPResult, 1)
-		go func() { done <- request(ctx, "POST", base, token, strings.NewReader(`{"op":"list"}`)) }()
+		go func() { done <- request(reqCtx, "POST", base, token, strings.NewReader(`{"op":"list"}`)) }()
+		_ = nextOp(t, runnerv1.FileOp_FILE_OP_LIST)
+		stop()
+		<-done
 		deadline := time.Now().Add(2 * time.Second)
 		for {
 			p.files.mu.Lock()
 			count := len(p.files.ops)
 			p.files.mu.Unlock()
-			if count > 0 {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("operation was not queued")
-			}
-			time.Sleep(time.Millisecond)
-		}
-		cancel()
-		<-done
-		for {
-			p.files.mu.Lock()
-			count := len(p.files.ops)
-			p.files.mu.Unlock()
 			if count == 0 {
-				break
+				return
 			}
 			if time.Now().After(deadline) {
 				t.Fatal("cancelled operation retained")
 			}
 			time.Sleep(time.Millisecond)
-		}
-	})
-	t.Run("disconnect closes an attached runner stream", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		done := make(chan fileHTTPResult, 1)
-		go func() { done <- request(ctx, "POST", base, token, strings.NewReader(`{"op":"list"}`)) }()
-		_, conn, wire := attach(t)
-		defer conn.CloseNow()
-		cancel()
-		<-done
-		_ = wire.Conn.SetReadDeadline(time.Now().Add(time.Second))
-		if _, _, e := wire.Read(); e == nil {
-			t.Fatal("runner stream remained usable after request cancellation")
 		}
 	})
 	t.Run("operations outlive server absolute deadlines", func(t *testing.T) {
@@ -336,11 +366,12 @@ func TestVolumeFileBridge(t *testing.T) {
 			b, e := io.ReadAll(res.Body)
 			done <- fileHTTPResult{res.StatusCode, b, e}
 		}()
-		_, conn, wire := attach(t)
-		defer conn.CloseNow()
+		op := nextOp(t, runnerv1.FileOp_FILE_OP_LIST)
 		time.Sleep(100 * time.Millisecond)
-		if e := wire.JSON(api.FileResponse{Status: 200}); e != nil {
-			t.Fatal(e)
+		if err := stream.Send(&runnerv1.RunnerToBackend{Body: &runnerv1.RunnerToBackend_FileResult{FileResult: &runnerv1.FileResult{
+			RequestId: op.GetRequestId(), SessionGeneration: welcome.GetGeneration(), Completed: true, HttpStatus: 200,
+		}}}); err != nil {
+			t.Fatal(err)
 		}
 		res := <-done
 		if res.err != nil || res.status != 200 {

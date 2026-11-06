@@ -18,20 +18,6 @@ import (
 // How long a watch request waits for a new revision before answering "no change".
 var watchTimeout = 55 * time.Second
 
-// watch is the runner's long-poll: it answers as soon as the revision is newer than ?since,
-// with the runner's full desired state, or with 204 after watchTimeout.
-func (p *Platform) watch(e *core.RequestEvent) error {
-	since, _ := strconv.ParseInt(e.Request.URL.Query().Get("since"), 10, 64)
-	snap, err := p.watchDesired(e.Request.Context(), e.App, e.Auth.Id, since)
-	if err != nil {
-		return err
-	}
-	if snap == nil {
-		return e.NoContent(204)
-	}
-	return e.JSON(200, snap)
-}
-
 // watchDesired waits until the revision is newer than since, then returns a full snapshot.
 // A nil snapshot and a nil error means the wait timed out with no change.
 // A cancelled context is "Shutting down." and never an empty success.
