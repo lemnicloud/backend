@@ -2,8 +2,6 @@ package platform
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"io"
 	"net/http"
 	"slices"
@@ -51,16 +49,9 @@ type fileHub struct {
 func newFileHub() *fileHub {
 	return &fileHub{stop: make(chan struct{}), ops: map[string]*fileOperation{}, seen: map[string]time.Time{}, tickets: map[string]fileTicket{}}
 }
-func fileID() string {
-	var b [24]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err)
-	}
-	return hex.EncodeToString(b[:])
-}
 func (p *Platform) bindFileRoutes(se *core.ServeEvent) {
 	se.Router.POST("/api/volumes/{id}/files", p.volumeFiles).Bind(apis.RequireAuth("users"), apis.BodyLimit(16<<20))
-	se.Router.PUT("/api/volumes/{id}/files/upload", requireVerified(p.volumeFileUpload)).Bind(apis.RequireAuth("users"), apis.BodyLimit(0))
+	se.Router.PUT("/api/volumes/{id}/files/upload", requireApproved(p.volumeFileUpload)).Bind(apis.RequireAuth("users"), apis.BodyLimit(0))
 	se.Router.POST("/api/volumes/{id}/files/download", p.volumeDownloadTicket).Bind(apis.RequireAuth("users"))
 	se.Router.GET("/api/volume-files/download/{ticket}", p.volumeFileDownload)
 }
@@ -87,8 +78,8 @@ func (p *Platform) volumeFiles(e *core.RequestEvent) error {
 		return e.BadRequestError("Invalid file operation.", nil)
 	}
 	if req.Op != "list" && req.Op != "read" {
-		if !e.Auth.GetBool("verified") {
-			return e.ForbiddenError("Verify your email before changing files.", nil)
+		if !approvedOrNotUser(e.Auth) {
+			return e.ForbiddenError(unapprovedMessage, nil)
 		}
 	}
 	return p.runVolumeFile(e, e.Request.PathValue("id"), e.Auth.Id, req)
@@ -129,7 +120,7 @@ func (p *Platform) volumeDownloadTicket(e *core.RequestEvent) error {
 	if len(h.tickets) >= 1000 {
 		return e.Error(429, "Too many pending downloads.", nil)
 	}
-	id := fileID()
+	id := randomHex(24)
 	h.tickets[id] = fileTicket{e.Auth.Id, e.Request.PathValue("id"), body.Path, time.Now().Add(time.Minute)}
 	return e.JSON(200, map[string]string{"url": "/api/volume-files/download/" + id})
 }
@@ -188,7 +179,7 @@ func (p *Platform) stageVolumeOp(v *core.Record, actor string, req api.FileReque
 		return nil, apis.NewApiError(503, "Server is shutting down.", nil)
 	default:
 	}
-	op := &fileOperation{offer: api.FileOffer{ID: fileID(), Volume: v.Id, Namespace: v.GetString("namespace"), Request: req}, user: actor, runner: r, done: make(chan struct{})}
+	op := &fileOperation{offer: api.FileOffer{ID: randomHex(24), Volume: v.Id, Namespace: v.GetString("namespace"), Request: req}, user: actor, runner: r, done: make(chan struct{})}
 	h.active.Add(1)
 	h.ops[op.offer.ID] = op
 	return op, nil

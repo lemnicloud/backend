@@ -5,10 +5,12 @@ package platform
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/hook"
 )
 
 // Platform carries state shared by hooks and handlers.
@@ -19,9 +21,6 @@ type Platform struct {
 	shells       *shellHub
 	files        *fileHub
 
-	// Serializes Grafana setup, so two first visits don't both create a namespace's org.
-	monitoringMu sync.Mutex
-
 	// Series that recently had cells, kept at 0 for serviceCellZeroFor after they drop off.
 	cellSeriesMu   sync.Mutex
 	cellSeriesSeen map[serviceCellSeries]time.Time
@@ -31,6 +30,13 @@ type Platform struct {
 	runnerSrv *runnerServer
 
 	storageKeys storageKeyCache
+	// storage.domain, read on every request to tell S3 hosts apart. Set when the server
+	// starts and by a hook whenever the config record changes.
+	storageDomain atomic.Pointer[string]
+
+	// One lock and last setup time per namespace's Grafana org.
+	monitoringMu    sync.Mutex
+	monitoringSetup map[string]*grafanaSetup
 }
 
 // Register binds every hook and route to app.
@@ -47,40 +53,46 @@ func Register(app core.App) *Platform {
 	p.bindRuntimes()
 	p.bindPlatformConfig()
 	p.bindTierGroups()
-	p.bindVerified()
+	p.bindApproved()
 	p.bindDeploys()
 	p.bindEdges()
 	p.bindDomains()
 	p.bindMonitoring()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
-		se.Router.BindFunc(func(e *core.RequestEvent) error {
-			if p.storageHost(e.Request.Host) {
-				return p.serveS3(e)
-			}
-			return e.Next()
+		p.loadStorageDomain(se.App)
+		// Before PocketBase's body limit: S3 objects can be any size, and uploads are streamed.
+		se.Router.Bind(&hook.Handler[*core.RequestEvent]{
+			Id:       "angelStorageHost",
+			Priority: apis.DefaultBodyLimitMiddlewarePriority - 1,
+			Func: func(e *core.RequestEvent) error {
+				if p.storageHost(e.Request.Host) {
+					return p.serveS3(e)
+				}
+				return e.Next()
+			},
 		})
 		p.bindFileRoutes(se)
 		p.bindStorageKeyRoutes(se)
-		se.Router.POST("/api/services/{id}/deploy", requireVerified(p.deploy)).Bind(apis.RequireAuth("users"))
+		se.Router.POST("/api/services/{id}/deploy", requireApproved(p.deploy)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/deployed-source", p.deployedSource).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/releases/{release}/build-log", p.releaseBuildLog).Bind(apis.RequireAuth("users"))
-		se.Router.POST("/api/services/{id}/domains", requireVerified(p.createDomain)).Bind(apis.RequireAuth("users"))
-		se.Router.PUT("/api/services/{id}/domains/{domain}/verification", requireVerified(p.setDomainVerification)).Bind(apis.RequireAuth("users"))
-		se.Router.PUT("/api/services/{id}/domains/{domain}/redirect", requireVerified(p.setDomainRedirect)).Bind(apis.RequireAuth("users"))
-		se.Router.PUT("/api/services/{id}/domains/{domain}/certificate", requireVerified(p.putDomainCertificate)).Bind(apis.RequireAuth("users"))
-		se.Router.DELETE("/api/services/{id}/domains/{domain}/certificate", requireVerified(p.automaticDomainCertificate)).Bind(apis.RequireAuth("users"))
-		se.Router.POST("/api/services/{id}/domains/{domain}/check", requireVerified(p.checkDomain)).Bind(apis.RequireAuth("users"))
-		se.Router.DELETE("/api/services/{id}/domains/{domain}", requireVerified(p.deleteDomain)).Bind(apis.RequireAuth("users"))
+		se.Router.POST("/api/services/{id}/domains", requireApproved(p.createDomain)).Bind(apis.RequireAuth("users"))
+		se.Router.PUT("/api/services/{id}/domains/{domain}/verification", requireApproved(p.setDomainVerification)).Bind(apis.RequireAuth("users"))
+		se.Router.PUT("/api/services/{id}/domains/{domain}/redirect", requireApproved(p.setDomainRedirect)).Bind(apis.RequireAuth("users"))
+		se.Router.PUT("/api/services/{id}/domains/{domain}/certificate", requireApproved(p.putDomainCertificate)).Bind(apis.RequireAuth("users"))
+		se.Router.DELETE("/api/services/{id}/domains/{domain}/certificate", requireApproved(p.automaticDomainCertificate)).Bind(apis.RequireAuth("users"))
+		se.Router.POST("/api/services/{id}/domains/{domain}/check", requireApproved(p.checkDomain)).Bind(apis.RequireAuth("users"))
+		se.Router.DELETE("/api/services/{id}/domains/{domain}", requireApproved(p.deleteDomain)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/metrics", p.serviceCellsMetric)
 		se.Router.GET("/api/platform/info", p.info).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))
-		se.Router.PUT("/api/services/{id}/env", requireVerified(p.putEnv)).Bind(apis.RequireAuth("users"))
-		se.Router.POST("/api/services/{id}/shell", requireVerified(p.openShell)).Bind(apis.RequireAuth("users"))
+		se.Router.PUT("/api/services/{id}/env", requireApproved(p.putEnv)).Bind(apis.RequireAuth("users"))
+		se.Router.POST("/api/services/{id}/shell", requireApproved(p.openShell)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/shells/{ticket}", p.shellUser)
 		se.Router.GET("/api/namespaces/{id}/usage", p.namespaceUsageHandler).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/namespaces/{id}/members", p.listNamespaceMembers).Bind(apis.RequireAuth("users"))
-		se.Router.POST("/api/namespaces/{id}/members", requireVerified(p.addNamespaceMember)).Bind(apis.RequireAuth("users"))
+		se.Router.POST("/api/namespaces/{id}/members", requireApproved(p.addNamespaceMember)).Bind(apis.RequireAuth("users"))
 		// The console's token comes in the form body: the monitoring frame can't send headers.
 		se.Router.POST("/api/monitoring/services/{id}", p.openMonitoring)
 		se.Router.GET("/api/monitoring/verify", p.verifyMonitoring)

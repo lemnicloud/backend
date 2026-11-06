@@ -41,9 +41,20 @@ func (p *Platform) bindNamespaces() {
 
 	// A user can't be deleted while their personal namespace still holds services.
 	p.app.OnRecordDeleteExecute("users").BindFunc(func(e *core.RecordEvent) error {
+		// A shared namespace always keeps an owner, and the memberships go with the user.
+		owned, err := e.App.FindAllRecords("namespace_members", dbx.HashExp{"user": e.Record.Id, "role": "owner"})
+		if err != nil {
+			return err
+		}
+		for _, m := range owned {
+			shared, err := e.App.FindRecordById("namespaces", m.GetString("namespace"))
+			if err == nil && shared.GetString("kind") == "shared" && ownerCount(e.App, shared.Id) <= 1 {
+				return errors.New("the user is the only owner of the namespace " + shared.GetString("slug") + "; add another owner or delete it first")
+			}
+		}
 		ns, err := e.App.FindFirstRecordByData("namespaces", "personal_for", e.Record.Id)
 		if err == nil {
-			if n, _ := countWhere(e.App, "services", dbx.HashExp{"namespace": ns.Id}); n > 0 {
+			if n, _ := e.App.CountRecords("services", dbx.HashExp{"namespace": ns.Id}); n > 0 {
 				return errors.New("the user's personal namespace still holds services; move or delete them first")
 			}
 			if err := e.App.Delete(ns); err != nil {
@@ -53,20 +64,22 @@ func (p *Platform) bindNamespaces() {
 		return e.Next()
 	})
 
-	// namespace_creator is an operator grant. A user cannot set it on sign-up or later.
-	keepCreator := func(e *core.RecordRequestEvent) error {
+	// approved and namespace_creator are operator grants. A user cannot set them on sign-up or later.
+	keepGrants := func(e *core.RecordRequestEvent) error {
 		e.Record.Set("name", strings.TrimSpace(e.Record.GetString("name")))
 		if !e.HasSuperuserAuth() {
-			keep := false
-			if orig := e.Record.Original(); orig != nil {
-				keep = orig.GetBool("namespace_creator")
+			for _, field := range []string{"approved", "namespace_creator"} {
+				keep := false
+				if orig := e.Record.Original(); orig != nil {
+					keep = orig.GetBool(field)
+				}
+				e.Record.Set(field, keep)
 			}
-			e.Record.Set("namespace_creator", keep)
 		}
 		return e.Next()
 	}
-	p.app.OnRecordCreateRequest("users").BindFunc(keepCreator)
-	p.app.OnRecordUpdateRequest("users").BindFunc(keepCreator)
+	p.app.OnRecordCreateRequest("users").BindFunc(keepGrants)
+	p.app.OnRecordUpdateRequest("users").BindFunc(keepGrants)
 
 	// Role fields are derived from memberships; never accept them from the API.
 	// They start as just the creator, which the owner membership below confirms,
@@ -385,14 +398,9 @@ func isRole(app core.App, namespaceID, userID, role string) bool {
 	return err == nil && m.GetString("role") == role
 }
 
-func ownerCount(app core.App, namespaceID string) int {
-	n, _ := countWhere(app, "namespace_members", dbx.HashExp{"namespace": namespaceID, "role": "owner"})
+func ownerCount(app core.App, namespaceID string) int64 {
+	n, _ := app.CountRecords("namespace_members", dbx.HashExp{"namespace": namespaceID, "role": "owner"})
 	return n
-}
-
-func countWhere(app core.App, collection string, where dbx.Expression) (int, error) {
-	records, err := app.FindAllRecords(collection, where)
-	return len(records), err
 }
 
 // namespaceDeleteBlocker says what still has to go before a namespace can be deleted, or "".

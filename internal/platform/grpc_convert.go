@@ -141,7 +141,7 @@ func cellProto(cell api.Cell) (*runnerv1.Cell, error) {
 		Id: cell.ID, ServiceId: cell.ServiceID, ServiceName: cell.ServiceName, NamespaceId: cell.NamespaceID,
 		LogAccountId: account, Slot: slot, DesiredState: desired, ReleaseId: cell.ReleaseID, TreeId: cell.TreeID,
 		CommitSha: cell.CommitSHA, RuntimeVersionId: cell.RuntimeVersion, RootDir: cell.RootDir,
-		Entrypoint: cell.Entrypoint, Port: port, HealthPath: cell.HealthPath,
+		Entrypoint: cell.Entrypoint, Port: port,
 		PlacedResourcesJson: append([]byte(nil), cell.PlacedResources...),
 		Application:         cell.Application, Env: copyMap(cell.Env),
 	}

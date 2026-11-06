@@ -201,7 +201,6 @@ type Cell struct {
 	RootDir         string          `json:"root_dir"`
 	Entrypoint      string          `json:"entrypoint"`
 	Port            int             `json:"port"`
-	HealthPath      string          `json:"health_path"`
 	PlacedResources json.RawMessage `json:"placed_resources"`
 	Network         *CellNetwork    `json:"network,omitempty"`
 	Volumes         []CellVolume    `json:"volumes,omitempty"`

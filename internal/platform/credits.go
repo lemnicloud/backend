@@ -3,7 +3,9 @@ package platform
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -153,9 +155,22 @@ func billDueNamespaces(app core.App, now time.Time) error {
 		usage[id] += cost
 	}
 	for _, ns := range due {
-		ns.Set("credits", ns.GetFloat("credits")-usage[ns.Id])
-		ns.Set("credits_hour", hour)
-		if err := app.Save(ns); err != nil {
+		cost := usage[ns.Id]
+		// Read the balance again: the queries above take time, and an operator may have
+		// topped it up meanwhile.
+		err := app.RunInTransaction(func(tx core.App) error {
+			fresh, err := tx.FindRecordById("namespaces", ns.Id)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && fresh.GetString("credits_hour") == hour) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			fresh.Set("credits", fresh.GetFloat("credits")-cost)
+			fresh.Set("credits_hour", hour)
+			return tx.Save(fresh)
+		})
+		if err != nil {
 			return err
 		}
 	}
@@ -210,7 +225,8 @@ func checkServiceCredits(app core.App, svc *core.Record) error {
 	if svc.IsNew() && cells == 0 {
 		cells = 1
 	}
-	if !svc.IsNew() && svc.GetString("tier") == svc.Original().GetString("tier") && svc.GetInt("cell_count") == svc.Original().GetInt("cell_count") {
+	if !svc.IsNew() && svc.GetString("tier") == svc.Original().GetString("tier") && svc.GetInt("cell_count") == svc.Original().GetInt("cell_count") &&
+		svc.GetString("desired_state") == svc.Original().GetString("desired_state") {
 		return nil
 	}
 	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))

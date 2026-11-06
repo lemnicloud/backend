@@ -294,24 +294,11 @@ func namespaceRepoUsage(app core.App, namespaceID string) (int, int64, []Service
 	return int((bytes + (1 << 20) - 1) >> 20), bytes, repos, nil
 }
 
-// decodeRepoUsage reads a runner's repo_usage. A plain number is an older report that
-// only had the namespace total.
+// decodeRepoUsage reads a runner's repo_usage.
 func decodeRepoUsage(r *core.Record) map[string]api.RepoDisk {
-	var raw map[string]json.RawMessage
-	if err := r.UnmarshalJSONField("repo_usage", &raw); err != nil {
-		return nil
-	}
 	out := map[string]api.RepoDisk{}
-	for id, body := range raw {
-		var disk api.RepoDisk
-		if json.Unmarshal(body, &disk) == nil && (disk.Used > 0 || len(disk.Services) > 0) {
-			out[id] = disk
-			continue
-		}
-		var n int64
-		if json.Unmarshal(body, &n) == nil {
-			out[id] = api.RepoDisk{Used: n}
-		}
+	if err := r.UnmarshalJSONField("repo_usage", &out); err != nil {
+		return nil
 	}
 	return out
 }

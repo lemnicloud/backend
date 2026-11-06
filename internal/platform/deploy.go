@@ -124,6 +124,9 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
+	if err := pruneReleases(e.App, svc.Id); err != nil {
+		e.App.Logger().Error("pruning releases", "service", svc.Id, "error", err)
+	}
 	if appName != "" {
 		if err := setRelease(e.App, svc.Id, release); err != nil {
 			return err
@@ -207,6 +210,70 @@ func retireReleaseDatasets(app core.App, serviceID string) error {
 	return nil
 }
 
+// keepReleases is how many of a service's newest releases keep their history.
+const keepReleases = 50
+
+// pruneReleases drops what old releases no longer need. A release whose tree nothing runs loses
+// its copy of the editor source, and one past keepReleases goes, with its deployment.
+func pruneReleases(app core.App, serviceID string) error {
+	svc, err := app.FindRecordById("services", serviceID)
+	if err != nil {
+		return nil
+	}
+	keep := map[string]bool{}
+	if id := svc.GetString("release"); id != "" {
+		keep[id] = true
+		if rel, err := app.FindRecordById("releases", id); err == nil {
+			keep[releaseTree(rel)] = true
+		}
+	}
+	cells, err := app.FindAllRecords("cells", dbx.HashExp{"service": serviceID})
+	if err != nil {
+		return err
+	}
+	for _, c := range cells {
+		keep[c.GetString("release")] = true
+		if rel, err := app.FindRecordById("releases", c.GetString("release")); err == nil {
+			keep[releaseTree(rel)] = true
+		}
+	}
+	releases, err := app.FindRecordsByFilter("releases", "service = {:s}", "-version", 0, 0, dbx.Params{"s": serviceID})
+	if err != nil {
+		return err
+	}
+	for i, rel := range releases {
+		if keep[rel.Id] {
+			continue
+		}
+		switch rel.GetString("status") {
+		case "queued", "checking_out", "building":
+			continue
+		}
+		if i >= keepReleases && rel.GetString("dataset") != "keep" && rel.GetString("dataset") != "drop" {
+			deployments, err := app.FindAllRecords("deployments", dbx.HashExp{"release": rel.Id})
+			if err != nil {
+				return err
+			}
+			for _, dep := range deployments {
+				if err := app.Delete(dep); err != nil {
+					return err
+				}
+			}
+			if err := app.Delete(rel); err != nil {
+				return err
+			}
+			continue
+		}
+		if rel.GetString("source_code") != "" {
+			rel.Set("source_code", "")
+			if err := app.Save(rel); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func newRecord(app core.App, collection string, fields map[string]any) (*core.Record, error) {
 	col, err := app.FindCollectionByNameOrId(collection)
 	if err != nil {
@@ -255,12 +322,12 @@ func runnerFor(app core.App, svc *core.Record, poolID string) (*core.Record, err
 		return nil, err
 	}
 	var best *core.Record
-	bestCount := -1
+	bestCount := int64(-1)
 	for _, r := range runners {
 		if !fresh(r) {
 			continue
 		}
-		n, _ := countWhere(app, "cells", dbx.HashExp{"runner": r.Id})
+		n, _ := app.CountRecords("cells", dbx.HashExp{"runner": r.Id})
 		if best == nil || n < bestCount {
 			best, bestCount = r, n
 		}
@@ -335,6 +402,10 @@ func reconcileCells(app core.App, serviceID string) error {
 		}
 
 		count := svc.GetInt("cell_count")
+		// A stopped service takes nothing from its namespace's limits, so it runs nothing.
+		if svc.GetString("desired_state") != "running" {
+			count = 0
+		}
 		// A paid tier stops while the namespace is below zero. The cell count stays, so a
 		// later balance brings the same cells back. A free tier and a system namespace keep running.
 		if tier.GetFloat("credits_per_hour") > 0 {
@@ -454,6 +525,9 @@ func updateDeployments(app core.App, serviceID string) error {
 // rollout reports whether every slot runs a healthy cell of the release ("succeeded"),
 // or a cell of it failed ("failed"); "" while it's still going.
 func rollout(app core.App, svc, rel *core.Record) (string, string) {
+	if svc.GetString("desired_state") != "running" {
+		return "succeeded", "The service is stopped, so no cells were started"
+	}
 	cells, err := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "release": rel.Id, "desired_state": "running"})
 	if err != nil {
 		return "", ""

@@ -2,8 +2,7 @@ package platform
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -69,12 +68,8 @@ func (h *shellHub) open(service, cell, runner, workdir, shell string) (string, e
 		}
 		return "", errShellBusy
 	}
-	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
 	s := &shellSession{
-		id: hex.EncodeToString(buf), service: service, cell: cell, runner: runner, workdir: workdir, shell: shell,
+		id: randomHex(16), service: service, cell: cell, runner: runner, workdir: workdir, shell: shell,
 		created: time.Now(), attached: make(chan struct{}), done: make(chan struct{}),
 	}
 	h.sessions[s.id] = s
@@ -228,5 +223,6 @@ func shellPath(path string) bool {
 func writeShellError(conn *websocket.Conn, msg string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"error":"`+msg+`"}`))
+	body, _ := json.Marshal(map[string]string{"error": msg})
+	_ = conn.Write(ctx, websocket.MessageText, body)
 }

@@ -19,6 +19,15 @@ const platformEnvPrefix = "ANGEL_"
 
 var reservedEnvKeys = []string{"PORT", "HOME", "USER", "LOGNAME", "SHELL", "PATH"}
 
+// A service's environment goes to its runner once per cell, in a snapshot shared with every
+// other tenant on that machine, so its size is limited: per service, and per namespace
+// counting each cell. The snapshot's own limit is much higher (see snapshotPartMax).
+const (
+	maxServiceEnvVars   = 200
+	maxServiceEnvBytes  = 256 << 10
+	maxNamespaceEnvLoad = 4 << 20
+)
+
 type envVarInput struct {
 	Key    string  `json:"key"`
 	Value  *string `json:"value"` // nil keeps an existing secret's value
@@ -59,6 +68,10 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 	}
 	required, msg := serviceRequiredEnvs(e.App, svc)
 	if msg != "" {
+		return e.BadRequestError(msg, nil)
+	}
+
+	if msg := envSizeProblem(e.App, svc, req.Vars); msg != "" {
 		return e.BadRequestError(msg, nil)
 	}
 
@@ -155,6 +168,9 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
+	if err := pruneReleases(e.App, svc.Id); err != nil {
+		e.App.Logger().Error("pruning releases", "service", svc.Id, "error", err)
+	}
 	return e.JSON(200, map[string]any{"changed": true, "deployment": dep})
 }
 
@@ -190,7 +206,6 @@ func envRelease(app core.App, serviceID, userID string, changed []string) (*core
 			"ref":             current.GetString("ref"),
 			"commit_sha":      current.GetString("commit_sha"),
 			"source_filename": current.GetString("source_filename"),
-			"source_code":     current.GetString("source_code"),
 			"runtime_version": current.GetString("runtime_version"),
 			"entrypoint":      current.GetString("entrypoint"),
 			"build_script":    current.GetString("build_script"), // same commit, same build: nothing to rebuild
@@ -338,7 +353,74 @@ func checkEnvKey(key string) string {
 	if slices.Contains(reservedEnvKeys, key) || strings.HasPrefix(key, platformEnvPrefix) {
 		return key + " is set by the platform."
 	}
+	if strings.HasPrefix(key, "LD_") {
+		return "Variables starting with LD_ aren't allowed."
+	}
 	return ""
+}
+
+// envSizeProblem says why a set of variables about to be saved is too large, or "".
+func envSizeProblem(app core.App, svc *core.Record, vars []envVarInput) string {
+	if len(vars) > maxServiceEnvVars {
+		return fmt.Sprintf("A service can have up to %d variables.", maxServiceEnvVars)
+	}
+	existing, err := app.FindAllRecords("env_vars", dbx.HashExp{"service": svc.Id})
+	if err != nil {
+		return "The variables' size couldn't be checked."
+	}
+	current := map[string]int{}
+	for _, r := range existing {
+		current[r.GetString("key")] = len(envValue(r))
+	}
+	size := 0
+	for _, v := range vars {
+		size += len(v.Key)
+		if v.Value != nil {
+			size += len(*v.Value)
+		} else {
+			size += current[v.Key]
+		}
+	}
+	if size > maxServiceEnvBytes {
+		return fmt.Sprintf("A service's variables can take up to %d KB in all.", maxServiceEnvBytes>>10)
+	}
+	if msg := envLoadProblem(app, svc, size, svc.GetInt("cell_count")); msg != "" {
+		return msg
+	}
+	return ""
+}
+
+// envLoadProblem says why a service with this much environment on this many cells would put
+// too much in its namespace's snapshots, or "".
+func envLoadProblem(app core.App, svc *core.Record, size, cells int) string {
+	var others struct {
+		Load int64 `db:"load"`
+	}
+	err := app.DB().NewQuery(`
+		SELECT COALESCE(SUM((LENGTH(e.key) + LENGTH(e.value) + LENGTH(e.secret_value)) * MAX(s.cell_count, 1)), 0) AS load
+		FROM env_vars e JOIN services s ON s.id = e.service
+		WHERE s.namespace = {:ns} AND s.id != {:svc}`).
+		Bind(dbx.Params{"ns": svc.GetString("namespace"), "svc": svc.Id}).One(&others)
+	if err != nil {
+		return "The variables' size couldn't be checked."
+	}
+	if others.Load+int64(size)*int64(max(cells, 1)) > maxNamespaceEnvLoad {
+		return "This namespace's variables, counted once per cell, would be too large. Remove some variables or run fewer cells."
+	}
+	return ""
+}
+
+// serviceEnvSize is the bytes of a service's stored variables.
+func serviceEnvSize(app core.App, serviceID string) (int, error) {
+	vars, err := app.FindAllRecords("env_vars", dbx.HashExp{"service": serviceID})
+	if err != nil {
+		return 0, err
+	}
+	size := 0
+	for _, r := range vars {
+		size += len(r.GetString("key")) + len(envValue(r))
+	}
+	return size, nil
 }
 
 // envImmutable is true when the stored variable is locked, or the runtime now says

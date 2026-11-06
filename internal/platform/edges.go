@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,6 +20,8 @@ import (
 	validation "github.com/pocketbase/ozzo-validation/v4"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
+
+	"angelcloud/backend/internal/migrations"
 )
 
 var (
@@ -217,13 +220,13 @@ func storageTLSHost(app core.App, host string) bool {
 	parts := strings.Split(rest, ".")
 	switch len(parts) {
 	case 1:
-		if !dnsLabelRe.MatchString(parts[0]) {
+		if !migrations.DNSLabelRe.MatchString(parts[0]) {
 			return false
 		}
 		_, err := app.FindFirstRecordByData("namespaces", "slug", parts[0])
 		return err == nil
 	case 2:
-		if !dnsLabelRe.MatchString(parts[0]) || !dnsLabelRe.MatchString(parts[1]) {
+		if !migrations.DNSLabelRe.MatchString(parts[0]) || !migrations.DNSLabelRe.MatchString(parts[1]) {
 			return false
 		}
 		ns, err := app.FindFirstRecordByData("namespaces", "slug", parts[1])
@@ -231,29 +234,29 @@ func storageTLSHost(app core.App, host string) bool {
 			return false
 		}
 		row, err := app.FindFirstRecordByFilter("volumes", "namespace = {:n} && name = {:name} && s3 = true && desired_state != 'deleted'", map[string]any{"n": ns.Id, "name": parts[0]})
-		return err == nil && dnsLabelRe.MatchString(row.GetString("name"))
+		return err == nil && migrations.DNSLabelRe.MatchString(row.GetString("name"))
 	default:
 		return false
 	}
 }
 
-func storageDNSSlugs(app core.App) []string {
+func storageDNSSlugs(app core.App, namespaces []*core.Record) []string {
 	rows, err := app.FindRecordsByFilter("volumes", "s3 = true && desired_state != 'deleted'", "name", 0, 0)
 	if err != nil {
 		return nil
 	}
+	slugByID := map[string]string{}
+	for _, ns := range namespaces {
+		slugByID[ns.Id] = ns.GetString("slug")
+	}
 	seen := map[string]struct{}{}
 	var slugs []string
 	for _, row := range rows {
-		if !dnsLabelRe.MatchString(row.GetString("name")) {
+		slug, ok := slugByID[row.GetString("namespace")]
+		if !ok || !migrations.DNSLabelRe.MatchString(row.GetString("name")) {
 			continue
 		}
-		ns, err := app.FindRecordById("namespaces", row.GetString("namespace"))
-		if err != nil {
-			continue
-		}
-		slug := ns.GetString("slug")
-		if _, ok := seen[slug]; ok || !dnsLabelRe.MatchString(slug) {
+		if _, ok := seen[slug]; ok || !migrations.DNSLabelRe.MatchString(slug) {
 			continue
 		}
 		seen[slug] = struct{}{}
@@ -353,15 +356,15 @@ func syncCaddyConfig(ctx context.Context, adminURL string, cfg []byte) (bool, er
 	if readErr != nil {
 		return false, fmt.Errorf("caddy GET /config/: %w", readErr)
 	}
-	if len(current) > maxConfigSize {
-		return false, fmt.Errorf("caddy GET /config/: active config exceeds %d bytes", maxConfigSize)
-	}
-	equal, err := equalJSON(current, cfg)
-	if err != nil {
-		return false, fmt.Errorf("caddy GET /config/: %w", err)
-	}
-	if equal {
-		return false, nil
+	// An active config too large to compare is replaced, so the edge can't get stuck on it.
+	if len(current) <= maxConfigSize {
+		equal, err := equalJSON(current, cfg)
+		if err != nil {
+			return false, fmt.Errorf("caddy GET /config/: %w", err)
+		}
+		if equal {
+			return false, nil
+		}
 	}
 
 	req, err = http.NewRequestWithContext(ctx, http.MethodPost, base+"/load", bytes.NewReader(cfg))
@@ -400,6 +403,8 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	if domain == "" {
 		return nil, errors.New("platform_config services.domain is not set")
 	}
+	lookup := newDomainLookup(app)
+	storageDomain := configString(app, "storage.domain")
 
 	var routes []any
 	domains, err := app.FindAllRecords("domains")
@@ -409,8 +414,9 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	customByService := map[string][]*core.Record{}
 	var active []*core.Record
 	var customHosts []string
+	lookup.domains = domains
 	for _, d := range domains {
-		if domainActive(app, d) {
+		if lookup.active(d) {
 			customByService[d.GetString("service")] = append(customByService[d.GetString("service")], d)
 			active = append(active, d)
 			if d.GetString("certificate_mode") != "uploaded" {
@@ -420,7 +426,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	}
 	slices.Sort(customHosts)
 	slices.SortFunc(active, func(a, b *core.Record) int { return strings.Compare(a.GetString("hostname"), b.GetString("hostname")) })
-	uploadedPairs, uploadedPolicies, uploadedHosts := uploadedCertificateTLS(app, active)
+	uploadedPairs, uploadedPolicies, uploadedHosts := uploadedCertificateTLS(app, lookup, active)
 	services, err := app.FindAllRecords("services", dbx.HashExp{"type": "web"})
 	if err != nil {
 		return nil, err
@@ -437,6 +443,23 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	for _, ns := range namespaces {
 		namespaceByID[ns.Id] = namespaceInfo{slug: ns.GetString("slug"), logsAccount: ns.GetInt("logs_account_id")}
 	}
+	runningCells, err := app.FindAllRecords("cells", dbx.HashExp{"desired_state": "running", "actual_state": "running"})
+	if err != nil {
+		return nil, err
+	}
+	cellsByService := map[string][]*core.Record{}
+	for _, c := range runningCells {
+		cellsByService[c.GetString("service")] = append(cellsByService[c.GetString("service")], c)
+	}
+	allEdgeConfigs, err := app.FindAllRecords("edge_configs")
+	if err != nil {
+		return nil, err
+	}
+	edgeConfigByID := map[string]*core.Record{}
+	for _, c := range allEdgeConfigs {
+		edgeConfigByID[c.Id] = c
+	}
+	storageSlugs := storageDNSSlugs(app, namespaces)
 	wildcardSlugs := map[string]struct{}{}
 	accessLogs := map[string]any{
 		// Runtime and admin logs stay in Caddy's process log; every access record goes
@@ -454,12 +477,8 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	for _, svc := range services {
 		// Route to every cell its runner reports running and healthy, old or new release:
 		// during a rollout both serve until the old ones are stopped.
-		cells, err := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "desired_state": "running", "actual_state": "running"})
-		if err != nil {
-			return nil, err
-		}
 		var upstreams []map[string]string
-		for _, c := range cells {
+		for _, c := range cellsByService[svc.Id] {
 			if c.GetDateTime("ready_at").IsZero() || c.GetString("ip") == "" {
 				continue
 			}
@@ -510,11 +529,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			})
 		}
 		slices.Sort(hosts)
-		configs, err := applicableEdgeConfigs(app, svc)
-		if err != nil {
-			return nil, err
-		}
-		extraHandlers, extras, err := mergeEdgeConfig(configs)
+		extraHandlers, extras, err := mergeEdgeConfig(applicableEdgeConfigs(edgeConfigByID, svc))
 		if err != nil {
 			return nil, err
 		}
@@ -570,9 +585,9 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		}}, routes...)
 	}
 	if upstream := edge.GetString("console_upstream"); upstream != "" {
-		if storageDomain := configString(app, "storage.domain"); storageDomain != "" {
+		if storageDomain != "" {
 			hosts := []string{"*." + storageDomain}
-			for _, slug := range storageDNSSlugs(app) {
+			for _, slug := range storageSlugs {
 				hosts = append(hosts, "*."+slug+"."+storageDomain)
 			}
 			routes = append([]any{map[string]any{
@@ -623,6 +638,11 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	if dnsProvider == "null" {
 		dnsProvider = ""
 	}
+	// With a certificate browsers trust, the console and S3 are HTTPS only.
+	if dnsProvider != "" || (cert != "" && key != "") || (configString(app, "edge.tls_ask_url") != "" && configString(app, "edge.tls_issuer") == "acme") {
+		servers["http"].(map[string]any)["routes"] = withIDPrefix(append(platformRoutesToHTTPS(routes), notFound), "http-")
+		https["routes"] = withIDPrefix(append(platformRoutesWithHSTS(routes), notFound), "https-")
+	}
 	switch askURL := configString(app, "edge.tls_ask_url"); {
 	case dnsProvider != "":
 		// One wildcard per namespace that has a web service, plus the console's own name
@@ -633,9 +653,9 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			return nil, fmt.Errorf("edge tls_dns_provider: needs a Caddy DNS provider config with a \"name\"")
 		}
 		names := tlsDNSNames(wildcardSlugs, domain, consoleHost)
-		if storageDomain := configString(app, "storage.domain"); storageDomain != "" {
+		if storageDomain != "" {
 			names = append(names, "*."+storageDomain)
-			for _, slug := range storageDNSSlugs(app) {
+			for _, slug := range storageSlugs {
 				names = append(names, "*."+slug+"."+storageDomain)
 			}
 		}
@@ -746,6 +766,39 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 
 	logging := map[string]any{"logs": accessLogs}
 	return json.Marshal(map[string]any{"admin": admin, "apps": apps, "logging": logging})
+}
+
+// mapPlatformRoutes copies routes, passing the console's and S3's through change.
+func mapPlatformRoutes(routes []any, change func(route map[string]any)) []any {
+	out := make([]any, len(routes))
+	for i, r := range routes {
+		out[i] = r
+		m := r.(map[string]any)
+		if m["@id"] == "console" || m["@id"] == "storage" {
+			c := maps.Clone(m)
+			change(c)
+			out[i] = c
+		}
+	}
+	return out
+}
+
+func platformRoutesToHTTPS(routes []any) []any {
+	return mapPlatformRoutes(routes, func(route map[string]any) {
+		route["handle"] = []any{
+			map[string]any{"handler": "log_append", "key": "logs_account_id", "value": "0"},
+			map[string]any{"handler": "static_response", "status_code": 308, "headers": map[string][]string{"Location": {"https://{http.request.host}{http.request.uri}"}}},
+		}
+	})
+}
+
+func platformRoutesWithHSTS(routes []any) []any {
+	return mapPlatformRoutes(routes, func(route map[string]any) {
+		route["handle"] = append([]any{map[string]any{
+			"handler":  "headers",
+			"response": map[string]any{"set": map[string]any{"Strict-Transport-Security": []string{"max-age=31536000"}}},
+		}}, route["handle"].([]any)...)
+	})
 }
 
 // caddyApps reads extra Caddy apps from an edge. http and tls stay as rendered.
@@ -860,23 +913,17 @@ func mergeProxyResponseHeaders(handle map[string]any, value any) {
 
 // applicableEdgeConfigs is the configs this service's relation includes.
 // Hidden does not apply a config on its own.
-func applicableEdgeConfigs(app core.App, svc *core.Record) ([]*core.Record, error) {
-	byID := map[string]*core.Record{}
-	for _, id := range svc.GetStringSlice("edge_configs") {
-		rec, err := app.FindRecordById("edge_configs", id)
-		if err != nil {
-			continue
+func applicableEdgeConfigs(all map[string]*core.Record, svc *core.Record) []*core.Record {
+	records := []*core.Record{}
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(svc.GetStringSlice("edge_configs")))) {
+		if rec, ok := all[id]; ok {
+			records = append(records, rec)
 		}
-		byID[id] = rec
-	}
-	records := make([]*core.Record, 0, len(byID))
-	for _, rec := range byID {
-		records = append(records, rec)
 	}
 	slices.SortFunc(records, func(a, b *core.Record) int {
 		return strings.Compare(a.GetString("name"), b.GetString("name"))
 	})
-	return records, nil
+	return records
 }
 
 // mergeEdgeConfig inserts handler JSON into the route and merges every other object onto the proxy.

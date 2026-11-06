@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -53,6 +54,7 @@ func (p *Platform) bindServices() {
 
 	p.app.OnRecordValidate("services").BindFunc(func(e *core.RecordEvent) error {
 		r := e.Record
+		setDefault(r, "desired_state", "running")
 		// An application brings its own command and has no repository; its port defaults to
 		// the application's, and whether that port is private is the application's call.
 		runtime, err := e.App.FindRecordById("runtimes", r.GetString("runtime"))
@@ -87,7 +89,7 @@ func (p *Platform) bindServices() {
 			case editor && r.GetString("source_code") == "":
 				return validation.Errors{"source_code": validation.NewError("validation_required", "Add some code to deploy.")}
 			case !editor && !validRepoURL(r.GetString("repo_url")):
-				return validation.Errors{"repo_url": validation.NewError("validation_repo_url", "Must be an https:// git URL.")}
+				return validation.Errors{"repo_url": validation.NewError("validation_repo_url", "Must be an https:// git URL with a public host name.")}
 			}
 		}
 		if !isApp && r.GetString("type") == "private" {
@@ -99,9 +101,6 @@ func (p *Platform) bindServices() {
 		if !hasPort(r.GetString("type")) && r.GetInt("port") != 0 {
 			return validation.Errors{"port": validation.NewError("validation_no_port", "Only web and private services have a port.")}
 		}
-		if r.GetString("type") == "cron" && r.GetString("cron_schedule") == "" {
-			return validation.Errors{"cron_schedule": validation.NewError("validation_required", "Cron services need a schedule.")}
-		}
 
 		if id := r.GetString("network"); id != "" {
 			network, err := e.App.FindRecordById("networks", id)
@@ -112,7 +111,7 @@ func (p *Platform) bindServices() {
 
 		// A service with a volume runs at most one cell, on its volumes' model.
 		if !r.IsNew() {
-			if n, _ := countWhere(e.App, "volumes", dbx.HashExp{"service": r.Id, "desired_state": "present"}); n > 0 {
+			if n, _ := e.App.CountRecords("volumes", dbx.HashExp{"service": r.Id, "desired_state": "present"}); n > 0 {
 				if r.GetInt("cell_count") > 1 {
 					return validation.Errors{"cell_count": validation.NewError("validation_cells", "A service with a volume runs at most one cell. Detach its volumes to scale out.")}
 				}
@@ -147,6 +146,15 @@ func (p *Platform) bindServices() {
 		if err := checkServiceCredits(e.App, r); err != nil {
 			return err
 		}
+		if !r.IsNew() && r.GetInt("cell_count") > r.Original().GetInt("cell_count") {
+			size, err := serviceEnvSize(e.App, r.Id)
+			if err != nil {
+				return err
+			}
+			if msg := envLoadProblem(e.App, r, size, r.GetInt("cell_count")); msg != "" {
+				return validation.Errors{"cell_count": validation.NewError("validation_env_load", msg)}
+			}
+		}
 		return e.Next()
 	})
 
@@ -166,7 +174,21 @@ func validRepoURL(s string) bool {
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
 		return false
 	}
-	return strings.Trim(u.Path, "/") != "" && u.RawQuery == "" && u.Fragment == ""
+	return strings.Trim(u.Path, "/") != "" && u.RawQuery == "" && u.Fragment == "" && publicRepoHost(u.Hostname())
+}
+
+// publicRepoHost refuses names that can only mean an address, and localhost: the runner fetches
+// from the host, outside any jail. A name that resolves to a private address still gets through.
+func publicRepoHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || net.ParseIP(host) != nil {
+		return false
+	}
+	last := host[strings.LastIndex(host, ".")+1:]
+	if strings.HasPrefix(last, "0x") {
+		return false
+	}
+	return strings.TrimFunc(last, func(r rune) bool { return r >= '0' && r <= '9' }) != ""
 }
 
 // belowRuntimeMinimum reports when a tier is smaller than the runtime requires.

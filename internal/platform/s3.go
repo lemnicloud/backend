@@ -8,20 +8,36 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"angelcloud/backend/api"
 	runnerv1 "angelcloud/backend/api/runner/v1"
+	"angelcloud/backend/internal/migrations"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/router"
 )
 
-var dnsLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+const storageDomainKey = "storage.domain"
+
+// The most an S3 XML request body can hold: 10,000 multipart parts, or 1,000 keys to delete.
+const s3XMLBodyMax = 8 << 20
+
+func (p *Platform) loadStorageDomain(app core.App) {
+	domain := strings.ToLower(configString(app, storageDomainKey))
+	p.storageDomain.Store(&domain)
+}
+
+func (p *Platform) storageDomainName() string {
+	if domain := p.storageDomain.Load(); domain != nil {
+		return *domain
+	}
+	return ""
+}
 
 func (p *Platform) storageHost(host string) bool {
-	domain := strings.ToLower(configString(p.app, "storage.domain"))
+	domain := p.storageDomainName()
 	if domain == "" {
 		return false
 	}
@@ -44,16 +60,16 @@ func splitStorageHost(host, domain string) (slug, volume string, virtual bool, o
 	parts := strings.Split(rest, ".")
 	switch len(parts) {
 	case 1:
-		return parts[0], "", false, dnsLabelRe.MatchString(parts[0])
+		return parts[0], "", false, migrations.DNSLabelRe.MatchString(parts[0])
 	case 2:
-		return parts[1], parts[0], true, dnsLabelRe.MatchString(parts[1]) && dnsLabelRe.MatchString(parts[0])
+		return parts[1], parts[0], true, migrations.DNSLabelRe.MatchString(parts[1]) && migrations.DNSLabelRe.MatchString(parts[0])
 	default:
 		return "", "", false, false
 	}
 }
 
 func (p *Platform) serveS3(e *core.RequestEvent) error {
-	domain := configString(p.app, "storage.domain")
+	domain := p.storageDomainName()
 	slug, virtualVolume, virtual, ok := splitStorageHost(e.Request.Host, domain)
 	if !ok {
 		return s3Error(e, 404, "NoSuchBucket", "The specified bucket does not exist.")
@@ -155,15 +171,15 @@ func (p *Platform) s3ListBuckets(e *core.RequestEvent, namespace string) error {
 	for _, row := range rows {
 		out.Buckets = append(out.Buckets, bucket{Name: row.GetString("name"), CreationDate: row.GetDateTime("created").Time().UTC().Format(time.RFC3339)})
 	}
-	return writeXML(e, 200, out)
+	return writeXML(e, out)
 }
 
 func (p *Platform) s3Object(e *core.RequestEvent, volume *core.Record, key, actor string) error {
 	q := e.Request.URL.Query()
 	switch {
 	case q.Has("uploads") && e.Request.Method == http.MethodPost && key != "":
-		return p.s3Call(e, volume, actor, api.FileRequest{Op: "multipart-create", Path: key}, nil, func(resp api.FileResponse) error {
-			return writeXML(e, 200, struct {
+		return p.s3Call(e, volume, actor, api.FileRequest{Op: "multipart-create", Path: key}, func(resp api.FileResponse) error {
+			return writeXML(e, struct {
 				XMLName  xml.Name `xml:"InitiateMultipartUploadResult"`
 				Bucket   string   `xml:"Bucket"`
 				Key      string   `xml:"Key"`
@@ -180,12 +196,12 @@ func (p *Platform) s3Object(e *core.RequestEvent, volume *core.Record, key, acto
 	case q.Get("uploadId") != "" && e.Request.Method == http.MethodPost:
 		return p.s3Complete(e, volume, actor, key, q.Get("uploadId"))
 	case q.Get("uploadId") != "" && e.Request.Method == http.MethodDelete:
-		return p.s3Call(e, volume, actor, api.FileRequest{Op: "abort", UploadID: q.Get("uploadId"), Path: key}, nil, func(api.FileResponse) error {
+		return p.s3Call(e, volume, actor, api.FileRequest{Op: "abort", UploadID: q.Get("uploadId"), Path: key}, func(api.FileResponse) error {
 			e.Response.WriteHeader(204)
 			return nil
 		})
 	case q.Has("uploadId") && e.Request.Method == http.MethodGet:
-		return p.s3Call(e, volume, actor, api.FileRequest{Op: "list-parts", UploadID: q.Get("uploadId")}, nil, func(resp api.FileResponse) error {
+		return p.s3Call(e, volume, actor, api.FileRequest{Op: "list-parts", UploadID: q.Get("uploadId")}, func(resp api.FileResponse) error {
 			type part struct {
 				Number int    `xml:"PartNumber"`
 				ETag   string `xml:"ETag"`
@@ -197,10 +213,10 @@ func (p *Platform) s3Object(e *core.RequestEvent, volume *core.Record, key, acto
 			for _, item := range resp.Parts {
 				out.Parts = append(out.Parts, part{Number: item.Number, ETag: `"` + item.ETag + `"`})
 			}
-			return writeXML(e, 200, out)
+			return writeXML(e, out)
 		})
 	case q.Has("uploads") && e.Request.Method == http.MethodGet && key == "":
-		return p.s3Call(e, volume, actor, api.FileRequest{Op: "list-uploads"}, nil, func(resp api.FileResponse) error {
+		return p.s3Call(e, volume, actor, api.FileRequest{Op: "list-uploads"}, func(resp api.FileResponse) error {
 			type up struct {
 				Key      string `xml:"Key"`
 				UploadId string `xml:"UploadId"`
@@ -212,7 +228,7 @@ func (p *Platform) s3Object(e *core.RequestEvent, volume *core.Record, key, acto
 			for _, item := range resp.Entries {
 				out.Uploads = append(out.Uploads, up{Key: item.Name, UploadId: item.Type})
 			}
-			return writeXML(e, 200, out)
+			return writeXML(e, out)
 		})
 	case e.Request.Method == http.MethodPost && q.Has("delete") && key == "":
 		return p.s3DeleteMany(e, volume, actor)
@@ -224,7 +240,7 @@ func (p *Platform) s3Object(e *core.RequestEvent, volume *core.Record, key, acto
 				e.Response.WriteHeader(200)
 				return nil
 			}
-			return p.s3List(e, volume, key)
+			return p.s3List(e, volume)
 		}
 		if e.Request.Method == http.MethodHead {
 			return p.s3Head(e, volume, actor, key)
@@ -243,7 +259,7 @@ func (p *Platform) s3Object(e *core.RequestEvent, volume *core.Record, key, acto
 		if key == "" {
 			return s3Error(e, 405, "MethodNotAllowed", "Bucket deletion is not supported.")
 		}
-		return p.s3Call(e, volume, actor, api.FileRequest{Op: "delete", Path: key}, nil, func(api.FileResponse) error {
+		return p.s3Call(e, volume, actor, api.FileRequest{Op: "delete", Path: key}, func(api.FileResponse) error {
 			e.Response.WriteHeader(204)
 			return nil
 		})
@@ -252,7 +268,7 @@ func (p *Platform) s3Object(e *core.RequestEvent, volume *core.Record, key, acto
 	}
 }
 
-func (p *Platform) s3List(e *core.RequestEvent, volume *core.Record, _ string) error {
+func (p *Platform) s3List(e *core.RequestEvent, volume *core.Record) error {
 	q := e.Request.URL.Query()
 	maxKeys, _ := strconv.Atoi(q.Get("max-keys"))
 	resp, err := p.callVolume(e.Request.Context(), volume, "", api.FileRequest{
@@ -289,7 +305,7 @@ func (p *Platform) s3List(e *core.RequestEvent, volume *core.Record, _ string) e
 		out.Contents = append(out.Contents, content{Key: item.Name, Size: item.Size, LastModified: item.Modified.UTC().Format(time.RFC3339)})
 	}
 	out.KeyCount = len(out.Contents) + len(out.CommonPrefixes)
-	return writeXML(e, 200, out)
+	return writeXML(e, out)
 }
 
 func (p *Platform) s3Head(e *core.RequestEvent, volume *core.Record, actor, key string) error {
@@ -320,10 +336,16 @@ func (p *Platform) s3Get(e *core.RequestEvent, volume *core.Record, actor, key s
 }
 
 func (p *Platform) s3Upload(e *core.RequestEvent, volume *core.Record, actor string, req api.FileRequest) error {
-	body, err := decodeS3Body(e.Request)
-	if err != nil {
-		return s3Error(e, 400, "InvalidRequest", "The request body could not be read.")
+	// Objects can take longer than the server's absolute deadlines, and aren't kept here. The
+	// router's replayable reader would copy each one to memory, and the read deadline slides.
+	control := http.NewResponseController(e.Response)
+	_ = control.SetWriteDeadline(time.Time{})
+	_ = control.EnableFullDuplex()
+	raw := io.Reader(e.Request.Body)
+	if replay, ok := e.Request.Body.(*router.RereadableReadCloser); ok {
+		raw = replay.ReadCloser
 	}
+	body := decodeS3Body(&fileHTTPReader{ctx: e.Request.Context(), body: raw, control: control}, e.Request.Header)
 	resp, err := p.callVolume(e.Request.Context(), volume, actor, req, body)
 	if err != nil {
 		return s3Status(e, err)
@@ -338,9 +360,18 @@ func (p *Platform) s3Upload(e *core.RequestEvent, volume *core.Record, actor str
 	return nil
 }
 
+// parseCopySource reads X-Amz-Copy-Source: a URL-encoded /bucket/key, maybe with a versionId.
+func parseCopySource(src string) (bucket, key string) {
+	src, _, _ = strings.Cut(strings.TrimPrefix(src, "/"), "?")
+	if decoded, err := url.PathUnescape(src); err == nil {
+		src = decoded
+	}
+	bucket, key, _ = strings.Cut(src, "/")
+	return bucket, key
+}
+
 func (p *Platform) s3Copy(e *core.RequestEvent, volume *core.Record, actor, key, src string) error {
-	src = strings.TrimPrefix(src, "/")
-	srcBucket, srcKey, _ := strings.Cut(src, "/")
+	srcBucket, srcKey := parseCopySource(src)
 	source := p.s3Volume(volume.GetString("namespace"), srcBucket)
 	if source == nil {
 		return s3Error(e, 404, "NoSuchBucket", "The specified bucket does not exist.")
@@ -358,15 +389,14 @@ func (p *Platform) s3Copy(e *core.RequestEvent, volume *core.Record, actor, key,
 	if resp.Status >= 400 {
 		return s3FromFile(e, resp)
 	}
-	return writeXML(e, 200, struct {
+	return writeXML(e, struct {
 		XMLName xml.Name `xml:"CopyObjectResult"`
 		ETag    string   `xml:"ETag"`
 	}{ETag: `"` + resp.ETag + `"`})
 }
 
 func (p *Platform) s3CopyPart(e *core.RequestEvent, volume *core.Record, actor string, req api.FileRequest, src string) error {
-	src = strings.TrimPrefix(src, "/")
-	srcBucket, srcKey, _ := strings.Cut(src, "/")
+	srcBucket, srcKey := parseCopySource(src)
 	source := p.s3Volume(volume.GetString("namespace"), srcBucket)
 	if source == nil {
 		return s3Error(e, 404, "NoSuchBucket", "The specified bucket does not exist.")
@@ -376,7 +406,7 @@ func (p *Platform) s3CopyPart(e *core.RequestEvent, volume *core.Record, actor s
 	if source.Id == volume.Id {
 		part.DestinationVolume = ""
 	}
-	return p.s3Call(e, volume, actor, part, nil, func(resp api.FileResponse) error {
+	return p.s3Call(e, volume, actor, part, func(resp api.FileResponse) error {
 		e.Response.Header().Set("ETag", `"`+resp.ETag+`"`)
 		e.Response.WriteHeader(200)
 		return nil
@@ -390,15 +420,15 @@ func (p *Platform) s3Complete(e *core.RequestEvent, volume *core.Record, actor, 
 			ETag   string `xml:"ETag"`
 		} `xml:"Part"`
 	}
-	if err := xml.NewDecoder(e.Request.Body).Decode(&body); err != nil {
-		return s3Error(e, 400, "MalformedXML", "The XML you provided was not well-formed.")
+	if failed := readS3XML(e, &body); failed != nil {
+		return failed()
 	}
 	parts := make([]api.FilePart, 0, len(body.Parts))
 	for _, part := range body.Parts {
 		parts = append(parts, api.FilePart{Number: part.Number, ETag: strings.Trim(part.ETag, `"`)})
 	}
-	return p.s3Call(e, volume, actor, api.FileRequest{Op: "complete", Path: key, UploadID: uploadID, Parts: parts}, nil, func(resp api.FileResponse) error {
-		return writeXML(e, 200, struct {
+	return p.s3Call(e, volume, actor, api.FileRequest{Op: "complete", Path: key, UploadID: uploadID, Parts: parts}, func(resp api.FileResponse) error {
+		return writeXML(e, struct {
 			XMLName xml.Name `xml:"CompleteMultipartUploadResult"`
 			Bucket  string   `xml:"Bucket"`
 			Key     string   `xml:"Key"`
@@ -413,14 +443,14 @@ func (p *Platform) s3DeleteMany(e *core.RequestEvent, volume *core.Record, actor
 			Key string `xml:"Key"`
 		} `xml:"Object"`
 	}
-	if err := xml.NewDecoder(e.Request.Body).Decode(&body); err != nil {
-		return s3Error(e, 400, "MalformedXML", "The XML you provided was not well-formed.")
+	if failed := readS3XML(e, &body); failed != nil {
+		return failed()
 	}
 	paths := make([]string, 0, len(body.Objects))
 	for _, object := range body.Objects {
 		paths = append(paths, object.Key)
 	}
-	return p.s3Call(e, volume, actor, api.FileRequest{Op: "delete-many", Paths: paths}, nil, func(resp api.FileResponse) error {
+	return p.s3Call(e, volume, actor, api.FileRequest{Op: "delete-many", Paths: paths}, func(resp api.FileResponse) error {
 		type errItem struct {
 			Key     string `xml:"Key"`
 			Code    string `xml:"Code"`
@@ -433,12 +463,27 @@ func (p *Platform) s3DeleteMany(e *core.RequestEvent, volume *core.Record, actor
 		for _, item := range resp.Entries {
 			out.Errors = append(out.Errors, errItem{Key: item.Name, Code: "InternalError", Message: item.Type})
 		}
-		return writeXML(e, 200, out)
+		return writeXML(e, out)
 	})
 }
 
-func (p *Platform) s3Call(e *core.RequestEvent, volume *core.Record, actor string, req api.FileRequest, body io.Reader, ok func(api.FileResponse) error) error {
-	resp, err := p.callVolume(e.Request.Context(), volume, actor, req, body)
+// readS3XML reads a small XML request, checking the signed body hash. On failure the returned
+// function writes the error response.
+func readS3XML(e *core.RequestEvent, v any) func() error {
+	raw, err := io.ReadAll(checkContentHash(io.LimitReader(e.Request.Body, s3XMLBodyMax), e.Request.Header))
+	if errors.Is(err, errContentHash) {
+		return func() error { return s3ContentHashError(e) }
+	}
+	if err != nil || xml.Unmarshal(raw, v) != nil {
+		return func() error {
+			return s3Error(e, 400, "MalformedXML", "The XML you provided was not well-formed.")
+		}
+	}
+	return nil
+}
+
+func (p *Platform) s3Call(e *core.RequestEvent, volume *core.Record, actor string, req api.FileRequest, ok func(api.FileResponse) error) error {
+	resp, err := p.callVolume(e.Request.Context(), volume, actor, req, nil)
 	if err != nil {
 		return s3Status(e, err)
 	}
@@ -500,6 +545,7 @@ func (p *Platform) s3Download(e *core.RequestEvent, volume *core.Record, actor s
 	if !p.dispatchFileGRPC(op) {
 		return s3Error(e, 503, "ServiceUnavailable", "The volume's runner is unavailable.")
 	}
+	control := http.NewResponseController(e.Response)
 	header := false
 	var terminal *api.FileResponse
 	for {
@@ -546,6 +592,7 @@ func (p *Platform) s3Download(e *core.RequestEvent, volume *core.Record, actor s
 			continue
 		}
 		if chunk := msg.GetChunk(); chunk != nil {
+			_ = control.SetWriteDeadline(time.Now().Add(api.FileIdle))
 			if _, err := e.Response.Write(chunk.GetData()); err != nil {
 				return err
 			}
@@ -606,16 +653,23 @@ func s3FromFile(e *core.RequestEvent, resp api.FileResponse) error {
 	return s3Error(e, status, code, resp.Error)
 }
 
+func s3ContentHashError(e *core.RequestEvent) error {
+	return s3Error(e, 400, "XAmzContentSHA256Mismatch", "The body does not match the signed content hash.")
+}
+
 func s3Status(e *core.RequestEvent, err error) error {
+	if errors.Is(err, errContentHash) {
+		return s3ContentHashError(e)
+	}
 	if errors.Is(err, errFileShutdown) {
 		return s3Error(e, 503, "ServiceUnavailable", "Server is shutting down.")
 	}
 	return s3Error(e, 503, "ServiceUnavailable", "The volume's runner is unavailable.")
 }
 
-func writeXML(e *core.RequestEvent, status int, v any) error {
+func writeXML(e *core.RequestEvent, v any) error {
 	e.Response.Header().Set("Content-Type", "application/xml")
-	e.Response.WriteHeader(status)
+	e.Response.WriteHeader(http.StatusOK)
 	_, _ = e.Response.Write([]byte(xml.Header))
 	enc := xml.NewEncoder(e.Response)
 	return enc.Encode(v)

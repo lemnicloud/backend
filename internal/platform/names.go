@@ -73,6 +73,14 @@ func (p *Platform) bindNames() {
 		}
 	}
 	p.app.OnRecordValidate("users").BindFunc(check("handle", reservedSlugs))
+	// A handle is the personal namespace's slug, and so part of its services' hostnames.
+	p.app.OnRecordValidate("users").BindFunc(func(e *core.RecordEvent) error {
+		// A record saved again right after its create has no original yet (OAuth2 sign-up does that).
+		if orig := e.Record.Original().GetString("handle"); !e.Record.IsNew() && orig != "" && orig != e.Record.GetString("handle") {
+			return validation.Errors{"handle": validation.NewError("validation_immutable", "A handle can't change.")}
+		}
+		return e.Next()
+	})
 	p.app.OnRecordValidate("services").BindFunc(func(e *core.RecordEvent) error {
 		// The pattern says the same; this says why.
 		if n := len(e.Record.GetString("name")); n > 0 && n < 3 {

@@ -16,7 +16,7 @@ import (
 const (
 	snapshotInlineMax = 3 << 20
 	snapshotPartSize  = 256 << 10
-	snapshotPartMax   = 32
+	snapshotPartMax   = 256
 	ackQueue          = 32
 )
 
@@ -188,7 +188,7 @@ func (s *runnerServer) Connect(stream runnerv1.Runner_ConnectServer) error {
 		s.p.app.Logger().Error("runner snapshot", "runner", runner.Id, "error", err)
 		return status.Error(codes.Unavailable, "desired state is unavailable")
 	}
-	if err := writeSnapshot(stream.Send, body); err != nil {
+	if err := s.sendSnapshot(stream, runner.Id, body); err != nil {
 		return err
 	}
 	s.p.noteRunnerSeen(runner.Id)
@@ -243,12 +243,23 @@ func (s *runnerServer) writeLoop(ctx context.Context, stream runnerv1.Runner_Con
 			}
 		case <-sess.snaps.kick:
 			if snap := sess.snaps.take(); snap != nil {
-				if err := writeSnapshot(stream.Send, snap); err != nil {
+				if err := s.sendSnapshot(stream, sess.runnerID, snap); err != nil {
 					return err
 				}
 			}
 		}
 	}
+}
+
+// sendSnapshot sends desired state. One that is too large is logged and skipped: the runner
+// keeps what it has, and its heartbeats, shells and files, rather than losing the session.
+func (s *runnerServer) sendSnapshot(stream runnerv1.Runner_ConnectServer, runnerID string, snap *runnerv1.Snapshot) error {
+	err := writeSnapshot(stream.Send, snap)
+	if status.Code(err) == codes.ResourceExhausted {
+		s.p.app.Logger().Error("runner snapshot is too large to send", "runner", runnerID, "revision", snap.GetRevision())
+		return nil
+	}
+	return err
 }
 
 func (s *runnerServer) readLoop(ctx context.Context, stream runnerv1.Runner_ConnectServer, sess *controlSession, runner *core.Record) error {
@@ -390,6 +401,16 @@ func (s *runnerServer) pushSnapshots(ctx context.Context, sess *controlSession, 
 		case <-ctx.Done():
 			return
 		default:
+		}
+		// Most wake-ups change nothing a runner sees: heartbeats and status reports. Building
+		// a snapshot takes the write connection, so only build one for a new revision.
+		if rev, err := CurrentRevision(s.p.app); err == nil && rev == last {
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			}
+			continue
 		}
 		snap, err := snapshot(s.p.app, runnerID)
 		if err != nil {

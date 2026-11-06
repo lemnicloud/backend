@@ -336,13 +336,12 @@ func retireUnusedRuntimeVersions(app core.App) int {
 // dropOrphanedRuntimeVersions removes retired versions no runner will ever report
 // destroyed: the runner that built it was deleted (which clears built_by) or is dead.
 // Its datasets went with that machine.
-func dropOrphanedRuntimeVersions(app core.App) int {
+func dropOrphanedRuntimeVersions(app core.App) {
 	retired, err := app.FindAllRecords("runtime_versions", dbx.HashExp{"status": "retired"})
 	if err != nil {
 		app.Logger().Error("dropping orphaned runtime versions", "error", err)
-		return 0
+		return
 	}
-	dropped := 0
 	for _, v := range retired {
 		if id := v.GetString("built_by"); id != "" {
 			if r, err := app.FindRecordById("runners", id); err == nil && r.GetString("status") != "dead" {
@@ -351,11 +350,8 @@ func dropOrphanedRuntimeVersions(app core.App) int {
 		}
 		if err := app.Delete(v); err != nil {
 			app.Logger().Error("dropping orphaned runtime version", "id", v.Id, "error", err)
-			continue
 		}
-		dropped++
 	}
-	return dropped
 }
 
 // runtimeVersionsInUse is every runtime version whose template a service, a cell,

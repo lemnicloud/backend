@@ -52,6 +52,15 @@ func (p *Platform) bindPlatformConfig() {
 		e.Record.Set("version", e.Record.Original().GetInt("version")+1)
 		return e.Next()
 	})
+	storageChanged := func(e *core.RecordEvent) error {
+		if e.Record.GetString("key") == storageDomainKey || e.Record.Original().GetString("key") == storageDomainKey {
+			p.loadStorageDomain(e.App)
+		}
+		return e.Next()
+	}
+	p.app.OnRecordAfterCreateSuccess("platform_config").BindFunc(storageChanged)
+	p.app.OnRecordAfterUpdateSuccess("platform_config").BindFunc(storageChanged)
+	p.app.OnRecordAfterDeleteSuccess("platform_config").BindFunc(storageChanged)
 }
 
 const logsVictoriaURLKey = "logs.victorialogs_url"

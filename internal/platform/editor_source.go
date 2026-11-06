@@ -29,6 +29,13 @@ func (p *Platform) deployedSource(e *core.RequestEvent) error {
 	out["release"] = rel.Id
 	out["version"] = rel.GetInt("version")
 	out["source_filename"] = rel.GetString("source_filename")
-	out["source_code"] = rel.GetString("source_code")
+	// An environment release runs the code of the release it was copied from.
+	source := rel
+	if tree := releaseTree(rel); tree != "" && tree != rel.Id {
+		if rel, err := e.App.FindRecordById("releases", tree); err == nil {
+			source = rel
+		}
+	}
+	out["source_code"] = source.GetString("source_code")
 	return e.JSON(http.StatusOK, out)
 }

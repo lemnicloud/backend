@@ -1,8 +1,6 @@
 package platform
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"slices"
 	"sync"
 
@@ -42,9 +40,9 @@ func (c *storageKeyCache) forget(id string) {
 }
 
 func (p *Platform) bindStorageKeyRoutes(se *core.ServeEvent) {
-	se.Router.POST("/api/namespaces/{id}/storage-keys", requireVerified(p.createStorageKey)).Bind(apis.RequireAuth("users"))
+	se.Router.POST("/api/namespaces/{id}/storage-keys", requireApproved(p.createStorageKey)).Bind(apis.RequireAuth("users"))
 	se.Router.GET("/api/namespaces/{id}/storage-keys", p.listStorageKeys).Bind(apis.RequireAuth("users"))
-	se.Router.DELETE("/api/namespaces/{id}/storage-keys/{key}", requireVerified(p.deleteStorageKey)).Bind(apis.RequireAuth("users"))
+	se.Router.DELETE("/api/namespaces/{id}/storage-keys/{key}", requireApproved(p.deleteStorageKey)).Bind(apis.RequireAuth("users"))
 }
 
 func (p *Platform) namespaceAdmin(e *core.RequestEvent) (*core.Record, error) {
@@ -70,8 +68,8 @@ func (p *Platform) createStorageKey(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
-	access := "ac" + randomKey(9)
-	secret := randomKey(20)
+	access := "ac" + randomHex(9)
+	secret := randomHex(20)
 	rec := core.NewRecord(col)
 	rec.Set("namespace", ns.Id)
 	rec.Set("name", body.Name)
@@ -134,12 +132,4 @@ func (p *Platform) storageSecret(accessKeyID string) (cachedStorageKey, bool) {
 	k := cachedStorageKey{id: accessKeyID, namespace: row.GetString("namespace"), secret: row.GetString("secret")}
 	p.storageKeys.put(k)
 	return k, true
-}
-
-func randomKey(n int) string {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
-	return hex.EncodeToString(b)
 }

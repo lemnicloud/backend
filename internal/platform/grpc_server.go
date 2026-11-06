@@ -331,7 +331,7 @@ func rpcError(s *runnerServer, err error) error {
 	}
 	var apiErr *router.ApiError
 	if errors.As(err, &apiErr) {
-		code := codes.Internal
+		var code codes.Code
 		switch apiErr.Status {
 		case 400:
 			code = codes.InvalidArgument

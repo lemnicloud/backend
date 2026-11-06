@@ -214,12 +214,12 @@ func runnerForVolume(app core.App, poolID string) (*core.Record, error) {
 		return nil, err
 	}
 	var best *core.Record
-	bestCount := -1
+	bestCount := int64(-1)
 	for _, r := range runners {
 		if !fresh(r) {
 			continue
 		}
-		n, _ := countWhere(app, "volumes", dbx.HashExp{"runner": r.Id})
+		n, _ := app.CountRecords("volumes", dbx.HashExp{"runner": r.Id})
 		if best == nil || n < bestCount {
 			best, bestCount = r, n
 		}

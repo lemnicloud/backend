@@ -2,8 +2,12 @@ package platform
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"hash"
 	"hash/crc32"
 	"io"
 	"net/http"
@@ -85,16 +89,44 @@ func (r *awsChunkReader) finishTrailer() error {
 	}
 }
 
-func decodeS3Body(r *http.Request) (io.Reader, error) {
-	var body io.Reader = r.Body
-	hash := r.Header.Get("X-Amz-Content-Sha256")
-	if strings.Contains(hash, "STREAMING-UNSIGNED-PAYLOAD-TRAILER") || strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") {
-		body = newAWSChunkReader(r.Body)
+func decodeS3Body(body io.Reader, header http.Header) io.Reader {
+	// A hash of the raw body, so it applies to what the client signed, before any decoding.
+	body = checkContentHash(body, header)
+	hash := header.Get("X-Amz-Content-Sha256")
+	if strings.Contains(hash, "STREAMING-UNSIGNED-PAYLOAD-TRAILER") || strings.Contains(header.Get("Content-Encoding"), "aws-chunked") {
+		body = newAWSChunkReader(body)
 	}
-	if crc := r.Header.Get("X-Amz-Checksum-Crc32"); crc != "" {
+	if crc := header.Get("X-Amz-Checksum-Crc32"); crc != "" {
 		body = &crc32Reader{r: body, want: crc, table: crc32.IEEETable}
 	}
-	return body, nil
+	return body
+}
+
+var errContentHash = errors.New("the body does not match the signed content hash")
+
+// checkContentHash fails at the end of the body when it doesn't match X-Amz-Content-Sha256.
+// The header can also say UNSIGNED-PAYLOAD and the like, which name no hash to check.
+func checkContentHash(body io.Reader, header http.Header) io.Reader {
+	want := strings.ToLower(header.Get("X-Amz-Content-Sha256"))
+	if decoded, err := hex.DecodeString(want); err != nil || len(decoded) != sha256.Size {
+		return body
+	}
+	return &contentHashReader{r: body, hash: sha256.New(), want: want}
+}
+
+type contentHashReader struct {
+	r    io.Reader
+	hash hash.Hash
+	want string
+}
+
+func (c *contentHashReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.hash.Write(p[:n])
+	if err == io.EOF && hex.EncodeToString(c.hash.Sum(nil)) != c.want {
+		return n, errContentHash
+	}
+	return n, err
 }
 
 type crc32Reader struct {
@@ -102,14 +134,12 @@ type crc32Reader struct {
 	sum   uint32
 	want  string
 	table *crc32.Table
-	saw   bool
 }
 
 func (c *crc32Reader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	if n > 0 {
 		c.sum = crc32.Update(c.sum, c.table, p[:n])
-		c.saw = true
 	}
 	if err == io.EOF && !crc32Matches(c.sum, c.want) {
 		return n, io.ErrUnexpectedEOF

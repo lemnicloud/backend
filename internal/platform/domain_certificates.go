@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -26,18 +27,24 @@ import (
 )
 
 const (
-	maxCertificateBytes   = 128 << 10
-	certificateRenewAhead = 30 * 24 * time.Hour
+	maxCertificateBytes = 32 << 10
+	// Uploaded certificates travel inline in the one Caddy config every tenant shares.
+	maxNamespaceCertificates = 10
+	certificateRenewAhead    = 30 * 24 * time.Hour
 )
 
-var certificateKeyMu sync.Mutex
+var (
+	certificateKeyMu sync.Mutex
+	// The wrapping key, read once per data directory.
+	certificateAEADs = map[string]cipher.AEAD{}
+)
 
 // parseDomainCertificate checks only that the certificate covers host, has no IP
 // addresses, and matches the key: Caddy rejects the whole edge config over one
 // mismatched pair. Trust, chain and dates are the user's concern.
 func parseDomainCertificate(host, certPEM, keyPEM string) (*x509.Certificate, error) {
 	if len(certPEM) > maxCertificateBytes || len(keyPEM) > maxCertificateBytes {
-		return nil, errors.New("Certificate and key files must each be at most 128 KiB.")
+		return nil, errors.New("Certificate and key files must each be at most 32 KiB.")
 	}
 	pair, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
 	if err != nil {
@@ -81,17 +88,25 @@ func certificateNameCovers(name, host string) bool {
 // hostname another service has verified. Checked at upload and at every render,
 // because another service can verify an overlapping hostname later.
 func domainCertificateConflict(app core.App, d *core.Record, names []string) string {
-	others, err := app.FindAllRecords("domains", dbx.Not(dbx.HashExp{"service": d.GetString("service")}))
+	return newDomainLookup(app).certificateConflict(d, names)
+}
+
+func (l *domainLookup) certificateConflict(d *core.Record, names []string) string {
+	domains, err := l.allDomains()
 	if err != nil {
 		return "Could not check the certificate's names. Try again."
 	}
-	consoleHost := configString(app, "console.host")
 	for _, name := range names {
-		if !customHostnameAllowed(app, strings.TrimPrefix(name, "*.")) || (consoleHost != "" && certificateNameCovers(name, consoleHost)) {
+		if !l.hostnameAllowed(strings.TrimPrefix(name, "*.")) {
 			return "The certificate also lists " + name + ", which is reserved for the platform. Upload a certificate without platform hostnames."
 		}
-		for _, other := range others {
-			if domainActive(app, other) && certificateNameCovers(name, other.GetString("hostname")) {
+		for _, host := range l.platformHosts() {
+			if host != "" && certificateNameCovers(name, host) {
+				return "The certificate also lists " + name + ", which is reserved for the platform. Upload a certificate without platform hostnames."
+			}
+		}
+		for _, other := range domains {
+			if other.GetString("service") != d.GetString("service") && l.active(other) && certificateNameCovers(name, other.GetString("hostname")) {
 				return "The certificate also covers " + other.GetString("hostname") + ", which another service uses. Upload a certificate that covers only your hostnames."
 			}
 		}
@@ -100,11 +115,15 @@ func domainCertificateConflict(app core.App, d *core.Record, names []string) str
 }
 
 func uploadedCertificateConflict(app core.App, d *core.Record) string {
+	return newDomainLookup(app).uploadedConflict(d)
+}
+
+func (l *domainLookup) uploadedConflict(d *core.Record) string {
 	var names []string
 	if err := d.UnmarshalJSONField("certificate_names", &names); err != nil {
 		return "The stored certificate is unreadable. Upload it again."
 	}
-	return domainCertificateConflict(app, d, names)
+	return l.certificateConflict(d, names)
 }
 
 // The wrapping key lives beside the database but is not in it, so a database copy
@@ -114,6 +133,9 @@ func domainCertificateAEAD(app core.App) (cipher.AEAD, error) {
 	certificateKeyMu.Lock()
 	defer certificateKeyMu.Unlock()
 	path := filepath.Join(app.DataDir(), "domain-certificate.key")
+	if aead, ok := certificateAEADs[path]; ok {
+		return aead, nil
+	}
 	key, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		key = make([]byte, 32)
@@ -132,7 +154,12 @@ func domainCertificateAEAD(app core.App) (cipher.AEAD, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cipher.NewGCM(block)
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	certificateAEADs[path] = aead
+	return aead, nil
 }
 
 // The domain id is the additional data, so a ciphertext can't be moved to another domain.
@@ -242,7 +269,14 @@ func (p *Platform) putDomainCertificate(e *core.RequestEvent) error {
 		PrivateKey  string `json:"private_key"`
 	}
 	if err := e.BindBody(&body); err != nil {
-		return e.BadRequestError("Upload PEM files no larger than 128 KiB each.", nil)
+		return e.BadRequestError("Upload PEM files no larger than 32 KiB each.", nil)
+	}
+	uploaded, err := e.App.CountRecords("domains", dbx.HashExp{"namespace": d.GetString("namespace"), "certificate_mode": "uploaded"}, dbx.Not(dbx.HashExp{"id": d.Id}))
+	if err != nil {
+		return err
+	}
+	if uploaded >= maxNamespaceCertificates {
+		return e.BadRequestError(fmt.Sprintf("A namespace can have up to %d uploaded certificates.", maxNamespaceCertificates), nil)
 	}
 	leaf, err := parseDomainCertificate(d.GetString("hostname"), body.Certificate, body.PrivateKey)
 	if err != nil {
@@ -311,12 +345,12 @@ func probeUploadedDomainHTTPS(ctx context.Context, d *core.Record) error {
 // uploadedCertificateTLS renders the Caddy pieces for active uploaded certificates:
 // PEM pairs tagged per domain, and an SNI policy per hostname that selects only that
 // tag. Pass domains sorted by hostname so the rendered JSON is stable.
-func uploadedCertificateTLS(app core.App, domains []*core.Record) (pairs, policies []any, hosts []string) {
+func uploadedCertificateTLS(app core.App, lookup *domainLookup, domains []*core.Record) (pairs, policies []any, hosts []string) {
 	for _, d := range domains {
 		if d.GetString("certificate_mode") != "uploaded" {
 			continue
 		}
-		if uploadedCertificateConflict(app, d) != "" {
+		if lookup.uploadedConflict(d) != "" {
 			continue
 		}
 		key, err := decryptDomainKey(app, d.Id, d.GetString("certificate_key_encrypted"))

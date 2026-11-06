@@ -20,7 +20,7 @@ go run . superuser upsert angelkawaii@example.com '<password>'
 go run . serve --http 127.0.0.1:8090
 ```
 
-The PocketBase dashboard is at `/_/`. Operators edit the platform's own collections there for now: runner pools, tier groups and tiers, runtimes, join tokens and `platform_config`. They also verify users there (`verified`): only verified users can create or change anything.
+The PocketBase dashboard is at `/_/`. Operators edit the platform's own collections there for now: runner pools, tier groups and tiers, runtimes, join tokens and `platform_config`. They also approve users there (`approved`): only approved users can create or change anything.
 
 Runner gRPC listens on `127.0.0.1:7443` unless `--grpcListen` is set. An empty value turns it off. A non-loopback address needs `--grpcCert` and `--grpcKey`. Runners reach this process over gRPC. `GET /internal/tls/ask` stays for Caddy.
 
@@ -39,19 +39,19 @@ bin/angelcloud-backend superuser upsert angelkawaii@example.com '<password>' --d
 | `GET /api/platform/info` | user | The services domain, whether users can create namespaces, and the monitoring host (`monitoring_url`) |
 | `GET /api/platform/models` | user | Tier groups users can deploy to, each with its tiers, its runtimes and its runner pool's id |
 | `GET /api/namespaces/{id}/usage` | user (namespace reader) | The namespace's limits and what its services, volumes and private networks are allocated |
-| `POST /api/namespaces/{id}/members` | verified namespace owner/admin | Add an existing account by exact handle. Admins cannot grant ownership |
-| `POST /api/services/{id}/deploy` | user (verified namespace writer) | Deploy a service: check out `ref` (default: the service's), run its build script if any, and roll its cells |
+| `POST /api/namespaces/{id}/members` | approved namespace owner/admin | Add an existing account by exact handle. Admins cannot grant ownership |
+| `POST /api/services/{id}/deploy` | user (approved namespace writer) | Deploy a service: check out `ref` (default: the service's), run its build script if any, and roll its cells |
 | `GET /api/services/{id}/releases/{release}/build-log` | user (namespace reader) | The end of that release's build output, read from the namespace's VictoriaLogs tenant |
-| `PUT /api/services/{id}/env` | user (verified namespace writer) | Replace a service's environment variables; makes one release and rolls its cells |
+| `PUT /api/services/{id}/env` | user (approved namespace writer) | Replace a service's environment variables; makes one release and rolls its cells |
 | `POST /api/monitoring/services/{id}` | user token in the form body (`token`), namespace reader | Set up the namespace's Grafana org, copy the PocketBase token and namespace into HttpOnly cookies, and redirect to the dashboard. Reached through the monitoring host's Caddy as `POST /angelcloud/{id}`. See `monitoring.md` in the docs repository |
 | `GET /api/monitoring/verify` | PocketBase token and namespace cookies | Caddy `forward_auth` for Grafana: 200 with `Remote-User`, or 401 |
-| `POST /api/services/{id}/domains` | verified namespace admin | Add a custom subdomain with a CNAME to the service hostname |
-| `POST /api/services/{id}/domains/{domain}/check` | verified namespace admin | Verify DNS (30-second cooldown) |
-| `PUT /api/services/{id}/domains/{domain}/verification` | verified namespace admin | Choose CNAME or TXT ownership verification |
-| `PUT /api/services/{id}/domains/{domain}/redirect` | verified namespace admin | Redirect the service hostname to this verified domain, or stop redirecting |
-| `PUT /api/services/{id}/domains/{domain}/certificate` | verified namespace admin | Upload a PEM certificate chain and private key for the domain |
-| `DELETE /api/services/{id}/domains/{domain}/certificate` | verified namespace admin | Delete the uploaded certificate and return to automatic HTTPS |
-| `DELETE /api/services/{id}/domains/{domain}` | verified namespace admin | Remove a custom-domain binding |
+| `POST /api/services/{id}/domains` | approved namespace admin | Add a custom subdomain with a CNAME to the service hostname |
+| `POST /api/services/{id}/domains/{domain}/check` | approved namespace admin | Verify DNS (30-second cooldown) |
+| `PUT /api/services/{id}/domains/{domain}/verification` | approved namespace admin | Choose CNAME or TXT ownership verification |
+| `PUT /api/services/{id}/domains/{domain}/redirect` | approved namespace admin | Redirect the service hostname to this verified domain, or stop redirecting |
+| `PUT /api/services/{id}/domains/{domain}/certificate` | approved namespace admin | Upload a PEM certificate chain and private key for the domain |
+| `DELETE /api/services/{id}/domains/{domain}/certificate` | approved namespace admin | Delete the uploaded certificate and return to automatic HTTPS |
+| `DELETE /api/services/{id}/domains/{domain}` | approved namespace admin | Remove a custom-domain binding |
 | `GET /internal/tls/ask?domain=` | none | Permit platform web hostnames and verified custom domains using automatic HTTPS |
 | `POST /api/collections/runners/auth-with-password` | runner name + secret | PocketBase password check. gRPC `Authenticate` uses the same password |
 

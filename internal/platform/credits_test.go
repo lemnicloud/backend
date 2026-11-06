@@ -173,8 +173,8 @@ func TestCreditsStopPaidCells(t *testing.T) {
 	}
 	running := func() int {
 		t.Helper()
-		n, _ := countWhere(app, "cells", dbx.HashExp{"service": svc.Id, "desired_state": "running"})
-		return n
+		n, _ := app.CountRecords("cells", dbx.HashExp{"service": svc.Id, "desired_state": "running"})
+		return int(n)
 	}
 	if running() != 1 {
 		t.Fatalf("cells before the stop: %d", running())

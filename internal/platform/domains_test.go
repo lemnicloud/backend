@@ -260,7 +260,7 @@ func TestDomainAPI(t *testing.T) {
 	request("DELETE", base+"/"+d.Id, "erin", "", 204)
 	request("GET", "/internal/tls/ask?domain=app.customer.com", "", "", 404)
 	erin, _ := app.FindFirstRecordByData("users", "handle", "erin")
-	erin.SetVerified(false)
+	erin.Set("approved", false)
 	if err := app.Save(erin); err != nil {
 		t.Fatal(err)
 	}

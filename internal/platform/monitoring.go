@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -114,6 +115,9 @@ func (c grafanaConfig) do(ctx context.Context, method, path string, org int, bod
 
 func (p *Platform) bindMonitoring() {
 	p.app.OnRecordAfterDeleteSuccess("namespaces").BindFunc(func(e *core.RecordEvent) error {
+		p.monitoringMu.Lock()
+		delete(p.monitoringSetup, e.Record.Id)
+		p.monitoringMu.Unlock()
 		if org := e.Record.GetInt("grafana_org_id"); org > 0 {
 			go deleteGrafanaTenant(e.App, org, e.Record.Id)
 		}
@@ -142,12 +146,13 @@ func (p *Platform) openMonitoring(e *core.RequestEvent) error {
 		return e.ForbiddenError("You can't view this service.", nil)
 	}
 
-	p.monitoringMu.Lock()
-	err = provisionGrafana(e.Request.Context(), e.App, cfg, ns)
-	p.monitoringMu.Unlock()
-	if err != nil {
+	if err := p.setupGrafanaOnce(e, cfg, ns); err != nil {
 		e.App.Logger().Error("monitoring: grafana setup failed", "namespace", ns.Id, "error", err)
 		return e.InternalServerError("Monitoring is unavailable. Try again later.", nil)
+	}
+	// Another visit may have just created the org.
+	if ns, err = e.App.FindRecordById("namespaces", ns.Id); err != nil {
+		return e.ForbiddenError("You can't view this service.", nil)
 	}
 
 	http.SetCookie(e.Response, &http.Cookie{Name: monitoringCookie, Value: token, Path: "/", HttpOnly: true, Secure: true})
@@ -161,6 +166,40 @@ func (p *Platform) openMonitoring(e *core.RequestEvent) error {
 		loc += "&theme=" + theme
 	}
 	return e.Redirect(http.StatusSeeOther, loc)
+}
+
+// grafanaSetupFor is how long a namespace's Grafana setup is trusted before checking it again.
+const grafanaSetupFor = 5 * time.Minute
+
+type grafanaSetup struct {
+	mu   sync.Mutex
+	done time.Time
+}
+
+// setupGrafanaOnce runs provisionGrafana for a namespace unless that just succeeded. Two first
+// visits to one namespace wait for each other. Other namespaces aren't held up.
+func (p *Platform) setupGrafanaOnce(e *core.RequestEvent, cfg grafanaConfig, ns *core.Record) error {
+	p.monitoringMu.Lock()
+	if p.monitoringSetup == nil {
+		p.monitoringSetup = map[string]*grafanaSetup{}
+	}
+	setup := p.monitoringSetup[ns.Id]
+	if setup == nil {
+		setup = &grafanaSetup{}
+		p.monitoringSetup[ns.Id] = setup
+	}
+	p.monitoringMu.Unlock()
+
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	if time.Since(setup.done) < grafanaSetupFor {
+		return nil
+	}
+	if err := provisionGrafana(e.Request.Context(), e.App, cfg, ns); err != nil {
+		return err
+	}
+	setup.done = time.Now()
+	return nil
 }
 
 // verifyMonitoring is Caddy's forward_auth check: 200 with Remote-User when the
@@ -200,10 +239,20 @@ func provisionGrafana(ctx context.Context, app core.App, cfg grafanaConfig, ns *
 		return fmt.Errorf("org: %w", err)
 	}
 	if org != ns.GetInt("grafana_org_id") {
-		ns.Set("grafana_org_id", org)
-		if err := app.Save(ns); err != nil {
+		// ns was read before Grafana's slow calls: save only this field on a fresh copy, so an
+		// old balance or membership list isn't written back.
+		err := app.RunInTransaction(func(tx core.App) error {
+			fresh, err := tx.FindRecordById("namespaces", ns.Id)
+			if err != nil {
+				return err
+			}
+			fresh.Set("grafana_org_id", org)
+			return tx.Save(fresh)
+		})
+		if err != nil {
 			return err
 		}
+		ns.Set("grafana_org_id", org)
 	}
 	if err := ensureGrafanaDatasource(ctx, cfg, org, ns.Id); err != nil {
 		return fmt.Errorf("datasource: %w", err)

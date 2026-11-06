@@ -169,7 +169,6 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				RootDir:         svc.GetString("root_dir"),
 				Entrypoint:      rel.GetString("entrypoint"),
 				Port:            rel.GetInt("port"),
-				HealthPath:      svc.GetString("health_path"),
 				PlacedResources: rawJSON(cell, "placed_resources"),
 			}
 			runtimeEnvs := map[string]string{}

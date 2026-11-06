@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ import (
 
 const domainProbePath = "/.well-known/angelcloud-domain"
 const domainDNSGrace = 24 * time.Hour
+const maxNamespaceDomains = 100
 
 func normalizeCustomHostname(raw string) (string, error) {
 	host, err := idna.Lookup.ToASCII(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), "."))
@@ -46,8 +48,70 @@ func normalizeCustomHostname(raw string) (string, error) {
 }
 
 func customHostnameAllowed(app core.App, host string) bool {
-	for _, root := range []string{configString(app, "services.domain"), configString(app, "console.host")} {
-		root = strings.ToLower(strings.TrimSuffix(root, "."))
+	return newDomainLookup(app).hostnameAllowed(host)
+}
+
+func domainTarget(app core.App, svc *core.Record) string {
+	return newDomainLookup(app).target(svc)
+}
+
+func domainActive(app core.App, d *core.Record) bool {
+	return newDomainLookup(app).active(d)
+}
+
+// domainLookup answers questions about custom domains, reading each config value and record
+// once. It lives for one pass over the domains, so it never outlasts a change.
+type domainLookup struct {
+	app        core.App
+	configRead bool
+	domain     string
+	console    string
+	storage    string
+	monitoring string
+	services   map[string]*core.Record
+	namespaces map[string]*core.Record
+	domains    []*core.Record
+}
+
+func newDomainLookup(app core.App) *domainLookup {
+	return &domainLookup{app: app, services: map[string]*core.Record{}, namespaces: map[string]*core.Record{}}
+}
+
+func (l *domainLookup) readConfig() {
+	if l.configRead {
+		return
+	}
+	l.configRead = true
+	clean := func(s string) string { return strings.ToLower(strings.TrimSuffix(s, ".")) }
+	l.domain = configString(l.app, "services.domain")
+	l.console = clean(configString(l.app, "console.host"))
+	l.storage = clean(configString(l.app, "storage.domain"))
+	l.monitoring = clean(publicURLHost(configString(l.app, "monitoring.public_url")))
+}
+
+// publicURLHost is the hostname of a URL that may leave out its scheme.
+func publicURLHost(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// platformHosts are the names users' certificates and domains must stay off.
+func (l *domainLookup) platformHosts() []string {
+	l.readConfig()
+	return []string{strings.ToLower(strings.TrimSuffix(l.domain, ".")), l.console, l.storage, l.monitoring}
+}
+
+func (l *domainLookup) hostnameAllowed(host string) bool {
+	for _, root := range l.platformHosts() {
 		if root != "" && (host == root || strings.HasSuffix(host, "."+root)) {
 			return false
 		}
@@ -55,30 +119,54 @@ func customHostnameAllowed(app core.App, host string) bool {
 	return true
 }
 
-func domainTarget(app core.App, svc *core.Record) string {
+func (l *domainLookup) service(id string) *core.Record {
+	if r, ok := l.services[id]; ok {
+		return r
+	}
+	r, err := l.app.FindRecordById("services", id)
+	if err != nil {
+		r = nil
+	}
+	l.services[id] = r
+	return r
+}
+
+func (l *domainLookup) namespace(id string) *core.Record {
+	if r, ok := l.namespaces[id]; ok {
+		return r
+	}
+	r, err := l.app.FindRecordById("namespaces", id)
+	if err != nil {
+		r = nil
+	}
+	l.namespaces[id] = r
+	return r
+}
+
+func (l *domainLookup) target(svc *core.Record) string {
 	if svc == nil || svc.GetString("type") != "web" {
 		return ""
 	}
-	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil {
+	ns := l.namespace(svc.GetString("namespace"))
+	if ns == nil {
 		return ""
 	}
-	domain := configString(app, "services.domain")
-	if domain == "" {
+	l.readConfig()
+	if l.domain == "" {
 		return ""
 	}
-	return serviceHost(svc.GetString("name"), ns.GetString("slug"), domain)
+	return serviceHost(svc.GetString("name"), ns.GetString("slug"), l.domain)
 }
 
-func domainActive(app core.App, d *core.Record) bool {
-	if d.GetDateTime("verified_at").IsZero() || !customHostnameAllowed(app, d.GetString("hostname")) {
+func (l *domainLookup) active(d *core.Record) bool {
+	if d.GetDateTime("verified_at").IsZero() || !l.hostnameAllowed(d.GetString("hostname")) {
 		return false
 	}
-	svc, err := app.FindRecordById("services", d.GetString("service"))
-	if err != nil || svc.GetString("namespace") != d.GetString("namespace") {
+	svc := l.service(d.GetString("service"))
+	if svc == nil || svc.GetString("namespace") != d.GetString("namespace") {
 		return false
 	}
-	target := domainTarget(app, svc)
+	target := l.target(svc)
 	if target == "" {
 		return false
 	}
@@ -87,6 +175,18 @@ func domainActive(app core.App, d *core.Record) bool {
 		return true
 	}
 	return d.GetString("verified_target") == target
+}
+
+func (l *domainLookup) allDomains() ([]*core.Record, error) {
+	if l.domains != nil {
+		return l.domains, nil
+	}
+	domains, err := l.app.FindAllRecords("domains")
+	if err != nil {
+		return nil, err
+	}
+	l.domains = domains
+	return domains, nil
 }
 
 func domainService(e *core.RequestEvent, role string) (*core.Record, error) {
@@ -166,6 +266,13 @@ func (p *Platform) createDomain(e *core.RequestEvent) error {
 		}
 		if count >= 20 {
 			return e.BadRequestError("A service can have up to 20 custom domains.", nil)
+		}
+		inNamespace, err := tx.CountRecords("domains", dbx.HashExp{"namespace": svc.GetString("namespace")})
+		if err != nil {
+			return err
+		}
+		if inNamespace >= maxNamespaceDomains {
+			return e.BadRequestError(fmt.Sprintf("A namespace can have up to %d custom domains.", maxNamespaceDomains), nil)
 		}
 		result, err = newRecord(tx, "domains", map[string]any{"namespace": svc.GetString("namespace"), "service": svc.Id, "hostname": host, "status": "pending", "verification_method": "cname", "verification_token": rand.Text(), "certificate_mode": "automatic", "expires_at": types.NowDateTime().Add(7 * 24 * time.Hour)})
 		return err
@@ -391,6 +498,7 @@ func (p *Platform) recheckDomains(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	lookup := newDomainLookup(p.app)
 	for _, d := range domains {
 		if ctx.Err() != nil {
 			return
@@ -400,7 +508,7 @@ func (p *Platform) recheckDomains(ctx context.Context) {
 			continue
 		}
 		interval := 5 * time.Minute
-		if domainActive(p.app, d) {
+		if lookup.active(d) {
 			interval = time.Hour
 		}
 		if time.Since(d.GetDateTime("last_checked_at").Time()) >= interval {
@@ -447,11 +555,12 @@ func (p *Platform) checkDomainHTTPS(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	lookup := newDomainLookup(p.app)
 	for _, d := range domains {
 		if ctx.Err() != nil {
 			return
 		}
-		if !domainActive(p.app, d) || !d.GetDateTime("dns_failed_since").IsZero() {
+		if !lookup.active(d) || !d.GetDateTime("dns_failed_since").IsZero() {
 			continue
 		}
 		interval := time.Minute

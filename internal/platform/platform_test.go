@@ -78,7 +78,7 @@ func newUser(t testing.TB, app core.App, handle string) (*core.Record, error) {
 	u.SetPassword("correct horse battery")
 	u.Set("handle", handle)
 	u.Set("name", handle)
-	u.SetVerified(true) // only verified users create anything; see TestUnverifiedUsers
+	u.Set("approved", true) // only approved users create anything; see TestUnapprovedUsers
 	return u, app.Save(u)
 }
 
@@ -586,7 +586,7 @@ func TestCellsRollWithoutDowntime(t *testing.T) {
 	if err := app.Save(svc); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := countWhere(app, "cells", dbx.HashExp{"service": svc.Id, "desired_state": "running", "slot": 1}); n != 0 {
+	if n, _ := app.CountRecords("cells", dbx.HashExp{"service": svc.Id, "desired_state": "running", "slot": 1}); n != 0 {
 		t.Error("slot 1 should be stopping after scaling to 1 cell")
 	}
 
@@ -1281,9 +1281,7 @@ func TestDropOrphanedRuntimeVersions(t *testing.T) {
 	}
 	mine := mk(10, runner.Id)
 	orphan := mk(11, "")
-	if n := dropOrphanedRuntimeVersions(app); n != 1 {
-		t.Fatalf("dropped %d, want only the one without a builder", n)
-	}
+	dropOrphanedRuntimeVersions(app)
 	if _, err := app.FindRecordById("runtime_versions", mine.Id); err != nil {
 		t.Fatal("dropped a version whose runner will still report it destroyed")
 	}
@@ -2161,7 +2159,7 @@ func TestRuntimePresentationDoesNotRebuild(t *testing.T) {
 	if err := app.Save(rt); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := countWhere(app, "runtime_versions", dbx.HashExp{"runtime": rt.Id}); n != 1 {
+	if n, _ := app.CountRecords("runtime_versions", dbx.HashExp{"runtime": rt.Id}); n != 1 {
 		t.Errorf("runtime versions = %d, want 1: presentation changes must not queue a build", n)
 	}
 }

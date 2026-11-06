@@ -14,7 +14,7 @@ func (p *Platform) bindTierGroups() {
 	p.app.OnRecordValidate("tier_groups").BindFunc(func(e *core.RecordEvent) error {
 		r := e.Record
 		if !r.IsNew() && r.GetString("pool") != r.Original().GetString("pool") {
-			if n, _ := countWhere(e.App, "tiers", dbx.HashExp{"group": r.Id}); n > 0 {
+			if n, _ := e.App.CountRecords("tiers", dbx.HashExp{"group": r.Id}); n > 0 {
 				return validation.Errors{"pool": validation.NewError("validation_pool", "This group has tiers. Move them to another group before changing its pool.")}
 			}
 		}
