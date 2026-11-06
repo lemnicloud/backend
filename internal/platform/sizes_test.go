@@ -39,4 +39,7 @@ func TestRenderSizesShowsADifferentS3Price(t *testing.T) {
 	if !strings.Contains(apart, "With S3 access: $0.110592/GB/month") {
 		t.Errorf("no S3 price in: %s", apart)
 	}
+	if !strings.Contains(apart, `data-per-mb-hour="75"`) || !strings.Contains(apart, `data-s3-per-mb-hour="150"`) {
+		t.Errorf("no rates for the slider in: %s", apart)
+	}
 }

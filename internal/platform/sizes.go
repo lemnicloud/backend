@@ -13,14 +13,16 @@ const meterSegments = 10
 
 // sizePage is the landing sizes block: tier groups, then the volume price.
 // PerMBHour is storage.disk_per_mb_hour, in billionths of a dollar. 0 means volumes are free.
-// S3Month is what a volume with S3 on costs instead, or "" when that's the same price.
+// S3PerMBHour is storage.s3_per_mb_hour. S3Month is what a volume with S3 on costs instead, or ""
+// when that's the same price.
 type sizePage struct {
-	Groups    []sizeGroup
-	PerMBHour float64
-	Free      bool
-	GBMonth   string
-	GBHour    string
-	S3Month   string
+	Groups      []sizeGroup
+	PerMBHour   float64
+	S3PerMBHour float64
+	Free        bool
+	GBMonth     string
+	GBHour      string
+	S3Month     string
 }
 
 type sizeGroup struct {
@@ -40,9 +42,9 @@ type sizeTier struct {
 // RenderSizes writes one block per tier group for the landing page: the group's name and
 // description, then a card per tier, then the volume price. Names and descriptions are
 // escaped. The class names are also listed in the frontend's landing.html, so its stylesheet includes them.
-// The volume block carries the rate for the frontend's storage slider, and shows the price without it.
+// The volume block carries the rates for the frontend's storage slider, and shows the prices without it.
 func RenderSizes(models []Model, perMBHour, s3PerMBHour float64) (string, error) {
-	page := sizePage{PerMBHour: max(perMBHour, 0), Free: perMBHour <= 0}
+	page := sizePage{PerMBHour: max(perMBHour, 0), S3PerMBHour: max(s3PerMBHour, 0), Free: perMBHour <= 0}
 	// A GB is 1024 MB. A month is 30 days.
 	perGBHour := func(perMB float64) float64 { return perMB * 1024 / 1000000000 }
 	if !page.Free {
@@ -137,7 +139,7 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	`<span class="text-xs text-muted-foreground">${{perHour .CreditsPerHour}}/hour</span>` +
 	`{{else}}<span class="text-lg font-semibold">Free</span>{{end}}</div></div>` +
 	`</div>{{end}}</div></div>{{end}}{{end}}` +
-	`<div id="volume-price" class="mt-14 border-t border-border pt-12" data-per-mb-hour="{{rate .PerMBHour}}">` +
+	`<div id="volume-price" class="mt-14 border-t border-border pt-12" data-per-mb-hour="{{rate .PerMBHour}}" data-s3-per-mb-hour="{{rate .S3PerMBHour}}">` +
 	`<h3 class="text-xl">Volumes</h3>` +
 	`<p class="mt-2 max-w-2xl text-sm text-muted-foreground">Backed by ZFS. You pay for the bytes stored, not the size you reserve.</p>` +
 	`<div class="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">{{if .Free}}` +
