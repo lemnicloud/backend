@@ -57,6 +57,7 @@ type ModelRuntime struct {
 	DefaultPort int    `json:"default_port,omitempty"`
 	Private     bool   `json:"private"`
 	// Variables a service on this runtime must set. A secret one can't be stored in the clear.
+	// Default is the starting value shown when a service is created.
 	RequiredEnvs map[string]RequiredEnv `json:"required_envs,omitempty"`
 	// Smallest tier a service on this runtime may use. Zero means no minimum.
 	MinCPU      float64 `json:"min_cpu,omitempty"`

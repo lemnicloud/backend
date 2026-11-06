@@ -24,14 +24,20 @@ type runtimeFile = api.RuntimeFile
 
 // RequiredEnv is one variable a service on this runtime must set. Secret means the value
 // has to be stored as a secret. Immutable means the value is set when the service is
-// created and cannot be changed afterwards.
+// created and cannot be changed afterwards. Default is the starting value the console
+// fills in when the service is created. The user can change it before the first save.
 type RequiredEnv struct {
 	Secret      bool   `json:"secret"`
 	Immutable   bool   `json:"immutable,omitzero"`
 	Description string `json:"description,omitempty"`
+	Default     string `json:"default,omitempty"`
 }
 
-const requiredEnvDescriptionMax = 200
+const (
+	requiredEnvDescriptionMax = 200
+	// An environment value is at most this long, so a default has to fit in one.
+	requiredEnvDefaultMax = 65536
+)
 
 func (p *Platform) bindRuntimes() {
 	p.app.OnRecordValidate("runtimes").BindFunc(func(e *core.RecordEvent) error {
@@ -99,7 +105,7 @@ func validateRuntime(r *core.Record) error {
 	}
 	required, err := parseRequiredEnvs(r.GetString("required_envs"))
 	if err != nil {
-		return validation.Errors{"required_envs": validation.NewError("validation_invalid", "Must be an object of {secret, immutable, description}, for example {\"POSTGRES_PASSWORD\": {\"secret\": true, \"immutable\": true}}.")}
+		return validation.Errors{"required_envs": validation.NewError("validation_invalid", "Must be an object of {secret, immutable, description, default}, for example {\"POSTGRES_PASSWORD\": {\"secret\": true, \"immutable\": true}}.")}
 	}
 	for key, spec := range required {
 		if msg := checkEnvKey(key); msg != "" {
@@ -110,6 +116,12 @@ func validateRuntime(r *core.Record) error {
 		}
 		if utf8.RuneCountInString(spec.Description) > requiredEnvDescriptionMax {
 			return validation.Errors{"required_envs": validation.NewError("validation_invalid", key+"'s description is too long.")}
+		}
+		if spec.Default != "" && strings.TrimSpace(spec.Default) == "" {
+			return validation.Errors{"required_envs": validation.NewError("validation_invalid", key+"'s default is empty.")}
+		}
+		if utf8.RuneCountInString(spec.Default) > requiredEnvDefaultMax {
+			return validation.Errors{"required_envs": validation.NewError("validation_invalid", key+"'s default is too long.")}
 		}
 	}
 	if shell := strings.TrimSpace(r.GetString("shell")); shell != "" && !shellPath(shell) {

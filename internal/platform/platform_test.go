@@ -261,13 +261,18 @@ func TestRuntimeVersionsQueueOnDefinitionChange(t *testing.T) {
 		`{"LANG": {"secret": false}}`,
 		`{"POSTGRES_PASSWORD": {"secret": true, "hint": "no"}}`,
 		`["POSTGRES_PASSWORD"]`,
+		`{"POSTGRES_USER": {"default": "   "}}`,
 	} {
 		rt.Set("required_envs", bad)
 		if err := app.Save(rt); err == nil {
 			t.Errorf("accepted required_envs %s", bad)
 		}
 	}
-	rt.Set("required_envs", map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "immutable": true}})
+	rt.Set("required_envs", map[string]any{"POSTGRES_USER": map[string]any{"default": strings.Repeat("a", 65537)}})
+	if err := app.Save(rt); err == nil {
+		t.Error("accepted a default longer than an environment value")
+	}
+	rt.Set("required_envs", map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "immutable": true}, "POSTGRES_USER": map[string]any{"default": "postgres", "description": "Database role"}})
 	if err := app.Save(rt); err != nil {
 		t.Fatal(err)
 	}
@@ -1666,7 +1671,7 @@ func TestModels(t *testing.T) {
 		mustCreate(t, app, "runtimes", map[string]any{"name": "node24", "display_name": "Node.js", "description": "Node.js 24 with npm", "example_entrypoint": "node server.js",
 			"example_source_filename": "server.js", "example_source_code": "console.log('hello')\n",
 			"example_build_script": "npm install\nnpm run build", "example_entrypoint_editor": "node server.js",
-			"required_envs": map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "description": "Superuser password"}},
+			"required_envs": map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "description": "Superuser password"}, "POSTGRES_USER": map[string]any{"default": "postgres", "description": "Database role"}},
 			"icon":          icon, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"node24"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 1})
 		headers["Authorization"] = userToken(t, app, "erin")
 		return app
@@ -1683,7 +1688,7 @@ func TestModels(t *testing.T) {
 				`"name":"Node.js"`, `"description":"Node.js 24 with npm"`, `"icon":"/api/files/`, `"example_entrypoint":"node server.js"`,
 				`"example_source_filename":"server.js"`, `"example_source_code":"console.log('hello')\n"`,
 				`"example_build_script":"npm install\nnpm run build"`, `"example_entrypoint_editor":"node server.js"`,
-				`"required_envs":{"POSTGRES_PASSWORD":{"secret":true,"description":"Superuser password"}}`},
+				`"required_envs":{"POSTGRES_PASSWORD":{"secret":true,"description":"Superuser password"},"POSTGRES_USER":{"secret":false,"description":"Database role","default":"postgres"}}`},
 			NotExpectedContent: []string{`"name":"hidden-group"`, `"name":"hidden"`, `overcommit`, `"name":"x86-64"`, `"name":"empty"`},
 			AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
 				var models []Model
