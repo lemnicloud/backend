@@ -22,6 +22,8 @@ go run . serve --http 127.0.0.1:8090
 
 The PocketBase dashboard is at `/_/`. Operators edit the platform's own collections there for now: runner pools, tier groups and tiers, runtimes, join tokens and `platform_config`. They also verify users there (`verified`): only verified users can create or change anything.
 
+Runner gRPC listens on `127.0.0.1:7443` unless `--grpcListen` is set. An empty value turns it off. A non-loopback address needs `--grpcCert` and `--grpcKey`. Runners keep using HTTP until their own `grpc_target` is set.
+
 ## Deploy with Ansible
 
 On a host managed with per-service playbooks under `/data/srv/apps`, use [`deploy/angelcloud-backend.service/`](deploy/angelcloud-backend.service/ansible.yaml): copy the folder there, add the binary to `bin/` and the console build to `www/console/`, and run its `ansible.yaml`. It installs the `angelcloud_backend` service (port 3000 on all interfaces; keep it closed to the outside in pf), with data in `data/pb/` and logs in `/data/log/angelcloud/`. A new binary restarts the service, which runs migrations. Create the operator account once by hand:

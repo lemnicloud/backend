@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"path"
@@ -276,30 +277,39 @@ func volumeRunner(app core.App, serviceID string) (*core.Record, error) {
 // volumeStatus records what a runner reports about one of its volumes. A deleted volume's
 // record goes once its dataset is destroyed.
 func (p *Platform) volumeStatus(e *core.RequestEvent) error {
-	v, err := ownedBy(e, "volumes", "runner")
+	v, err := recordOwnedBy(e.App, e.Auth.Id, "volumes", e.Request.PathValue("id"), "runner")
 	if err != nil {
 		return err
 	}
 	var s api.VolumeStatus
-	if err := e.BindBody(&s); err != nil || !slices.Contains([]string{"ready", "failed"}, s.Status) && !s.Destroyed {
+	if err := e.BindBody(&s); err != nil {
 		return e.BadRequestError("Invalid status.", err)
+	}
+	if err := applyVolumeStatus(e.Request.Context(), e.App, v, s); err != nil {
+		return err
+	}
+	return e.NoContent(204)
+}
+
+// applyVolumeStatus writes a volume report. Destroyed deletes a volume the
+// backend already marked deleted, once the runner says the dataset is gone.
+func applyVolumeStatus(ctx context.Context, app core.App, v *core.Record, s api.VolumeStatus) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !slices.Contains([]string{"ready", "failed"}, s.Status) && !s.Destroyed {
+		return apis.NewBadRequestError("Invalid status.", nil)
 	}
 	if s.Destroyed {
 		if v.GetString("desired_state") != "deleted" {
-			return e.BadRequestError("This volume wasn't deleted.", nil)
+			return apis.NewBadRequestError("This volume wasn't deleted.", nil)
 		}
-		if err := e.App.Delete(v); err != nil {
-			return err
-		}
-		return e.NoContent(204)
+		return app.Delete(v)
 	}
 	v.Set("status", s.Status)
 	v.Set("used_bytes", s.UsedBytes)
 	v.Set("last_error", s.Error)
-	if err := e.App.Save(v); err != nil {
-		return err
-	}
-	return e.NoContent(204)
+	return app.Save(v)
 }
 
 // mountsJSON is a cell's mounts as stored on its record.

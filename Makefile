@@ -7,7 +7,20 @@ APP    ?= /data/srv/apps/angelcloud-backend.service
 BIN    := angelcloud-backend
 TMP    := /tmp/angelcloud-backend-deploy
 
-.PHONY: all deploy
+.PHONY: all deploy proto proto-check
+
+# Pinned beside go.mod. proto-check regenerates and fails if the committed files differ.
+PROTOC_GEN_GO := google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
+PROTOC_GEN_GO_GRPC := google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+
+proto:
+	GOBIN=$(CURDIR)/.bin go install $(PROTOC_GEN_GO)
+	GOBIN=$(CURDIR)/.bin go install $(PROTOC_GEN_GO_GRPC)
+	PATH=$(CURDIR)/.bin:$$PATH protoc --go_out=. --go_opt=module=angelcloud/backend --go-grpc_out=. --go-grpc_opt=module=angelcloud/backend api/runner/v1/runner.proto
+	rm -rf .bin
+
+proto-check: proto
+	git diff --exit-code -- api/runner/v1/runner.pb.go api/runner/v1/runner_grpc.pb.go
 
 all:
 	GOOS=$(GOOS) GOARCH=$(GOARCH) CGO_ENABLED=0 go build -o $(BIN) .

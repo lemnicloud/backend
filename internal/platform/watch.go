@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"encoding/json"
 	"net/netip"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 
 	"angelcloud/backend/api"
@@ -20,31 +22,41 @@ var watchTimeout = 55 * time.Second
 // with the runner's full desired state, or with 204 after watchTimeout.
 func (p *Platform) watch(e *core.RequestEvent) error {
 	since, _ := strconv.ParseInt(e.Request.URL.Query().Get("since"), 10, 64)
+	snap, err := p.watchDesired(e.Request.Context(), e.App, e.Auth.Id, since)
+	if err != nil {
+		return err
+	}
+	if snap == nil {
+		return e.NoContent(204)
+	}
+	return e.JSON(200, snap)
+}
+
+// watchDesired waits until the revision is newer than since, then returns a full snapshot.
+// A nil snapshot and a nil error means the wait timed out with no change.
+// A cancelled context is "Shutting down." and never an empty success.
+func (p *Platform) watchDesired(ctx context.Context, app core.App, runnerID string, since int64) (*api.WatchResponse, error) {
 	deadline := time.NewTimer(watchTimeout)
 	defer deadline.Stop()
 
 	for {
 		// Take the channel before reading the revision, so a change in between still wakes us.
 		changed := p.notifier.wait()
-		rev, err := CurrentRevision(e.App)
+		rev, err := CurrentRevision(app)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if rev > since {
-			snap, err := snapshot(e.App, e.Auth.Id)
-			if err != nil {
-				return err
-			}
-			return e.JSON(200, snap)
+			return snapshot(app, runnerID)
 		}
 		select {
 		case <-changed:
 		case <-deadline.C:
-			return e.NoContent(204)
-		case <-e.Request.Context().Done():
+			return nil, nil
+		case <-ctx.Done():
 			// Shutting down or the runner went away: never answer 200 without a snapshot,
 			// which a runner could mistake for "run nothing".
-			return e.Error(503, "Shutting down.", nil)
+			return nil, apis.NewApiError(503, "Shutting down.", nil)
 		}
 	}
 }

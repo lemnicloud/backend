@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"angelcloud/backend/api"
+	runnerv1 "angelcloud/backend/api/runner/v1"
 	"github.com/coder/websocket"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
@@ -23,13 +24,22 @@ import (
 )
 
 type fileOperation struct {
-	offer    api.FileOffer
-	user     string
-	runner   string
-	claimed  bool
-	attached bool
-	conn     chan *websocket.Conn
-	done     chan struct{}
+	offer      api.FileOffer
+	user       string
+	runner     string
+	claimed    bool
+	attached   bool
+	conn       chan *websocket.Conn
+	done       chan struct{}
+	grpc       bool
+	nonce      string
+	generation uint64
+	ready      chan struct{}
+	result     chan api.FileResponse
+	toRun      chan *runnerv1.TransferBackend
+	fromRun    chan *runnerv1.TransferRunner
+	mu         sync.Mutex
+	settled    bool
 }
 type fileTicket struct {
 	user, volume, path string
@@ -155,6 +165,50 @@ func (p *Platform) volumeFileDownload(e *core.RequestEvent) error {
 	}
 	return p.runVolumeFile(e, t.volume, t.user, api.FileRequest{Op: "download", Path: t.path})
 }
+
+// stageFileOp authorizes a browser file request and queues it for the volume's runner.
+// On success the caller owns the operation: it must drop the active count, delete the
+// operation, and close its done channel when the browser request ends.
+func (p *Platform) stageFileOp(volume, user string, req api.FileRequest) (*fileOperation, error) {
+	v, err := p.fileAccess(volume, user)
+	if err != nil {
+		return nil, err
+	}
+	r := v.GetString("runner")
+	runner, err := p.app.FindRecordById("runners", r)
+	if err != nil || !fresh(runner) {
+		return nil, apis.NewApiError(503, "The volume's runner is unavailable.", nil)
+	}
+	h := p.files
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if time.Since(h.seen[r]) > 75*time.Second && !p.runnerConnected(r) {
+		return nil, apis.NewApiError(503, "File manager unavailable: runner update required or runner reconnecting.", nil)
+	}
+	count := 0
+	for _, op := range h.ops {
+		if op.runner == r {
+			count++
+		}
+	}
+	if count >= 16 {
+		return nil, apis.NewApiError(429, "Runner is busy. Try again shortly.", nil)
+	}
+	select {
+	case <-h.stop:
+		return nil, apis.NewApiError(503, "Server is shutting down.", nil)
+	default:
+	}
+	op := &fileOperation{offer: api.FileOffer{ID: fileID(), Volume: volume, Namespace: v.GetString("namespace"), Request: req}, user: user, runner: r, conn: make(chan *websocket.Conn, 1), done: make(chan struct{})}
+	h.active.Add(1)
+	h.ops[op.offer.ID] = op
+	select {
+	case h.signalLocked(r) <- struct{}{}:
+	default:
+	}
+	return op, nil
+}
+
 func (p *Platform) runVolumeFile(e *core.RequestEvent, volume, user string, req api.FileRequest) error {
 	e.Response.Header().Set("Cache-Control", "no-store")
 	// PocketBase's server has five-minute absolute read/write deadlines. This
@@ -165,45 +219,11 @@ func (p *Platform) runVolumeFile(e *core.RequestEvent, volume, user string, req 
 	if req.Op == "upload" {
 		_ = responseControl.EnableFullDuplex()
 	}
-	v, err := p.fileAccess(volume, user)
+	op, err := p.stageFileOp(volume, user, req)
 	if err != nil {
 		return err
 	}
-	r := v.GetString("runner")
-	runner, err := p.app.FindRecordById("runners", r)
-	if err != nil || !fresh(runner) {
-		return e.Error(503, "The volume's runner is unavailable.", nil)
-	}
 	h := p.files
-	h.mu.Lock()
-	if time.Since(h.seen[r]) > 75*time.Second {
-		h.mu.Unlock()
-		return e.Error(503, "File manager unavailable: runner update required or runner reconnecting.", nil)
-	}
-	count := 0
-	for _, op := range h.ops {
-		if op.runner == r {
-			count++
-		}
-	}
-	if count >= 16 {
-		h.mu.Unlock()
-		return e.Error(429, "Runner is busy. Try again shortly.", nil)
-	}
-	op := &fileOperation{offer: api.FileOffer{ID: fileID(), Volume: volume, Namespace: v.GetString("namespace"), Request: req}, user: user, runner: r, conn: make(chan *websocket.Conn, 1), done: make(chan struct{})}
-	select {
-	case <-h.stop:
-		h.mu.Unlock()
-		return e.Error(503, "Server is shutting down.", nil)
-	default:
-	}
-	h.active.Add(1)
-	h.ops[op.offer.ID] = op
-	select {
-	case h.signalLocked(r) <- struct{}{}:
-	default:
-	}
-	h.mu.Unlock()
 	defer h.active.Done()
 	started := time.Now()
 	outcome := "failed"
@@ -214,6 +234,9 @@ func (p *Platform) runVolumeFile(e *core.RequestEvent, volume, user string, req 
 		h.mu.Unlock()
 		p.app.Logger().Info("volume file operation", "user", user, "volume", volume, "action", req.Op, "outcome", outcome, "duration", time.Since(started).String())
 	}()
+	if p.dispatchFileGRPC(op) {
+		return p.finishFileGRPC(e, op, req, responseControl, &outcome)
+	}
 	var conn *websocket.Conn
 	select {
 	case <-h.stop:
@@ -322,17 +345,30 @@ func (p *Platform) runVolumeFile(e *core.RequestEvent, volume, user string, req 
 	}
 }
 func (p *Platform) filePoll(e *core.RequestEvent) error {
+	offer, err := p.nextFileOffer(e.Request.Context(), e.Auth.Id)
+	if err != nil {
+		return err
+	}
+	if offer == nil {
+		return e.NoContent(204)
+	}
+	return e.JSON(200, offer)
+}
+
+// nextFileOffer waits for a file operation queued for this runner.
+// A nil offer means the wait ended with nothing to run. The runner's poll
+// also marks it recently seen, which is what lets browsers dispatch work.
+func (p *Platform) nextFileOffer(ctx context.Context, runnerID string) (*api.FileOffer, error) {
 	h := p.files
-	r := e.Auth.Id
 	deadline := time.NewTimer(50 * time.Second)
 	defer deadline.Stop()
 	for {
 		h.mu.Lock()
-		h.seen[r] = time.Now()
-		ch := h.signalLocked(r)
+		h.seen[runnerID] = time.Now()
+		ch := h.signalLocked(runnerID)
 		var found *fileOperation
 		for _, op := range h.ops {
-			if op.runner == r && !op.claimed {
+			if op.runner == runnerID && !op.claimed {
 				op.claimed = true
 				found = op
 				break
@@ -340,33 +376,47 @@ func (p *Platform) filePoll(e *core.RequestEvent) error {
 		}
 		h.mu.Unlock()
 		if found != nil {
-			return e.JSON(200, found.offer)
+			offer := found.offer
+			return &offer, nil
 		}
 		select {
 		case <-ch:
 		case <-h.stop:
-			return e.NoContent(204)
+			return nil, nil
 		case <-deadline.C:
-			return e.NoContent(204)
-		case <-e.Request.Context().Done():
-			return e.Request.Context().Err()
+			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
 }
-func (p *Platform) fileRunner(e *core.RequestEvent) error {
+
+// takeFileAttach marks one claimed operation attached, after checking the
+// volume is still assigned to this runner. A failed check leaves it attached
+// so the browser side fails closed instead of running against a stale grant.
+func (p *Platform) takeFileAttach(runnerID, opID string) (*fileOperation, error) {
 	h := p.files
 	h.mu.Lock()
-	op := h.ops[e.Request.PathValue("id")]
-	if op == nil || op.runner != e.Auth.Id || !op.claimed || op.attached {
+	op := h.ops[opID]
+	if op == nil || op.runner != runnerID || !op.claimed || op.attached {
 		h.mu.Unlock()
-		return e.NotFoundError("Operation not found.", nil)
+		return nil, apis.NewNotFoundError("Operation not found.", nil)
 	}
 	op.attached = true
 	h.mu.Unlock()
 	v, err := p.fileAccess(op.offer.Volume, op.user)
-	if err != nil || v.GetString("runner") != e.Auth.Id {
-		return e.NotFoundError("Operation no longer authorized.", nil)
+	if err != nil || v.GetString("runner") != runnerID {
+		return nil, apis.NewNotFoundError("Operation no longer authorized.", nil)
 	}
+	return op, nil
+}
+
+func (p *Platform) fileRunner(e *core.RequestEvent) error {
+	op, err := p.takeFileAttach(e.Auth.Id, e.Request.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	h := p.files
 	conn, err := websocket.Accept(e.Response, e.Request, nil)
 	if err != nil {
 		return nil

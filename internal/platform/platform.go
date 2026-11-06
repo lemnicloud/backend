@@ -25,6 +25,10 @@ type Platform struct {
 	// Series that recently had cells, kept at 0 for serviceCellZeroFor after they drop off.
 	cellSeriesMu   sync.Mutex
 	cellSeriesSeen map[serviceCellSeries]time.Time
+
+	grpcCfg   GRPCConfig
+	grpcOnce  sync.Once
+	runnerSrv *runnerServer
 }
 
 // Register binds every hook and route to app.
@@ -88,6 +92,9 @@ func Register(app core.App) *Platform {
 		runner.GET("/file-operations/{id}", p.fileRunner)
 		runner.GET("/shells", p.shellPoll)
 		runner.GET("/shells/{id}", p.shellRunner)
+		if err := p.serveGRPC(); err != nil {
+			return err
+		}
 
 		ctx, cancel := context.WithCancel(context.Background())
 		domainDone := make(chan struct{})
@@ -98,6 +105,7 @@ func Register(app core.App) *Platform {
 			p.runEdgeReconciler(ctx)
 		}()
 		app.OnTerminate().BindFunc(func(te *core.TerminateEvent) error {
+			p.stopGRPC()
 			p.files.mu.Lock()
 			select {
 			case <-p.files.stop:

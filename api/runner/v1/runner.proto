@@ -1,0 +1,550 @@
+// Runner is the control plane between the backend and runners that dial it.
+// Messages are typed. Do not add a generic call RPC, JSON request bodies, or
+// WebSocket frames inside these messages.
+syntax = "proto3";
+
+package angelcloud.runner.v1;
+
+option go_package = "angelcloud/backend/api/runner/v1;runnerv1";
+
+// ProtocolVersionV1 is the only negotiated version.
+// Hello.protocol_versions must include this value.
+enum ProtocolVersion {
+  PROTOCOL_VERSION_UNSPECIFIED = 0;
+  PROTOCOL_VERSION_V1 = 1;
+}
+
+enum Capability {
+  CAPABILITY_UNSPECIFIED = 0;
+  CAPABILITY_DESIRED_STATE = 1;
+  CAPABILITY_FILES = 2;
+  CAPABILITY_SHELL = 3;
+}
+
+enum ErrorReason {
+  ERROR_REASON_UNSPECIFIED = 0;
+  ERROR_REASON_UNAUTHENTICATED = 1;
+  ERROR_REASON_PERMISSION_DENIED = 2;
+  ERROR_REASON_NOT_FOUND = 3;
+  ERROR_REASON_INVALID_ARGUMENT = 4;
+  ERROR_REASON_FAILED_PRECONDITION = 5;
+  ERROR_REASON_INCOMPATIBLE_VERSION = 6;
+  ERROR_REASON_STALE_SESSION = 7;
+  ERROR_REASON_UNAVAILABLE = 8;
+  ERROR_REASON_RESOURCE_EXHAUSTED = 9;
+  ERROR_REASON_CANCELLED = 10;
+  ERROR_REASON_INTERNAL = 11;
+}
+
+enum CellState {
+  CELL_STATE_UNSPECIFIED = 0;
+  CELL_STATE_PENDING = 1;
+  CELL_STATE_STARTING = 2;
+  CELL_STATE_RUNNING = 3;
+  CELL_STATE_STOPPING = 4;
+  CELL_STATE_STOPPED = 5;
+  CELL_STATE_FAILED = 6;
+}
+
+enum ReleaseState {
+  RELEASE_STATE_UNSPECIFIED = 0;
+  RELEASE_STATE_CHECKING_OUT = 1;
+  RELEASE_STATE_BUILDING = 2;
+  RELEASE_STATE_READY = 3;
+  RELEASE_STATE_FAILED = 4;
+  // Queued releases are desired state that has not started checkout.
+  RELEASE_STATE_QUEUED = 5;
+}
+
+enum RuntimeState {
+  RUNTIME_STATE_UNSPECIFIED = 0;
+  RUNTIME_STATE_QUEUED = 1;
+  RUNTIME_STATE_BUILDING = 2;
+  RUNTIME_STATE_READY = 3;
+  RUNTIME_STATE_FAILED = 4;
+  RUNTIME_STATE_RETIRED = 5;
+}
+
+enum VolumeState {
+  VOLUME_STATE_UNSPECIFIED = 0;
+  VOLUME_STATE_READY = 1;
+  VOLUME_STATE_FAILED = 2;
+}
+
+enum FileOp {
+  FILE_OP_UNSPECIFIED = 0;
+  FILE_OP_LIST = 1;
+  FILE_OP_READ = 2;
+  FILE_OP_WRITE = 3;
+  FILE_OP_MKDIR = 4;
+  FILE_OP_CREATE = 5;
+  FILE_OP_RENAME = 6;
+  FILE_OP_MOVE = 7;
+  FILE_OP_COPY = 8;
+  FILE_OP_DELETE = 9;
+  FILE_OP_UPLOAD = 10;
+  FILE_OP_DOWNLOAD = 11;
+}
+
+enum TransferDirection {
+  TRANSFER_DIRECTION_UNSPECIFIED = 0;
+  TRANSFER_DIRECTION_UPLOAD = 1;
+  TRANSFER_DIRECTION_DOWNLOAD = 2;
+}
+
+service Runner {
+  // Enroll exchanges a one-use join token for runner credentials.
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+  // Authenticate exchanges runner credentials for a short-lived access token.
+  rpc Authenticate(AuthenticateRequest) returns (AuthenticateResponse);
+  // Connect is the long-lived control stream. The runner sends first.
+  rpc Connect(stream RunnerToBackend) returns (stream BackendToRunner);
+  // Transfer attaches one authorized upload or download.
+  rpc Transfer(stream TransferRunner) returns (stream TransferBackend);
+  // Shell attaches one authorized interactive shell.
+  rpc Shell(stream ShellRunner) returns (stream ShellBackend);
+}
+
+message EnrollRequest {
+  string token = 1;
+  string name = 2;
+  string machine_arch = 3;
+  int32 os_version = 4;
+  int32 cpu_count = 5;
+  int64 memory_bytes = 6;
+  string private_address = 7;
+}
+
+message EnrollResponse {
+  string runner_id = 1;
+  string name = 2;
+  string secret = 3;
+  string pool_id = 4;
+}
+
+message AuthenticateRequest {
+  string name = 1;
+  string secret = 2;
+}
+
+message AuthenticateResponse {
+  string access_token = 1;
+  string runner_id = 2;
+  // expires_unix is seconds since the epoch. The token is not refreshable.
+  int64 expires_unix = 3;
+}
+
+message RunnerToBackend {
+  oneof body {
+    Hello hello = 1;
+    Heartbeat heartbeat = 2;
+    StatusReport status_report = 3;
+    FileResult file_result = 4;
+  }
+}
+
+message BackendToRunner {
+  oneof body {
+    Welcome welcome = 1;
+    Snapshot snapshot = 2;
+    SnapshotPart snapshot_part = 3;
+    ReportAck report_ack = 4;
+    FileOperation file_operation = 5;
+    OpenShell open_shell = 6;
+    CancelOperation cancel = 7;
+    Drain drain = 8;
+  }
+}
+
+message Hello {
+  // protocol_versions lists the versions this process can speak. 0 is ignored.
+  repeated uint32 protocol_versions = 1;
+  repeated Capability capabilities = 2;
+  string build_version = 3;
+  string boot_id = 4;
+  int64 last_applied_revision = 5;
+}
+
+message Welcome {
+  uint32 protocol_version = 1;
+  string session_id = 2;
+  uint64 generation = 3;
+  uint32 heartbeat_interval_seconds = 4;
+  uint32 max_file_operations = 5;
+  string server_instance = 6;
+  repeated Capability capabilities = 7;
+}
+
+message Drain {
+  string reason = 1;
+}
+
+message Heartbeat {
+  int64 applied_revision = 1;
+  // Absent means the runner has not measured repository disk.
+  // Present, even with an empty map, replaces the stored usage.
+  RepoUsage repo_usage = 2;
+}
+
+message RepoUsage {
+  map<string, RepoDisk> by_namespace = 1;
+}
+
+message RepoDisk {
+  int64 used = 1;
+  map<string, int64> services = 2;
+}
+
+message StatusReport {
+  string report_id = 1;
+  uint64 session_generation = 2;
+  oneof body {
+    CellReport cell = 3;
+    ReleaseReport release = 4;
+    RuntimeReport runtime = 5;
+    VolumeReport volume = 6;
+  }
+}
+
+message ReportAck {
+  string report_id = 1;
+  bool accepted = 2;
+  ErrorReason reason = 3;
+  string message = 4;
+}
+
+message CellReport {
+  string cell_id = 1;
+  CellState actual_state = 2;
+  string ip = 3;
+  bool ready = 4;
+  int32 restarts = 5;
+  string last_exit_reason = 6;
+}
+
+message ReleaseReport {
+  string release_id = 1;
+  ReleaseState status = 2;
+  string commit_sha = 3;
+  string error = 4;
+  bool dataset_gone = 5;
+}
+
+message RuntimeReport {
+  string runtime_version_id = 1;
+  RuntimeState status = 2;
+  string freebsd_version = 3;
+  int32 os_version = 4;
+  repeated string packages = 5;
+  int64 size_bytes = 6;
+  // audit_json is the build audit object as JSON.
+  bytes audit_json = 7;
+  bool destroyed = 8;
+}
+
+message VolumeReport {
+  string volume_id = 1;
+  VolumeState status = 2;
+  int64 used_bytes = 3;
+  string error = 4;
+  bool destroyed = 5;
+}
+
+// Snapshot is one runner's complete desired state at one revision.
+message Snapshot {
+  int64 revision = 1;
+  RunnerIdentity runner = 2;
+  // config values are JSON, keyed by platform_config key.
+  map<string, bytes> config = 3;
+  repeated RuntimeVersion runtimes = 4;
+  repeated Release releases = 5;
+  repeated Cell cells = 6;
+  repeated NetworkDNS networks = 7;
+  repeated Volume volumes = 8;
+  repeated NamespaceQuota quotas = 9;
+  repeated Repo repos = 10;
+  repeated RepoDrop drops = 11;
+}
+
+// SnapshotPart carries one slice of a marshaled Snapshot.
+// index is 0-based. The runner must assemble every part of snapshot_id
+// before applying the revision.
+message SnapshotPart {
+  string snapshot_id = 1;
+  int64 revision = 2;
+  uint32 index = 3;
+  uint32 count = 4;
+  bytes payload = 5;
+}
+
+message RunnerIdentity {
+  string id = 1;
+  string name = 2;
+  string pool_id = 3;
+  string jail_subnet = 4;
+}
+
+message RuntimeVersion {
+  string id = 1;
+  string runtime = 2;
+  int32 version = 3;
+  RuntimeState status = 4;
+  string definition_hash = 5;
+  string snapshot = 6;
+  bytes base_packages_json = 7;
+  bytes packages_json = 8;
+  bytes files_json = 9;
+  bytes setup_commands_json = 10;
+  bytes smoke_tests_json = 11;
+  string built_by = 12;
+}
+
+message Release {
+  string id = 1;
+  string service_id = 2;
+  string service_name = 3;
+  string namespace_id = 4;
+  int32 log_account_id = 5;
+  string repo_url = 6;
+  string ref = 7;
+  string source_filename = 8;
+  string source_code = 9;
+  ReleaseState status = 10;
+  repeated string keep_paths = 11;
+  string build_script = 12;
+  string root_dir = 13;
+  string runtime_version_id = 14;
+  map<string, string> build_env = 15;
+  bytes build_resources_json = 16;
+  string clone_from = 17;
+}
+
+message Cell {
+  string id = 1;
+  string service_id = 2;
+  string service_name = 3;
+  string namespace_id = 4;
+  int32 log_account_id = 5;
+  int32 slot = 6;
+  CellState desired_state = 7;
+  string release_id = 8;
+  string tree_id = 9;
+  string commit_sha = 10;
+  string runtime_version_id = 11;
+  string root_dir = 12;
+  string entrypoint = 13;
+  int32 port = 14;
+  string health_path = 15;
+  bytes placed_resources_json = 16;
+  CellNetwork network = 17;
+  repeated CellVolume volumes = 18;
+  bool application = 19;
+  map<string, string> env = 20;
+}
+
+message CellNetwork {
+  string id = 1;
+  string name = 2;
+  int32 vxlan_id = 3;
+  int32 bits = 4;
+  string address = 5;
+}
+
+message CellVolume {
+  string id = 1;
+  string namespace_id = 2;
+  string path = 3;
+}
+
+message NetworkDNS {
+  string id = 1;
+  string name = 2;
+  map<string, AddressList> records = 3;
+}
+
+message AddressList {
+  repeated string addresses = 1;
+}
+
+message Volume {
+  string id = 1;
+  string namespace_id = 2;
+  int32 size_mb = 3;
+  string service_id = 4;
+  string desired_state = 5;
+}
+
+message NamespaceQuota {
+  string namespace_id = 1;
+  // Absent means no cap. 0 means nothing is allowed.
+  optional int64 bytes = 2;
+}
+
+message Repo {
+  string namespace_id = 1;
+  string service_id = 2;
+  string tree_id = 3;
+  bool application = 4;
+}
+
+message RepoDrop {
+  string id = 1;
+  string namespace_id = 2;
+  string service_id = 3;
+}
+
+message FileOperation {
+  string request_id = 1;
+  string volume_id = 2;
+  string namespace_id = 3;
+  FileOp op = 4;
+  string path = 5;
+  string destination = 6;
+  bool replace = 7;
+  string revision = 8;
+  string content = 9;
+  string sort = 10;
+  bool desc = 11;
+  int32 page = 12;
+  string cursor = 13;
+  int64 deadline_unix_ms = 14;
+  // nonce is the one-use attachment secret for upload and download.
+  string nonce = 15;
+}
+
+message FileResult {
+  string request_id = 1;
+  uint64 session_generation = 2;
+  bool accepted = 3;
+  bool completed = 4;
+  ErrorReason reason = 5;
+  string message = 6;
+  int32 http_status = 7;
+  string error = 8;
+  repeated FileEntryResult entries = 9;
+  int32 total = 10;
+  string content = 11;
+  string revision = 12;
+  int64 size = 13;
+  string next = 14;
+}
+
+message FileEntryResult {
+  string name = 1;
+  string type = 2;
+  int64 size = 3;
+  int64 modified_unix_ms = 4;
+}
+
+message CancelOperation {
+  string request_id = 1;
+}
+
+message OpenShell {
+  string request_id = 1;
+  string cell_id = 2;
+  uint64 cell_generation = 3;
+  string workdir = 4;
+  string shell = 5;
+  string nonce = 6;
+}
+
+message TransferRunner {
+  oneof body {
+    TransferAttach attach = 1;
+    TransferChunk chunk = 2;
+    TransferEnd end = 3;
+    TransferResult result = 4;
+    TransferHeader header = 5;
+  }
+}
+
+message TransferHeader {
+  int64 size = 1;
+}
+
+message TransferBackend {
+  oneof body {
+    TransferAttached attached = 1;
+    TransferChunk chunk = 2;
+    TransferEnd end = 3;
+    TransferResult result = 4;
+  }
+}
+
+message TransferAttach {
+  string request_id = 1;
+  uint64 session_generation = 2;
+  TransferDirection direction = 3;
+  string nonce = 4;
+}
+
+message TransferAttached {
+  string request_id = 1;
+  int64 size = 2;
+}
+
+message TransferChunk {
+  uint64 offset = 1;
+  bytes data = 2;
+}
+
+message TransferEnd {
+  uint64 total_bytes = 1;
+}
+
+message TransferResult {
+  string request_id = 1;
+  bool ok = 2;
+  ErrorReason reason = 3;
+  string message = 4;
+}
+
+// The runner owns the PTY, so it sends output and receives input.
+message ShellRunner {
+  oneof body {
+    ShellAttach attach = 1;
+    ShellStdout stdout = 2;
+    ShellExit exit = 3;
+    ShellStartError start_error = 4;
+  }
+}
+
+message ShellBackend {
+  oneof body {
+    ShellAttached attached = 1;
+    ShellStdin stdin = 2;
+    ShellResize resize = 3;
+  }
+}
+
+message ShellAttach {
+  string request_id = 1;
+  uint64 session_generation = 2;
+  string nonce = 3;
+}
+
+message ShellAttached {
+  string request_id = 1;
+}
+
+message ShellStdin {
+  bytes data = 1;
+}
+
+message ShellStdout {
+  bytes data = 1;
+}
+
+message ShellResize {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}
+
+message ShellExit {
+  int32 code = 1;
+}
+
+message ShellStartError {
+  string message = 1;
+}

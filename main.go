@@ -20,9 +20,13 @@ import (
 func main() {
 	app := pocketbase.New()
 
-	var consoleDir string
+	var consoleDir, grpcListen, grpcCert, grpcKey string
 	app.RootCmd.PersistentFlags().StringVar(&consoleDir, "consoleDir", "",
 		"directory with the built frontend, served at /app (empty disables it)")
+	app.RootCmd.PersistentFlags().StringVar(&grpcListen, "grpcListen", platform.DefaultGRPCListen,
+		"runner gRPC listen address (default "+platform.DefaultGRPCListen+"). Empty disables it. Plaintext is only allowed on loopback")
+	app.RootCmd.PersistentFlags().StringVar(&grpcCert, "grpcCert", "", "TLS certificate for the runner gRPC listener")
+	app.RootCmd.PersistentFlags().StringVar(&grpcKey, "grpcKey", "", "TLS private key for the runner gRPC listener")
 	_ = app.RootCmd.ParseFlags(os.Args[1:])
 
 	// Migrations are written by hand in internal/migrations; never generated from dashboard edits.
@@ -32,7 +36,8 @@ func main() {
 		Dir:          "internal/migrations",
 	})
 
-	platform.Register(app)
+	p := platform.Register(app)
+	p.SetGRPC(platform.GRPCConfig{Listen: grpcListen, CertFile: grpcCert, KeyFile: grpcKey})
 
 	if consoleDir != "" {
 		app.OnServe().BindFunc(func(se *core.ServeEvent) error {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -43,6 +44,8 @@ type shellSession struct {
 	claimed  bool
 	runnerOn bool
 	closed   bool
+	grpc     bool
+	nonce    string
 	attached chan struct{}
 	done     chan struct{}
 }
@@ -136,7 +139,7 @@ func (h *shellHub) poll(ctx context.Context, runner string) (*shellSession, erro
 
 func (h *shellHub) claimLocked(runner string) *shellSession {
 	for _, s := range h.sessions {
-		if s.runner == runner && s.user != nil && !s.claimed && !s.closed {
+		if s.runner == runner && s.user != nil && !s.claimed && !s.closed && !s.grpc {
 			s.claimed = true
 			return s
 		}
@@ -195,25 +198,45 @@ func (h *shellHub) end(s *shellSession) {
 }
 
 func (p *Platform) openShell(e *core.RequestEvent) error {
-	svc, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
+	ticket, err := p.openShellTicket(e.Request.Context(), e.App, e.Auth.Id, e.Request.PathValue("id"))
 	if err != nil {
-		return e.NotFoundError("Service not found.", nil)
+		return err
 	}
-	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
-		return e.NotFoundError("Service not found.", nil)
+	return e.JSON(http.StatusOK, map[string]string{"ticket": ticket})
+}
+
+// shellDispatch is the offer a runner receives once a console is attached.
+type shellDispatch struct {
+	ID      string `json:"id"`
+	Cell    string `json:"cell"`
+	Workdir string `json:"workdir"`
+	Shell   string `json:"shell"`
+}
+
+// openShellTicket authorizes a shell and returns the console ticket.
+func (p *Platform) openShellTicket(ctx context.Context, app core.App, userID, serviceID string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	rt, err := e.App.FindRecordById("runtimes", svc.GetString("runtime"))
+	svc, err := app.FindRecordById("services", serviceID)
+	if err != nil {
+		return "", apis.NewNotFoundError("Service not found.", nil)
+	}
+	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), userID) {
+		return "", apis.NewNotFoundError("Service not found.", nil)
+	}
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
 	shell := ""
 	if err == nil {
 		shell = strings.TrimSpace(rt.GetString("shell"))
 	}
 	if !shellPath(shell) {
-		return e.BadRequestError("This runtime has no shell.", nil)
+		return "", apis.NewBadRequestError("This runtime has no shell.", nil)
 	}
-	cells, err := e.App.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "desired_state": "running", "actual_state": "running"})
+	cells, err := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "desired_state": "running", "actual_state": "running"})
 	if err != nil {
-		return err
+		return "", err
 	}
 	var cell *core.Record
 	for _, c := range cells {
@@ -222,7 +245,7 @@ func (p *Platform) openShell(e *core.RequestEvent) error {
 		}
 	}
 	if cell == nil {
-		return e.BadRequestError("The service isn't running.", nil)
+		return "", apis.NewBadRequestError("The service isn't running.", nil)
 	}
 	dir := "/srv"
 	if root := strings.Trim(svc.GetString("root_dir"), "/"); root != "" {
@@ -230,12 +253,12 @@ func (p *Platform) openShell(e *core.RequestEvent) error {
 	}
 	ticket, err := p.shells.open(svc.Id, cell.Id, cell.GetString("runner"), dir, shell)
 	if err == errShellBusy {
-		return e.Error(http.StatusConflict, err.Error(), nil)
+		return "", apis.NewApiError(http.StatusConflict, err.Error(), nil)
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
-	return e.JSON(http.StatusOK, map[string]string{"ticket": ticket})
+	return ticket, nil
 }
 
 func (p *Platform) shellUser(e *core.RequestEvent) error {
@@ -252,6 +275,7 @@ func (p *Platform) shellUser(e *core.RequestEvent) error {
 	}
 	conn.SetReadLimit(1 << 20)
 	p.shells.wake(s.runner)
+	p.dispatchShellGRPC(s)
 	select {
 	case <-s.attached:
 	case <-time.After(shellAttach):
@@ -269,20 +293,42 @@ func (p *Platform) shellUser(e *core.RequestEvent) error {
 }
 
 func (p *Platform) shellPoll(e *core.RequestEvent) error {
-	s, err := p.shells.poll(e.Request.Context(), e.Auth.Id)
+	offer, err := p.nextShell(e.Request.Context(), e.Auth.Id)
 	if err != nil {
-		return e.Error(http.StatusServiceUnavailable, "Shutting down.", nil)
+		return err
 	}
-	if s == nil {
+	if offer == nil {
 		return e.NoContent(http.StatusNoContent)
 	}
-	return e.JSON(http.StatusOK, map[string]string{"id": s.id, "cell": s.cell, "workdir": s.workdir, "shell": s.shell})
+	return e.JSON(http.StatusOK, offer)
+}
+
+// nextShell waits for a console attached to a shell on this runner.
+// A nil offer means the wait ended with nothing to run.
+func (p *Platform) nextShell(ctx context.Context, runnerID string) (*shellDispatch, error) {
+	s, err := p.shells.poll(ctx, runnerID)
+	if err != nil {
+		return nil, apis.NewApiError(http.StatusServiceUnavailable, "Shutting down.", nil)
+	}
+	if s == nil {
+		return nil, nil
+	}
+	return &shellDispatch{ID: s.id, Cell: s.cell, Workdir: s.workdir, Shell: s.shell}, nil
+}
+
+// claimShell binds the runner websocket to a shell the console already joined.
+func (p *Platform) claimShell(runnerID, id string) (*shellSession, error) {
+	s := p.shells.claimRunner(id, runnerID)
+	if s == nil {
+		return nil, apis.NewNotFoundError("Shell not found.", nil)
+	}
+	return s, nil
 }
 
 func (p *Platform) shellRunner(e *core.RequestEvent) error {
-	s := p.shells.claimRunner(e.Request.PathValue("id"), e.Auth.Id)
-	if s == nil {
-		return e.NotFoundError("Shell not found.", nil)
+	s, err := p.claimShell(e.Auth.Id, e.Request.PathValue("id"))
+	if err != nil {
+		return err
 	}
 	conn, err := websocket.Accept(e.Response, e.Request, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
