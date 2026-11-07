@@ -122,11 +122,17 @@ func serveLanding(e *core.RequestEvent, consoleDir string) error {
 	}
 	page := fillDomain(string(raw), platform.ServicesDomain(e.App))
 	const marker = "<!-- angel-sizes -->"
-	if strings.Contains(page, marker) {
+	const runtimesMarker = "<!-- angel-runtimes -->"
+	if strings.Contains(page, marker) || strings.Contains(page, runtimesMarker) {
 		models, err := platform.ListModels(e.App)
 		if err != nil {
 			return err
 		}
+		runtimes, err := platform.RenderRuntimes(models)
+		if err != nil {
+			return err
+		}
+		page = strings.Replace(page, runtimesMarker, runtimes, 1)
 		disk, s3 := platform.StoragePrices(e.App)
 		fragment, err := platform.RenderSizes(models, disk, s3)
 		if err != nil {

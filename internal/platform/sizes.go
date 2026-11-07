@@ -157,3 +157,66 @@ func formatDollars(v float64) string {
 	}
 	return s
 }
+
+// runtimePage is the landing's list of what can be deployed, one scrolling row per kind.
+type runtimePage struct {
+	Runtimes []ModelRuntime
+	Apps     []ModelRuntime
+}
+
+// RenderRuntimes writes the landing's runtimes and apps. A runtime offered by several tier groups
+// is listed once. With nothing on offer it writes nothing, so the page has no empty section. The
+// class names are also listed in the frontend's landing.html, so its stylesheet includes them.
+func RenderRuntimes(models []Model) (string, error) {
+	var page runtimePage
+	seen := map[string]bool{}
+	for _, m := range models {
+		for _, r := range m.Runtimes {
+			if seen[r.ID] {
+				continue
+			}
+			seen[r.ID] = true
+			if r.Application {
+				page.Apps = append(page.Apps, r)
+			} else {
+				page.Runtimes = append(page.Runtimes, r)
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return "", nil
+	}
+	var buf bytes.Buffer
+	if err := runtimesTmpl.Execute(&buf, page); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+var runtimesTmpl = template.Must(template.New("runtimes").Funcs(template.FuncMap{
+	"row": func(title string, items []ModelRuntime) map[string]any {
+		return map[string]any{"Title": title, "Items": items}
+	},
+	"initial": func(name string) string {
+		for _, r := range name {
+			return strings.ToUpper(string(r))
+		}
+		return ""
+	},
+}).Parse(`<section id="runtimes" class="scroll-mt-14 border-b border-border"><div class="mx-auto max-w-7xl px-6 py-16 sm:py-20">
+<p class="text-sm font-medium text-primary">Runtimes &amp; apps</p>
+<h2 class="mt-2 text-3xl">Bring your code, or start from an app.</h2>
+<p class="mt-3 max-w-2xl text-muted-foreground">Deploy your own code on a runtime, or launch a ready-made app without a repository.</p>
+{{- define "row"}}<div class="mt-10"><h3 class="text-sm font-medium">{{.Title}}</h3>
+<ul class="mt-3 -mx-6 flex snap-x gap-3 overflow-x-auto px-6 pb-3 scroll-px-6">
+{{- range .Items}}
+<li class="flex w-64 shrink-0 snap-start flex-col border bg-card p-5">
+{{- if .Icon}}<img class="size-10 object-contain" src="{{.Icon}}" alt="" loading="lazy">{{else}}<span class="inline-flex size-10 items-center justify-center bg-primary/10 font-mono text-sm font-medium text-primary" aria-hidden="true">{{initial .Name}}</span>{{end -}}
+<span class="mt-4 font-medium">{{.Name}}</span>
+{{- if .Description}}<span class="mt-2 text-sm leading-relaxed text-muted-foreground">{{.Description}}</span>{{end -}}
+</li>
+{{- end}}
+</ul></div>{{end -}}
+{{- if .Runtimes}}{{template "row" (row "Runtimes" .Runtimes)}}{{end -}}
+{{- if .Apps}}{{template "row" (row "Apps" .Apps)}}{{end -}}
+</div></section>`))

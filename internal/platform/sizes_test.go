@@ -43,3 +43,31 @@ func TestRenderSizesShowsADifferentS3Price(t *testing.T) {
 		t.Errorf("no rates for the slider in: %s", apart)
 	}
 }
+
+func TestRenderRuntimes(t *testing.T) {
+	html, err := RenderRuntimes([]Model{
+		{Runtimes: []ModelRuntime{{ID: "bun", Name: "Bun", Description: "<fast>", Icon: "/api/files/x/bun.png"}, {ID: "pg", Name: "PostgreSQL", Application: true}}},
+		{Runtimes: []ModelRuntime{{ID: "bun", Name: "Bun"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`id="runtimes"`, ">Runtimes</h3>", ">Apps</h3>", `src="/api/files/x/bun.png"`, "&lt;fast&gt;", ">P</span>"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %q in %s", want, html)
+		}
+	}
+	if strings.Count(html, ">Bun<") != 1 {
+		t.Errorf("a runtime in two groups isn't listed once: %s", html)
+	}
+	if strings.Index(html, ">Runtimes</h3>") > strings.Index(html, ">Apps</h3>") {
+		t.Error("runtimes should come before apps")
+	}
+	if html, err := RenderRuntimes(nil); err != nil || html != "" {
+		t.Fatalf("nothing on offer = %q, %v", html, err)
+	}
+	html, err = RenderRuntimes([]Model{{Runtimes: []ModelRuntime{{ID: "pg", Name: "PostgreSQL", Application: true}}}})
+	if err != nil || strings.Contains(html, ">Runtimes</h3>") {
+		t.Fatalf("an empty row was written: %s, %v", html, err)
+	}
+}
