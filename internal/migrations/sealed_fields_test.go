@@ -18,7 +18,7 @@ func TestSealFieldsUp(t *testing.T) {
 	}
 	t.Cleanup(app.Cleanup)
 	// Put the three tables back as they were.
-	for name, fields := range map[string][]string{"services": {"repo_url", "source_code"}, "releases": {"source_code"}, "storage_keys": {"secret"}} {
+	for name, fields := range map[string][]string{"services": {"repo_url", "source_code"}, "releases": {"source_code"}} {
 		col, err := app.FindCollectionByNameOrId(name)
 		if err != nil {
 			t.Fatal(err)
@@ -47,7 +47,6 @@ func TestSealFieldsUp(t *testing.T) {
 	insert("services", dbx.Params{"id": "serviceaaaaaaaa", "namespace": ns, "name": "a", "repo_url": url})
 	insert("services", dbx.Params{"id": "servicebbbbbbbb", "namespace": ns, "name": "b", "source_code": "print(1)"})
 	insert("releases", dbx.Params{"id": "releaseaaaaaaaa", "namespace": ns, "source_code": "print(0)"})
-	insert("storage_keys", dbx.Params{"id": "keyaaaaaaaaaaaa", "namespace": ns, "name": "k", "access_key_id": "acx", "secret": "s3cret-key"})
 
 	if err := app.RunInTransaction(sealFieldsUp); err != nil {
 		t.Fatal(err)
@@ -63,7 +62,6 @@ func TestSealFieldsUp(t *testing.T) {
 		{"services", "serviceaaaaaaaa", "source_code", ""},
 		{"services", "servicebbbbbbbb", "repo_url", ""},
 		{"releases", "releaseaaaaaaaa", "source_code", "print(0)"},
-		{"storage_keys", "keyaaaaaaaaaaaa", "secret", "s3cret-key"},
 	} {
 		var sealed string
 		if err := app.DB().Select(want.field + "_sealed").From(want.table).Where(dbx.HashExp{"id": want.id}).Row(&sealed); err != nil {

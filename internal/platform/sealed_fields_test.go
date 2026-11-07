@@ -120,8 +120,8 @@ func TestSealedValueMovedToAnotherRecordFails(t *testing.T) {
 
 func TestStorageSecretAfterRestart(t *testing.T) {
 	app, svc, _ := domainFixture(t)
-	row := mustCreate(t, app, "storage_keys", map[string]any{"namespace": svc.GetString("namespace"), "name": "k", "access_key_id": "acabc", "secret": "s3cret-key"})
-	loaded, _ := app.FindRecordById("storage_keys", row.Id)
+	row := mustCreate(t, app, "secrets", map[string]any{"namespace": svc.GetString("namespace"), "name": "k", "kind": "s3", "access_key_id": "acabc", "secret": "s3cret-key"})
+	loaded, _ := app.FindRecordById("secrets", row.Id)
 	if s := loaded.GetString("secret_sealed"); s == "" || strings.Contains(s, "s3cret") {
 		t.Fatalf("secret isn't sealed: %q", s)
 	}

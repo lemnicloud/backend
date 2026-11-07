@@ -95,7 +95,7 @@ func TestS3(t *testing.T) {
 	readyVolume(t, app, otherNS.Id, tierPool(app, tier), "files", true, false)
 	srv := serveApp(t, app)
 	token := userToken(t, app, "erin")
-	keyRes := jsonRequest(t, srv.URL, "POST", "/api/namespaces/"+ns.Id+"/storage-keys", token, `{"name":"laptop"}`)
+	keyRes := jsonRequest(t, srv.URL, "POST", "/api/namespaces/"+ns.Id+"/secrets", token, `{"kind":"s3","name":"laptop"}`)
 	if keyRes.status != 200 || !bytes.Contains(keyRes.body, []byte("secret")) {
 		t.Fatalf("create key: %d %s", keyRes.status, keyRes.body)
 	}
@@ -107,11 +107,11 @@ func TestS3(t *testing.T) {
 	if err = json.Unmarshal(keyRes.body, &created); err != nil {
 		t.Fatal(err)
 	}
-	listed := jsonRequest(t, srv.URL, "GET", "/api/namespaces/"+ns.Id+"/storage-keys", token, "")
+	listed := jsonRequest(t, srv.URL, "GET", "/api/namespaces/"+ns.Id+"/secrets", token, "")
 	if listed.status != 200 || bytes.Contains(listed.body, []byte(created.Secret)) {
 		t.Fatalf("list leaked or failed: %d %s", listed.status, listed.body)
 	}
-	if jsonRequest(t, srv.URL, "GET", "/api/namespaces/"+ns.Id+"/storage-keys", userToken(t, app, "mallory"), "").status != 404 {
+	if jsonRequest(t, srv.URL, "GET", "/api/namespaces/"+ns.Id+"/secrets", userToken(t, app, "mallory"), "").status != 404 {
 		t.Fatal("other namespace listed keys")
 	}
 
@@ -355,7 +355,7 @@ func TestS3(t *testing.T) {
 	if res = <-done; !bytes.Contains(res.body, []byte("NoSuchKey")) {
 		t.Fatalf("hidden: %s", res.body)
 	}
-	if res = jsonRequest(t, srv.URL, "DELETE", "/api/namespaces/"+ns.Id+"/storage-keys/"+created.ID, token, ""); res.status != 204 {
+	if res = jsonRequest(t, srv.URL, "DELETE", "/api/namespaces/"+ns.Id+"/secrets/"+created.ID, token, ""); res.status != 204 {
 		t.Fatalf("revoke: %d %s", res.status, res.body)
 	}
 	if res = call("GET", "/files/a", "", true, nil); res.status != 403 {

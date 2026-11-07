@@ -82,7 +82,7 @@ func Register(app core.App) *Platform {
 			},
 		})
 		p.bindFileRoutes(se)
-		p.bindStorageKeyRoutes(se)
+		p.bindSecretRoutes(se)
 		se.Router.POST("/api/services/{id}/deploy", requireApproved(p.deploy)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/deployed-source", p.deployedSource).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/releases/{release}/build-log", p.releaseBuildLog).Bind(apis.RequireAuth("users"))

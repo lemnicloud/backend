@@ -30,7 +30,8 @@ func sealFieldsUp(app core.App) error {
 	} {
 		collection, err := app.FindCollectionByNameOrId(table.name)
 		if err != nil {
-			return err
+			// storage_keys is gone once secrets replace it.
+			continue
 		}
 		for i, field := range table.fields {
 			collection.Fields.Add(&core.TextField{Name: field + "_sealed", Hidden: true, Max: table.sizes[i]})
