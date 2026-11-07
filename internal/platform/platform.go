@@ -118,6 +118,8 @@ func Register(app core.App) *Platform {
 		ctx, cancel := context.WithCancel(context.Background())
 		domainDone := make(chan struct{})
 		go func() { defer close(domainDone); p.runDomainChecks(ctx) }()
+		iconsDone := make(chan struct{})
+		go func() { defer close(iconsDone); p.runServiceIcons(ctx) }()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -138,6 +140,7 @@ func Register(app core.App) *Platform {
 			// Cancellation alone doesn't stop an in-flight reconciliation.
 			<-done
 			<-domainDone
+			<-iconsDone
 			return te.Next()
 		})
 
