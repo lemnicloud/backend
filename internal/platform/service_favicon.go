@@ -14,15 +14,18 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gabriel-vasile/mimetype"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tools/filesystem"
+	"github.com/pocketbase/pocketbase/tools/types"
 	"golang.org/x/net/html"
+	"golang.org/x/sync/singleflight"
 )
 
 // A web service's icon is the one its own site declares: a <link rel="icon"> on its home page,
@@ -32,10 +35,10 @@ import (
 const (
 	serviceIconMaxBytes = 256 << 10
 	serviceIconPageMax  = 512 << 10
-	// How often a service's icon is checked again, and how soon after a check that failed.
-	serviceIconRefresh = 12 * time.Hour
-	serviceIconRetry   = 30 * time.Minute
-	serviceIconTick    = 2 * time.Minute
+	// How long a fetched favicon is served before it is fetched again, and how long after a fetch
+	// that couldn't reach the service the next one waits.
+	serviceFaviconAge   = 24 * time.Hour
+	serviceFaviconRetry = 10 * time.Minute
 	// Candidates tried from a page before /favicon.ico.
 	serviceIconCandidates = 4
 )
@@ -282,115 +285,146 @@ func largestIconSize(sizes string) int {
 	return best
 }
 
-func (p *Platform) runServiceIcons(ctx context.Context) {
-	client := localEdgeClient()
-	timer := time.NewTimer(30 * time.Second)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-		p.refreshServiceIcons(ctx, client, time.Now())
-		timer.Reset(serviceIconTick)
-	}
+// favicons dedupes concurrent fetches of one service's favicon and remembers fetches that
+// couldn't reach their service, so a dashboard refresh doesn't fetch them again right away.
+type favicons struct {
+	client *http.Client // nil means the local edge
+	group  singleflight.Group
+	mu     sync.Mutex
+	failed map[string]time.Time
 }
 
-// refreshServiceIcons checks the icon of every web service with a running cell of its current
-// release that is due: never checked, on a new release, or not checked for serviceIconRefresh.
-func (p *Platform) refreshServiceIcons(ctx context.Context, client *http.Client, now time.Time) {
-	domain := configString(p.app, "services.domain")
-	if domain == "" {
-		return
-	}
-	services, err := p.app.FindAllRecords("services", dbx.HashExp{"type": "web"}, dbx.Not(dbx.HashExp{"release": ""}), dbx.Not(dbx.HashExp{"desired_state": "stopped"}))
+// serviceFavicon serves a web service's favicon to the namespace's readers, fetching it from
+// the service when the stored one is more than serviceFaviconAge old.
+func (p *Platform) serviceFavicon(e *core.RequestEvent) error {
+	svc, err := domainService(e, "readers")
 	if err != nil {
-		p.app.Logger().Error("listing services for icons", "error", err)
+		return err
+	}
+	key, err := p.favicon(e.Request.Context(), svc, time.Now())
+	if err != nil {
+		e.App.Logger().Warn("fetching service favicon", "service", svc.Id, "error", err)
+	}
+	if key == "" {
+		return e.NotFoundError("This service has no icon.", nil)
+	}
+	fsys, err := e.App.NewFilesystem()
+	if err != nil {
+		return err
+	}
+	defer fsys.Close()
+	e.Response.Header().Set("Cache-Control", "private, max-age=3600")
+	if err := fsys.Serve(e.Response, e.Request, key, path.Base(key)); err != nil {
+		return e.NotFoundError("This service has no icon.", nil)
+	}
+	return nil
+}
+
+// favicon is the storage key of svc's favicon, or "" when it has none. A stale or missing one
+// is fetched first; when the service can't be reached, the stored one is kept.
+func (p *Platform) favicon(ctx context.Context, svc *core.Record, now time.Time) (string, error) {
+	if svc.GetString("type") != "web" || svc.GetString("release") == "" {
+		return "", nil
+	}
+	if faviconFresh(svc, now) || p.faviconFailedRecently(svc.Id, now) {
+		return faviconKey(svc), nil
+	}
+	// The fetch outlives a dashboard that navigates away: other requests may be waiting on it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	key, err, _ := p.favicons.group.Do(svc.Id, func() (any, error) { return p.refetchFavicon(ctx, svc.Id, now) })
+	if err != nil {
+		return faviconKey(svc), err
+	}
+	return key.(string), nil
+}
+
+func faviconFresh(svc *core.Record, now time.Time) bool {
+	fetched := svc.GetDateTime("favicon_fetched_at").Time()
+	return !fetched.IsZero() && now.Sub(fetched) < serviceFaviconAge
+}
+
+func faviconKey(svc *core.Record) string {
+	if name := svc.GetString("favicon"); name != "" {
+		return svc.BaseFilesPath() + "/" + name
+	}
+	return ""
+}
+
+func (p *Platform) faviconFailedRecently(id string, now time.Time) bool {
+	p.favicons.mu.Lock()
+	defer p.favicons.mu.Unlock()
+	failed, ok := p.favicons.failed[id]
+	return ok && now.Sub(failed) < serviceFaviconRetry
+}
+
+func (p *Platform) setFaviconFailed(id string, now time.Time, failed bool) {
+	p.favicons.mu.Lock()
+	defer p.favicons.mu.Unlock()
+	if !failed {
+		delete(p.favicons.failed, id)
 		return
 	}
-	slugs := map[string]string{}
-	for _, svc := range services {
-		if ctx.Err() != nil {
-			return
-		}
-		existing, _ := p.app.FindFirstRecordByData("service_icons", "service", svc.Id)
-		if !serviceIconDue(existing, svc.GetString("release"), now) || !serviceRunningRelease(p.app, svc) {
-			continue
-		}
-		nsID := svc.GetString("namespace")
-		slug, ok := slugs[nsID]
-		if !ok {
-			if ns, err := p.app.FindRecordById("namespaces", nsID); err == nil {
-				slug = ns.GetString("slug")
-			}
-			slugs[nsID] = slug
-		}
-		if slug == "" {
-			continue
-		}
-		icon, err := fetchServiceIcon(ctx, client, serviceHost(svc.GetString("name"), slug, domain))
-		if err := p.saveServiceIcon(svc, existing, icon, err, now); err != nil && ctx.Err() == nil {
-			p.app.Logger().Warn("saving service icon", "service", svc.Id, "error", err)
-		}
+	if p.favicons.failed == nil {
+		p.favicons.failed = map[string]time.Time{}
 	}
+	p.favicons.failed[id] = now
 }
 
-func serviceIconDue(existing *core.Record, release string, now time.Time) bool {
-	if existing == nil {
-		return true
+func (p *Platform) refetchFavicon(ctx context.Context, id string, now time.Time) (string, error) {
+	// Read again: a fetch that just finished may have stored it.
+	svc, err := p.app.FindRecordById("services", id)
+	if err != nil {
+		return "", err
 	}
-	since := now.Sub(existing.GetDateTime("checked_at").Time())
-	checked := existing.GetString("release")
-	// A failed check leaves no release, so it waits serviceIconRetry. A deploy after a
-	// successful one is checked on the next pass.
-	return since >= serviceIconRefresh || checked != release && (checked != "" || since >= serviceIconRetry)
-}
+	if faviconFresh(svc, now) {
+		return faviconKey(svc), nil
+	}
+	domain := configString(p.app, "services.domain")
+	ns, err := p.app.FindRecordById("namespaces", svc.GetString("namespace"))
+	if domain == "" || err != nil {
+		return faviconKey(svc), err
+	}
+	client := p.favicons.client
+	if client == nil {
+		client = localEdgeClient()
+		defer client.CloseIdleConnections()
+	}
+	icon, err := fetchServiceIcon(ctx, client, serviceHost(svc.GetString("name"), ns.GetString("slug"), domain))
+	if err != nil {
+		p.setFaviconFailed(svc.Id, now, true)
+		if errors.Is(err, errIconUnreachable) {
+			return faviconKey(svc), nil
+		}
+		return faviconKey(svc), err
+	}
+	p.setFaviconFailed(svc.Id, now, false)
 
-func serviceRunningRelease(app core.App, svc *core.Record) bool {
-	cells, err := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "release": svc.GetString("release"), "desired_state": "running", "actual_state": "running"})
-	return err == nil && len(cells) > 0
-}
-
-// saveServiceIcon records a check. A check that couldn't reach the service keeps the stored
-// icon and is retried after serviceIconRetry; one that found no icon clears it.
-func (p *Platform) saveServiceIcon(svc, rec *core.Record, icon *serviceIcon, fetchErr error, now time.Time) error {
-	if rec == nil {
-		col, err := p.app.FindCollectionByNameOrId("service_icons")
-		if err != nil {
-			return err
-		}
-		rec = core.NewRecord(col)
-		rec.Set("service", svc.Id)
-		rec.Set("namespace", svc.GetString("namespace"))
+	fsys, err := p.app.NewFilesystem()
+	if err != nil {
+		return faviconKey(svc), err
 	}
-	rec.Set("checked_at", now)
-	if fetchErr != nil {
-		rec.Set("release", "")
-		if err := p.app.Save(rec); err != nil {
-			return err
-		}
-		if errors.Is(fetchErr, errIconUnreachable) {
-			return nil
-		}
-		return fetchErr
-	}
-	rec.Set("release", svc.GetString("release"))
-	switch {
-	case icon == nil:
-		rec.Set("icon", "")
-		rec.Set("digest", "")
-	default:
+	defer fsys.Close()
+	stored, name := svc.GetString("favicon"), ""
+	if icon != nil {
 		sum := sha256.Sum256(icon.data)
-		digest := hex.EncodeToString(sum[:])
-		if digest != rec.GetString("digest") || rec.GetString("icon") == "" {
-			file, err := filesystem.NewFileFromBytes(icon.data, "icon"+icon.ext)
-			if err != nil {
-				return err
+		// Named by its content, so an unchanged icon isn't stored again and a changed one gets a new URL.
+		name = "favicon_" + hex.EncodeToString(sum[:8]) + icon.ext
+		if name != stored {
+			if err := fsys.Upload(icon.data, svc.BaseFilesPath()+"/"+name); err != nil {
+				return faviconKey(svc), err
 			}
-			rec.Set("icon", file)
-			rec.Set("digest", digest)
 		}
 	}
-	return p.app.Save(rec)
+	// Straight to the database: saving the record would change its updated time and run its
+	// hooks, for a field nothing else reads.
+	fetched, _ := types.ParseDateTime(now)
+	if _, err := p.app.DB().Update(svc.Collection().Name, dbx.Params{"favicon": name, "favicon_fetched_at": fetched.String()}, dbx.HashExp{"id": svc.Id}).Execute(); err != nil {
+		return faviconKey(svc), err
+	}
+	if stored != "" && stored != name {
+		_ = fsys.Delete(svc.BaseFilesPath() + "/" + stored)
+	}
+	svc.Set("favicon", name)
+	return faviconKey(svc), nil
 }

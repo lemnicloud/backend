@@ -19,6 +19,9 @@ import (
 	"time"
 
 	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tests"
+	"github.com/pocketbase/pocketbase/tools/types"
 )
 
 func testPNG(t testing.TB, c color.Color) []byte {
@@ -129,18 +132,16 @@ func TestFetchServiceIcon(t *testing.T) {
 	}
 }
 
-func TestRefreshServiceIcons(t *testing.T) {
+func TestServiceFaviconOnDemand(t *testing.T) {
 	app := newApp(t)
 	p := &Platform{app: app}
 	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.test"})
 	svc, rel, _ := deployFixture(t, app, 1)
-	if err := setRelease(app, svc.Id, rel); err != nil {
-		t.Fatal(err)
-	}
 	pngData := testPNG(t, color.White)
 	var hosts []string
 	var down bool
-	client := iconServer(t, func(w http.ResponseWriter, r *http.Request) {
+	icon := pngData
+	p.favicons.client = iconServer(t, func(w http.ResponseWriter, r *http.Request) {
 		hosts = append(hosts, r.Host)
 		if down {
 			w.WriteHeader(http.StatusBadGateway)
@@ -150,73 +151,110 @@ func TestRefreshServiceIcons(t *testing.T) {
 			_, _ = io.WriteString(w, `<html><head><link rel="icon" href="/icon.png"></head></html>`)
 			return
 		}
-		_, _ = w.Write(pngData)
+		_, _ = w.Write(icon)
 	})
+	ctx := context.Background()
 	now := time.Now()
-
-	// No running cell yet: nothing is fetched.
-	p.refreshServiceIcons(context.Background(), client, now)
-	if len(hosts) != 0 {
-		t.Fatalf("fetched before a cell ran: %q", hosts)
+	load := func() *core.Record {
+		t.Helper()
+		s, err := app.FindRecordById("services", svc.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
 	}
-	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
-	setCellState(t, app, cells[0], "running", "100.96.1.3")
 
-	p.refreshServiceIcons(context.Background(), client, now)
-	if len(hosts) == 0 || hosts[0] != "hello.erin.apps.test" {
-		t.Fatalf("hosts = %q", hosts)
+	// Nothing is fetched before the service has a release.
+	if key, err := p.favicon(ctx, load(), now); key != "" || err != nil || len(hosts) != 0 {
+		t.Fatalf("before a release: %q, %v, hosts %q", key, err, hosts)
 	}
-	rec, err := app.FindFirstRecordByData("service_icons", "service", svc.Id)
-	if err != nil || rec.GetString("icon") == "" || rec.GetString("release") != rel.Id {
-		t.Fatalf("icon record = %v, %v", rec, err)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
 	}
-	stored := rec.GetString("icon")
+	before := load()
+	rev := revision(t, app)
 
-	// Not due again until the refresh interval, and an unchanged icon keeps its file.
+	key, err := p.favicon(ctx, before, now)
+	if err != nil || key == "" || len(hosts) == 0 || hosts[0] != "hello.erin.apps.test" {
+		t.Fatalf("first fetch: %q, %v, hosts %q", key, err, hosts)
+	}
+	after := load()
+	if after.GetString("favicon") == "" || after.GetDateTime("favicon_fetched_at").IsZero() {
+		t.Fatalf("not stored: %v", after.FieldsData())
+	}
+	if !after.GetDateTime("updated").Time().Equal(before.GetDateTime("updated").Time()) || revision(t, app) != rev {
+		t.Fatal("storing the favicon changed the service's updated time or the config revision")
+	}
+	fsys, _ := app.NewFilesystem()
+	defer fsys.Close()
+	if ok, _ := fsys.Exists(key); !ok {
+		t.Fatalf("file %s not stored", key)
+	}
+
+	// Served from storage for a day.
 	hosts = nil
-	p.refreshServiceIcons(context.Background(), client, now.Add(time.Hour))
-	if len(hosts) != 0 {
-		t.Fatalf("checked again too soon: %q", hosts)
-	}
-	p.refreshServiceIcons(context.Background(), client, now.Add(serviceIconRefresh))
-	rec, _ = app.FindRecordById("service_icons", rec.Id)
-	if len(hosts) == 0 || rec.GetString("icon") != stored {
-		t.Fatalf("refresh: hosts %q, icon %q, want %q", hosts, rec.GetString("icon"), stored)
+	if again, _ := p.favicon(ctx, after, now.Add(23*time.Hour)); again != key || len(hosts) != 0 {
+		t.Fatalf("within a day: %q, hosts %q", again, hosts)
 	}
 
-	// An unreachable service keeps its icon and is retried later.
+	// An unreachable service keeps its favicon, and isn't asked again right away.
 	down = true
-	hosts = nil
-	later := now.Add(2 * serviceIconRefresh)
-	p.refreshServiceIcons(context.Background(), client, later)
-	rec, _ = app.FindRecordById("service_icons", rec.Id)
-	if len(hosts) == 0 || rec.GetString("icon") != stored || rec.GetString("release") != "" {
-		t.Fatalf("unreachable: hosts %q, record %v", hosts, rec.FieldsData())
+	stale := now.Add(25 * time.Hour)
+	if again, err := p.favicon(ctx, after, stale); again != key || err != nil || len(hosts) == 0 {
+		t.Fatalf("unreachable: %q, %v, hosts %q", again, err, hosts)
 	}
 	hosts = nil
-	p.refreshServiceIcons(context.Background(), client, later.Add(serviceIconRetry/2))
-	if len(hosts) != 0 {
+	if _, _ = p.favicon(ctx, load(), stale.Add(time.Minute)); len(hosts) != 0 {
 		t.Fatalf("retried too soon: %q", hosts)
 	}
-	p.refreshServiceIcons(context.Background(), client, later.Add(serviceIconRetry))
-	if len(hosts) == 0 {
-		t.Fatal("did not retry")
+
+	// A changed icon replaces the old file.
+	down = false
+	icon = testPNG(t, color.Black)
+	changed, err := p.favicon(ctx, load(), stale.Add(serviceFaviconRetry))
+	if err != nil || changed == key || changed == "" {
+		t.Fatalf("changed icon: %q, %v", changed, err)
+	}
+	if ok, _ := fsys.Exists(key); ok {
+		t.Fatal("old favicon file left behind")
 	}
 }
 
-func TestServiceIconsReadableByNamespace(t *testing.T) {
+func TestServiceFaviconEndpoint(t *testing.T) {
 	app := newApp(t)
-	svc, _, _ := deployFixture(t, app, 1)
-	col, _ := app.FindCollectionByNameOrId("service_icons")
-	if col.ListRule == nil || *col.ListRule != `namespace.readers.id ?= @request.auth.id` || col.CreateRule != nil || col.UpdateRule != nil || col.DeleteRule != nil {
-		t.Fatalf("rules: list %v create %v update %v delete %v", col.ListRule, col.CreateRule, col.UpdateRule, col.DeleteRule)
-	}
-	// Deleting the service removes its icon.
-	rec := mustCreate(t, app, "service_icons", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace")})
-	if err := app.Delete(svc); err != nil {
+	svc, rel, _ := deployFixture(t, app, 1)
+	if err := setRelease(app, svc.Id, rel); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.FindRecordById("service_icons", rec.Id); err == nil {
-		t.Fatal("icon outlived its service")
+	newUser(t, app, "mallory")
+	pngData := testPNG(t, color.White)
+	// A favicon fetched just now is served without asking the service.
+	fsys, _ := app.NewFilesystem()
+	if err := fsys.Upload(pngData, svc.BaseFilesPath()+"/favicon_test.png"); err != nil {
+		t.Fatal(err)
+	}
+	fsys.Close()
+	fetched, _ := types.ParseDateTime(time.Now())
+	if _, err := app.DB().Update("services", dbx.Params{"favicon": "favicon_test.png", "favicon_fetched_at": fetched.String()}, dbx.HashExp{"id": svc.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	owner, outsider := userToken(t, app, "erin"), userToken(t, app, "mallory")
+	url := "/api/services/" + svc.Id + "/favicon"
+	reuse := func(testing.TB) *tests.TestApp { return app }
+	for _, s := range []tests.ApiScenario{
+		{Name: "a reader gets the favicon", Method: http.MethodGet, URL: url, Headers: map[string]string{"Authorization": owner}, ExpectedStatus: 200, ExpectedContent: []string{string(pngData[1:4])}},
+		{Name: "an outsider can't", Method: http.MethodGet, URL: url, Headers: map[string]string{"Authorization": outsider}, ExpectedStatus: 404, ExpectedContent: []string{`"data":{}`}},
+		{Name: "nor can a guest", Method: http.MethodGet, URL: url, ExpectedStatus: 401, ExpectedContent: []string{`"data":{}`}},
+	} {
+		s.TestAppFactory = reuse
+		s.DisableTestAppCleanup = true
+		s.Test(t)
+	}
+
+	// Hidden from the services collection API.
+	rec, _ := app.FindRecordById("services", svc.Id)
+	raw, _ := rec.MarshalJSON()
+	if strings.Contains(string(raw), "favicon") {
+		t.Fatalf("favicon fields exposed: %s", raw)
 	}
 }

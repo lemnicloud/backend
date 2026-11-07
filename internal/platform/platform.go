@@ -37,6 +37,8 @@ type Platform struct {
 	// One lock and last setup time per namespace's Grafana org.
 	monitoringMu    sync.Mutex
 	monitoringSetup map[string]*grafanaSetup
+
+	favicons favicons
 }
 
 // Register binds every hook and route to app.
@@ -85,6 +87,7 @@ func Register(app core.App) *Platform {
 		p.bindSecretRoutes(se)
 		se.Router.POST("/api/services/{id}/deploy", requireApproved(p.deploy)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/deployed-source", p.deployedSource).Bind(apis.RequireAuth("users"))
+		se.Router.GET("/api/services/{id}/favicon", p.serviceFavicon).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/releases/{release}/build-log", p.releaseBuildLog).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/domains", requireApproved(p.createDomain)).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/domains/{domain}/verification", requireApproved(p.setDomainVerification)).Bind(apis.RequireAuth("users"))
@@ -118,8 +121,6 @@ func Register(app core.App) *Platform {
 		ctx, cancel := context.WithCancel(context.Background())
 		domainDone := make(chan struct{})
 		go func() { defer close(domainDone); p.runDomainChecks(ctx) }()
-		iconsDone := make(chan struct{})
-		go func() { defer close(iconsDone); p.runServiceIcons(ctx) }()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -140,7 +141,6 @@ func Register(app core.App) *Platform {
 			// Cancellation alone doesn't stop an in-flight reconciliation.
 			<-done
 			<-domainDone
-			<-iconsDone
 			return te.Next()
 		})
 
