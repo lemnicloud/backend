@@ -1581,7 +1581,7 @@ func TestEditorSourceDeploy(t *testing.T) {
 		t.Fatalf("release: %v, %v", releases, err)
 	}
 	rel := releases[0]
-	if rel.GetString("source_filename") != "server.js" || rel.GetString("source_code") != "console.log('hello')\n" || rel.GetString("ref") != "server.js" {
+	if rel.GetString("source_filename") != "server.js" || plainField(t, app, "releases", rel.Id, "source_code") != "console.log('hello')\n" || rel.GetString("ref") != "server.js" {
 		t.Fatalf("editor source was not snapshotted: %v", rel.FieldsData())
 	}
 	svc.Set("release", rel.Id)
@@ -2370,7 +2370,7 @@ func TestApplications(t *testing.T) {
 	db := mustCreate(t, app, "services", map[string]any{"namespace": ns, "name": "pgdb", "type": "web", "runtime": pg.Id, "tier": tier.Id,
 		"entrypoint": "rm -rf /", "repo_url": "https://git.example.com/x.git", "build_script": "make"})
 	db, _ = app.FindRecordById("services", db.Id)
-	if db.GetString("entrypoint") != "/usr/local/bin/angel-postgres" || db.GetString("repo_url") != "" || db.GetString("build_script") != "" ||
+	if db.GetString("entrypoint") != "/usr/local/bin/angel-postgres" || plainField(t, app, "services", db.Id, "repo_url") != "" || db.GetString("build_script") != "" ||
 		db.GetInt("port") != 5432 || db.GetString("type") != "private" {
 		t.Fatalf("application service = %v", db.FieldsData())
 	}

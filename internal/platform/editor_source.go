@@ -36,6 +36,10 @@ func (p *Platform) deployedSource(e *core.RequestEvent) error {
 			source = rel
 		}
 	}
-	out["source_code"] = source.GetString("source_code")
+	code, err := sealedValue(e.App, source, "source_code")
+	if err != nil {
+		return err
+	}
+	out["source_code"] = code
 	return e.JSON(http.StatusOK, out)
 }

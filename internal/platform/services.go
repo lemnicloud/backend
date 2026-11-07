@@ -54,6 +54,9 @@ func (p *Platform) bindServices() {
 
 	p.app.OnRecordValidate("services").BindFunc(func(e *core.RecordEvent) error {
 		r := e.Record
+		if err := loadSealedFields(e.App, r); err != nil {
+			return err
+		}
 		setDefault(r, "desired_state", "running")
 		// An application brings its own command and has no repository; its port defaults to
 		// the application's, and whether that port is private is the application's call.
@@ -78,6 +81,12 @@ func (p *Platform) bindServices() {
 		}
 		if !r.IsNew() && r.Original().GetString("namespace") != r.GetString("namespace") {
 			return validation.Errors{"namespace": validation.NewError("validation_immutable", "A service can't change namespace yet.")}
+		}
+		if len(r.GetString("repo_url")) > 2048 {
+			return validation.Errors{"repo_url": validation.NewError("validation_max_text_constraint", "Must be at most 2048 characters.")}
+		}
+		if len(r.GetString("source_code")) > 512000 {
+			return validation.Errors{"source_code": validation.NewError("validation_max_text_constraint", "Must be at most 512 KB.")}
 		}
 		if !isApp {
 			editor := r.GetString("source_filename") != "" || r.GetString("source_code") != ""
@@ -217,7 +226,7 @@ func hasPort(serviceType string) bool {
 }
 
 // Fields on services that only the backend writes.
-var backendFields = []string{"release", "env_version"}
+var backendFields = []string{"release", "env_version", "repo_url_sealed", "source_code_sealed"}
 
 func setDefault(r *core.Record, field, value string) {
 	if r.GetString(field) == "" {

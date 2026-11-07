@@ -217,3 +217,44 @@ func OpenEnv(aead cipher.AEAD, namespaceID, serviceID, key, sealed string) (stri
 	value, err := Open(aead, body, envAdditional(namespaceID, serviceID, key))
 	return string(value), err
 }
+
+// DataCipher returns the cipher for a namespace's stored fields: S3 secret keys, repository
+// URLs and editor source code.
+func DataCipher(dataDir, namespaceID, wrapped string) (cipher.AEAD, error) {
+	key, err := namespaceDerived(dataDir, namespaceID, wrapped, "angelcloud/data/v1")
+	if err != nil {
+		return nil, err
+	}
+	return NewGCM(key)
+}
+
+// The additional data ties a value to its field and record, so it can't be moved to another.
+func fieldAdditional(namespaceID, collection, recordID, field string) []byte {
+	return []byte(namespaceID + "/" + collection + "/" + recordID + "/" + field)
+}
+
+// SealField encrypts one stored field's value. An empty value stays empty, so "not set" is
+// still visible without a key.
+func SealField(aead cipher.AEAD, namespaceID, collection, recordID, field, value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	sealed, err := Seal(aead, []byte(value), fieldAdditional(namespaceID, collection, recordID, field))
+	if err != nil {
+		return "", err
+	}
+	return envPrefix + sealed, nil
+}
+
+// OpenField reverses SealField.
+func OpenField(aead cipher.AEAD, namespaceID, collection, recordID, field, sealed string) (string, error) {
+	if sealed == "" {
+		return "", nil
+	}
+	body, ok := strings.CutPrefix(sealed, envPrefix)
+	if !ok {
+		return "", errors.New("unknown ciphertext format")
+	}
+	value, err := Open(aead, body, fieldAdditional(namespaceID, collection, recordID, field))
+	return string(value), err
+}

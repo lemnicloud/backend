@@ -333,7 +333,7 @@ func TestPruneReleases(t *testing.T) {
 	}
 	rels, _ := app.FindAllRecords("releases", dbx.HashExp{"service": svc.Id})
 	for _, r := range rels {
-		if has := r.GetString("source_code") != ""; has != (r.Id == newest.Id) {
+		if has := plainField(t, app, "releases", r.Id, "source_code") != ""; has != (r.Id == newest.Id) {
 			t.Errorf("release %d source kept = %v", r.GetInt("version"), has)
 		}
 	}
@@ -363,8 +363,8 @@ func TestEnvReleaseSharesTreeSource(t *testing.T) {
 	}
 	svc, _ = app.FindRecordById("services", svc.Id)
 	current, _ := app.FindRecordById("releases", svc.GetString("release"))
-	if current.Id == rel.Id || current.GetString("source_code") != "" {
-		t.Fatalf("env release copied the source: %q", current.GetString("source_code"))
+	if current.Id == rel.Id || plainField(t, app, "releases", current.Id, "source_code") != "" {
+		t.Fatalf("env release copied the source")
 	}
 	srv := serveApp(t, app)
 	res := jsonRequest(t, srv.URL, "GET", "/api/services/"+svc.Id+"/deployed-source", userToken(t, app, "erin"), "")

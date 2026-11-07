@@ -109,16 +109,24 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 			if ns, err := tx.FindRecordById("namespaces", svc.GetString("namespace")); err == nil {
 				account = ns.GetInt("logs_account_id")
 			}
+			repoURL, err := sealedValue(tx, svc, "repo_url")
+			if err != nil {
+				return err
+			}
+			source, err := sealedValue(tx, r, "source_code")
+			if err != nil {
+				return err
+			}
 			release := api.Release{
 				ID:             r.Id,
 				ServiceID:      svc.Id,
 				ServiceName:    svc.GetString("name"),
 				NamespaceID:    svc.GetString("namespace"),
 				LogAccountID:   account,
-				RepoURL:        svc.GetString("repo_url"),
+				RepoURL:        repoURL,
 				Ref:            r.GetString("ref"),
 				SourceFilename: r.GetString("source_filename"),
-				SourceCode:     r.GetString("source_code"),
+				SourceCode:     source,
 				Status:         r.GetString("status"),
 				KeepPaths:      keep,
 			}

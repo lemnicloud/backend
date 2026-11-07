@@ -129,7 +129,12 @@ func (p *Platform) storageSecret(accessKeyID string) (cachedStorageKey, bool) {
 	if err != nil {
 		return cachedStorageKey{}, false
 	}
-	k := cachedStorageKey{id: accessKeyID, namespace: row.GetString("namespace"), secret: row.GetString("secret")}
+	secret, err := sealedValue(p.app, row, "secret")
+	if err != nil {
+		p.app.Logger().Error("reading an S3 key", "key", row.Id, "error", err)
+		return cachedStorageKey{}, false
+	}
+	k := cachedStorageKey{id: accessKeyID, namespace: row.GetString("namespace"), secret: secret}
 	p.storageKeys.put(k)
 	return k, true
 }

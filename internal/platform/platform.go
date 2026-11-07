@@ -43,6 +43,7 @@ type Platform struct {
 func Register(app core.App) *Platform {
 	p := &Platform{app: app, notifier: newNotifier(), edgeNotifier: newNotifier(), shells: newShellHub(), files: newFileHub()}
 
+	p.bindSealedFields() // before anything else that sees a record being written
 	p.bindRevision()
 	p.bindNames()
 	p.bindNamespaces()

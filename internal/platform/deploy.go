@@ -82,6 +82,10 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 		if appName != "" {
 			dataset = "none" // an application has no checkout
 		}
+		source, err := sealedValue(tx, svc, "source_code")
+		if err != nil {
+			return err
+		}
 		rel, err := newRecord(tx, "releases", map[string]any{
 			"service":         svc.Id,
 			"namespace":       svc.GetString("namespace"),
@@ -91,7 +95,7 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 			"entrypoint":      svc.GetString("entrypoint"),
 			"build_script":    svc.GetString("build_script"),
 			"source_filename": svc.GetString("source_filename"),
-			"source_code":     svc.GetString("source_code"),
+			"source_code":     source,
 			"port":            svc.GetInt("port"),
 			"status":          status,
 			"runner":          runner.Id,
@@ -264,7 +268,7 @@ func pruneReleases(app core.App, serviceID string) error {
 			}
 			continue
 		}
-		if rel.GetString("source_code") != "" {
+		if rel.GetString("source_code_sealed") != "" {
 			rel.Set("source_code", "")
 			if err := app.Save(rel); err != nil {
 				return err
