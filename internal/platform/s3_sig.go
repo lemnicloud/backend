@@ -107,7 +107,7 @@ func (s sigV4) canonical(r *http.Request) string {
 	if s.presigned {
 		query.Del("X-Amz-Signature")
 	}
-	return r.Method + "\n" + canonicalPath(r.URL.Path) + "\n" + canonicalQuery(query) + "\n" + b.String() + "\n" + strings.Join(headers, ";") + "\n" + s.payloadHash
+	return r.Method + "\n" + canonicalPath(r.URL.EscapedPath()) + "\n" + canonicalQuery(query) + "\n" + b.String() + "\n" + strings.Join(headers, ";") + "\n" + s.payloadHash
 }
 
 func headerValue(r *http.Request, name string) string {
@@ -119,13 +119,19 @@ func headerValue(r *http.Request, name string) string {
 	return r.Header.Get(name)
 }
 
-func canonicalPath(p string) string {
-	if p == "" {
-		p = "/"
+// canonicalPath takes the escaped request path and encodes each segment the way SigV4 does:
+// every byte except A-Z, a-z, 0-9, '-', '_', '.' and '~'. Segments are split before decoding,
+// so an encoded slash (%2F) stays inside its segment.
+func canonicalPath(escaped string) string {
+	if escaped == "" {
+		escaped = "/"
 	}
-	parts := strings.Split(p, "/")
+	parts := strings.Split(escaped, "/")
 	for i, part := range parts {
-		parts[i] = url.PathEscape(part)
+		if decoded, err := url.PathUnescape(part); err == nil {
+			part = decoded
+		}
+		parts[i] = awsEscape(part)
 	}
 	return strings.Join(parts, "/")
 }

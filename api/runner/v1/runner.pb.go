@@ -4313,9 +4313,12 @@ func (*TransferRunner_Result) isTransferRunner_Body() {}
 func (*TransferRunner_Header) isTransferRunner_Body() {}
 
 type TransferHeader struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Size          int64                  `protobuf:"varint,1,opt,name=size,proto3" json:"size,omitempty"`
-	Etag          string                 `protobuf:"bytes,2,opt,name=etag,proto3" json:"etag,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Bytes this transfer sends: the requested range, or the whole file.
+	Size int64  `protobuf:"varint,1,opt,name=size,proto3" json:"size,omitempty"`
+	Etag string `protobuf:"bytes,2,opt,name=etag,proto3" json:"etag,omitempty"`
+	// The whole file's size, for Content-Range. Unset from runners built before it existed.
+	Total         *int64 `protobuf:"varint,3,opt,name=total,proto3,oneof" json:"total,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4362,6 +4365,13 @@ func (x *TransferHeader) GetEtag() string {
 		return x.Etag
 	}
 	return ""
+}
+
+func (x *TransferHeader) GetTotal() int64 {
+	if x != nil && x.Total != nil {
+		return *x.Total
+	}
+	return 0
 }
 
 type TransferBackend struct {
@@ -5690,10 +5700,12 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x03end\x18\x03 \x01(\v2!.angelcloud.runner.v1.TransferEndH\x00R\x03end\x12>\n" +
 	"\x06result\x18\x04 \x01(\v2$.angelcloud.runner.v1.TransferResultH\x00R\x06result\x12>\n" +
 	"\x06header\x18\x05 \x01(\v2$.angelcloud.runner.v1.TransferHeaderH\x00R\x06headerB\x06\n" +
-	"\x04body\"8\n" +
+	"\x04body\"]\n" +
 	"\x0eTransferHeader\x12\x12\n" +
 	"\x04size\x18\x01 \x01(\x03R\x04size\x12\x12\n" +
-	"\x04etag\x18\x02 \x01(\tR\x04etag\"\x93\x02\n" +
+	"\x04etag\x18\x02 \x01(\tR\x04etag\x12\x19\n" +
+	"\x05total\x18\x03 \x01(\x03H\x00R\x05total\x88\x01\x01B\b\n" +
+	"\x06_total\"\x93\x02\n" +
 	"\x0fTransferBackend\x12D\n" +
 	"\battached\x18\x01 \x01(\v2&.angelcloud.runner.v1.TransferAttachedH\x00R\battached\x12;\n" +
 	"\x05chunk\x18\x02 \x01(\v2#.angelcloud.runner.v1.TransferChunkH\x00R\x05chunk\x125\n" +
@@ -6050,6 +6062,7 @@ func file_api_runner_v1_runner_proto_init() {
 		(*TransferRunner_Result)(nil),
 		(*TransferRunner_Header)(nil),
 	}
+	file_api_runner_v1_runner_proto_msgTypes[41].OneofWrappers = []any{}
 	file_api_runner_v1_runner_proto_msgTypes[42].OneofWrappers = []any{
 		(*TransferBackend_Attached)(nil),
 		(*TransferBackend_Chunk)(nil),

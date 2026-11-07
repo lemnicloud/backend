@@ -189,7 +189,7 @@ func (p *Platform) s3Object(e *core.RequestEvent, volume *core.Record, key, acto
 	case q.Get("uploadId") != "" && q.Get("partNumber") != "" && e.Request.Method == http.MethodPut:
 		n, _ := strconv.Atoi(q.Get("partNumber"))
 		req := api.FileRequest{Op: "part", UploadID: q.Get("uploadId"), PartNumber: n, Path: key}
-		if src := q.Get("x-amz-copy-source"); src != "" {
+		if src := e.Request.Header.Get("X-Amz-Copy-Source"); src != "" {
 			return p.s3CopyPart(e, volume, actor, req, src)
 		}
 		return p.s3Upload(e, volume, actor, req)
@@ -251,8 +251,10 @@ func (p *Platform) s3Object(e *core.RequestEvent, volume *core.Record, key, acto
 			return p.s3Copy(e, volume, actor, key, src)
 		}
 		if key == "" {
-			e.Response.WriteHeader(200)
-			return nil
+			if e.Request.URL.RawQuery != "" {
+				return s3Error(e, 501, "NotImplemented", "Bucket configuration is not supported.")
+			}
+			return s3Error(e, 409, "BucketAlreadyOwnedByYou", "Buckets are created in the console.")
 		}
 		return p.s3Upload(e, volume, actor, api.FileRequest{Op: "upload", Path: key, Replace: true, Parents: true})
 	case http.MethodDelete:
@@ -268,11 +270,25 @@ func (p *Platform) s3Object(e *core.RequestEvent, volume *core.Record, key, acto
 	}
 }
 
+// s3List answers ListObjects (V1, paged by marker) and ListObjectsV2 (list-type=2, paged by
+// continuation-token or start-after). The runner's cursor is the last key returned, so both
+// styles map onto it.
 func (p *Platform) s3List(e *core.RequestEvent, volume *core.Record) error {
 	q := e.Request.URL.Query()
-	maxKeys, _ := strconv.Atoi(q.Get("max-keys"))
+	v2 := q.Get("list-type") == "2"
+	maxKeys, err := strconv.Atoi(q.Get("max-keys"))
+	if err != nil || maxKeys <= 0 || maxKeys > 1000 {
+		maxKeys = 1000
+	}
+	cursor := q.Get("marker")
+	if v2 {
+		cursor = q.Get("continuation-token")
+		if cursor == "" {
+			cursor = q.Get("start-after")
+		}
+	}
 	resp, err := p.callVolume(e.Request.Context(), volume, "", api.FileRequest{
-		Op: "list", Prefix: q.Get("prefix"), Delimiter: q.Get("delimiter"), MaxKeys: maxKeys, Cursor: q.Get("continuation-token"), Recursive: q.Get("delimiter") == "",
+		Op: "list", Prefix: q.Get("prefix"), Delimiter: q.Get("delimiter"), MaxKeys: maxKeys, Cursor: cursor, Recursive: q.Get("delimiter") == "",
 	}, nil)
 	if err != nil {
 		return s3Status(e, err)
@@ -291,12 +307,28 @@ func (p *Platform) s3List(e *core.RequestEvent, volume *core.Record) error {
 	out := struct {
 		XMLName               xml.Name  `xml:"ListBucketResult"`
 		Name                  string    `xml:"Name"`
+		Prefix                string    `xml:"Prefix"`
+		Delimiter             string    `xml:"Delimiter,omitempty"`
+		MaxKeys               int       `xml:"MaxKeys"`
+		Marker                *string   `xml:"Marker"`
+		NextMarker            string    `xml:"NextMarker,omitempty"`
+		ContinuationToken     string    `xml:"ContinuationToken,omitempty"`
+		StartAfter            string    `xml:"StartAfter,omitempty"`
+		NextContinuationToken string    `xml:"NextContinuationToken,omitempty"`
+		KeyCount              *int      `xml:"KeyCount"`
+		IsTruncated           bool      `xml:"IsTruncated"`
 		Contents              []content `xml:"Contents"`
 		CommonPrefixes        []prefix  `xml:"CommonPrefixes"`
-		IsTruncated           bool      `xml:"IsTruncated"`
-		NextContinuationToken string    `xml:"NextContinuationToken,omitempty"`
-		KeyCount              int       `xml:"KeyCount"`
-	}{Name: volume.GetString("name"), IsTruncated: resp.Next != "", NextContinuationToken: resp.Next}
+	}{Name: volume.GetString("name"), Prefix: q.Get("prefix"), Delimiter: q.Get("delimiter"), MaxKeys: maxKeys, IsTruncated: resp.Next != ""}
+	if v2 {
+		out.ContinuationToken = q.Get("continuation-token")
+		out.StartAfter = q.Get("start-after")
+		out.NextContinuationToken = resp.Next
+	} else {
+		marker := q.Get("marker")
+		out.Marker = &marker
+		out.NextMarker = resp.Next
+	}
 	for _, item := range resp.Entries {
 		if item.Type == "prefix" {
 			out.CommonPrefixes = append(out.CommonPrefixes, prefix{Prefix: item.Name})
@@ -304,7 +336,10 @@ func (p *Platform) s3List(e *core.RequestEvent, volume *core.Record) error {
 		}
 		out.Contents = append(out.Contents, content{Key: item.Name, Size: item.Size, LastModified: item.Modified.UTC().Format(time.RFC3339)})
 	}
-	out.KeyCount = len(out.Contents) + len(out.CommonPrefixes)
+	if v2 {
+		count := len(out.Contents) + len(out.CommonPrefixes)
+		out.KeyCount = &count
+	}
 	return writeXML(e, out)
 }
 
@@ -329,10 +364,29 @@ func (p *Platform) s3Head(e *core.RequestEvent, volume *core.Record, actor, key 
 
 func (p *Platform) s3Get(e *core.RequestEvent, volume *core.Record, actor, key string) error {
 	req := api.FileRequest{Op: "download", Path: key}
-	if start, length, ok := parseRange(e.Request.Header.Get("Range")); ok {
-		req.Offset, req.Length = start, length
+	rng, ranged := parseRange(e.Request.Header.Get("Range"))
+	if ranged && rng.suffix {
+		// The last N bytes: the runner takes an offset, so find the size first.
+		resp, err := p.callVolume(e.Request.Context(), volume, actor, api.FileRequest{Op: "stat", Path: key}, nil)
+		if err != nil {
+			return s3Status(e, err)
+		}
+		if resp.Status >= 400 || resp.Content != "file" {
+			if resp.Status < 400 {
+				resp.Status = 404
+			}
+			return s3FromFile(e, resp)
+		}
+		if rng.length == 0 || resp.Size == 0 {
+			return s3InvalidRange(e, resp.Size)
+		}
+		rng.start = max(resp.Size-rng.length, 0)
+		rng.length = resp.Size - rng.start
 	}
-	return p.s3Download(e, volume, actor, req)
+	if ranged {
+		req.Offset, req.Length = rng.start, rng.length
+	}
+	return p.s3Download(e, volume, actor, req, ranged)
 }
 
 func (p *Platform) s3Upload(e *core.RequestEvent, volume *core.Record, actor string, req api.FileRequest) error {
@@ -401,7 +455,15 @@ func (p *Platform) s3CopyPart(e *core.RequestEvent, volume *core.Record, actor s
 	if source == nil {
 		return s3Error(e, 404, "NoSuchBucket", "The specified bucket does not exist.")
 	}
-	start, length, _ := parseRange(e.Request.Header.Get("X-Amz-Copy-Source-Range"))
+	var start, length int64
+	if h := e.Request.Header.Get("X-Amz-Copy-Source-Range"); h != "" {
+		// S3 takes only an explicit first-last range here.
+		rng, ok := parseRange(h)
+		if !ok || rng.suffix || rng.length == 0 {
+			return s3Error(e, 400, "InvalidArgument", "The x-amz-copy-source-range value must be of the form bytes=first-last.")
+		}
+		start, length = rng.start, rng.length
+	}
 	part := api.FileRequest{Op: "part-copy", Path: srcKey, Destination: req.Path, UploadID: req.UploadID, PartNumber: req.PartNumber, DestinationVolume: source.Id, Offset: start, Length: length}
 	if source.Id == volume.Id {
 		part.DestinationVolume = ""
@@ -439,6 +501,7 @@ func (p *Platform) s3Complete(e *core.RequestEvent, volume *core.Record, actor, 
 
 func (p *Platform) s3DeleteMany(e *core.RequestEvent, volume *core.Record, actor string) error {
 	var body struct {
+		Quiet   bool `xml:"Quiet"`
 		Objects []struct {
 			Key string `xml:"Key"`
 		} `xml:"Object"`
@@ -456,12 +519,25 @@ func (p *Platform) s3DeleteMany(e *core.RequestEvent, volume *core.Record, actor
 			Code    string `xml:"Code"`
 			Message string `xml:"Message"`
 		}
+		type deleted struct {
+			Key string `xml:"Key"`
+		}
 		out := struct {
 			XMLName xml.Name  `xml:"DeleteResult"`
+			Deleted []deleted `xml:"Deleted"`
 			Errors  []errItem `xml:"Error"`
 		}{}
+		failed := make(map[string]bool, len(resp.Entries))
 		for _, item := range resp.Entries {
+			failed[item.Name] = true
 			out.Errors = append(out.Errors, errItem{Key: item.Name, Code: "InternalError", Message: item.Type})
+		}
+		if !body.Quiet {
+			for _, key := range paths {
+				if !failed[key] {
+					out.Deleted = append(out.Deleted, deleted{Key: key})
+				}
+			}
 		}
 		return writeXML(e, out)
 	})
@@ -527,7 +603,7 @@ func (p *Platform) callVolume(ctx context.Context, volume *core.Record, actor st
 	return p.waitFileResult(ctx, op)
 }
 
-func (p *Platform) s3Download(e *core.RequestEvent, volume *core.Record, actor string, req api.FileRequest) error {
+func (p *Platform) s3Download(e *core.RequestEvent, volume *core.Record, actor string, req api.FileRequest, ranged bool) error {
 	ctx := e.Request.Context()
 	op, err := p.stageVolumeOp(volume, actor, req)
 	if err != nil {
@@ -577,6 +653,10 @@ func (p *Platform) s3Download(e *core.RequestEvent, volume *core.Record, actor s
 			return s3FromFile(e, transferResponse(res))
 		}
 		if hdr := msg.GetHeader(); hdr != nil {
+			if ranged && hdr.Total != nil && req.Offset >= hdr.GetTotal() {
+				p.cancelFile(op)
+				return s3InvalidRange(e, hdr.GetTotal())
+			}
 			header = true
 			e.Response.Header().Set("Accept-Ranges", "bytes")
 			e.Response.Header().Set("Content-Length", strconv.FormatInt(hdr.GetSize(), 10))
@@ -584,7 +664,10 @@ func (p *Platform) s3Download(e *core.RequestEvent, volume *core.Record, actor s
 			if hdr.GetEtag() != "" {
 				e.Response.Header().Set("ETag", `"`+hdr.GetEtag()+`"`)
 			}
-			if req.Offset > 0 || req.Length > 0 {
+			if ranged {
+				if hdr.Total != nil {
+					e.Response.Header().Set("Content-Range", "bytes "+strconv.FormatInt(req.Offset, 10)+"-"+strconv.FormatInt(req.Offset+hdr.GetSize()-1, 10)+"/"+strconv.FormatInt(hdr.GetTotal(), 10))
+				}
 				e.Response.WriteHeader(206)
 			} else {
 				e.Response.WriteHeader(200)
@@ -604,24 +687,48 @@ func (p *Platform) s3Download(e *core.RequestEvent, volume *core.Record, actor s
 	}
 }
 
-func parseRange(h string) (start, length int64, ok bool) {
-	h = strings.TrimPrefix(h, "bytes=")
+// byteRange is one Range header. With suffix set, length is the count of trailing bytes and
+// start is not known yet. Otherwise length 0 means through the end of the file.
+type byteRange struct {
+	start, length int64
+	suffix        bool
+}
+
+// parseRange reads a single "bytes=" range. Anything else, including several ranges, is
+// ignored and the whole object is sent, as S3 does.
+func parseRange(h string) (byteRange, bool) {
+	h, found := strings.CutPrefix(strings.TrimSpace(h), "bytes=")
+	if !found {
+		return byteRange{}, false
+	}
 	left, right, found := strings.Cut(h, "-")
-	if !found || left == "" {
-		return 0, 0, false
+	if !found {
+		return byteRange{}, false
+	}
+	if left == "" {
+		n, err := strconv.ParseInt(right, 10, 64)
+		if err != nil || n < 0 {
+			return byteRange{}, false
+		}
+		return byteRange{length: n, suffix: true}, true
 	}
 	start, err := strconv.ParseInt(left, 10, 64)
 	if err != nil || start < 0 {
-		return 0, 0, false
+		return byteRange{}, false
 	}
 	if right == "" {
-		return start, 0, true
+		return byteRange{start: start}, true
 	}
 	end, err := strconv.ParseInt(right, 10, 64)
 	if err != nil || end < start {
-		return 0, 0, false
+		return byteRange{}, false
 	}
-	return start, end - start + 1, true
+	return byteRange{start: start, length: end - start + 1}, true
+}
+
+func s3InvalidRange(e *core.RequestEvent, size int64) error {
+	e.Response.Header().Set("Content-Range", "bytes */"+strconv.FormatInt(size, 10))
+	return s3Error(e, 416, "InvalidRange", "The requested range is not satisfiable.")
 }
 
 func s3Error(e *core.RequestEvent, status int, code, message string) error {

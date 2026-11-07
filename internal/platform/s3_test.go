@@ -116,6 +116,7 @@ func TestS3(t *testing.T) {
 	}
 
 	host := ns.GetString("slug") + ".s3.test"
+	var lastHeader http.Header
 	call := func(method, path, body string, sign bool, extra func(*http.Request)) fileHTTPResult {
 		t.Helper()
 		req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
@@ -135,6 +136,7 @@ func TestS3(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(resp.Body)
+		lastHeader = resp.Header
 		return fileHTTPResult{resp.StatusCode, b, nil}
 	}
 	if res := call("GET", "/files/a", "", false, nil); res.status != 403 {
@@ -215,6 +217,24 @@ func TestS3(t *testing.T) {
 		return ch
 	}
 
+	serveDownload := func(op *runnerv1.FileOperation, data string, total int64) {
+		t.Helper()
+		down, err := client.Transfer(runnerCtx(t, auth.GetAccessToken()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Attach{Attach: &runnerv1.TransferAttach{
+			RequestId: op.GetRequestId(), SessionGeneration: welcome.GetGeneration(),
+			Direction: runnerv1.TransferDirection_TRANSFER_DIRECTION_DOWNLOAD, Nonce: op.GetNonce(),
+		}}})
+		_, _ = down.Recv()
+		_ = down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Header{Header: &runnerv1.TransferHeader{Size: int64(len(data)), Etag: "abc", Total: &total}}})
+		if data != "" {
+			_ = down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Chunk{Chunk: &runnerv1.TransferChunk{Data: []byte(data)}}})
+		}
+		_ = down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_End{End: &runnerv1.TransferEnd{TotalBytes: uint64(len(data))}}})
+	}
+
 	buckets := call("GET", "/", "", true, nil)
 	if buckets.status != 200 || !bytes.Contains(buckets.body, []byte("<Name>files</Name>")) || bytes.Contains(buckets.body, []byte("<Name>off</Name>")) {
 		t.Fatalf("buckets: %d %s", buckets.status, buckets.body)
@@ -229,6 +249,30 @@ func TestS3(t *testing.T) {
 	if bytes.Contains(res.body, []byte("._angelcloud")) {
 		t.Fatal("internal name in list")
 	}
+	done = async("GET", "/files/?marker=a&max-keys=1", "", nil)
+	op = next(runnerv1.FileOp_FILE_OP_LIST)
+	if op.GetCursor() != "a" || op.GetMaxKeys() != 1 {
+		t.Fatalf("v1 list op: cursor %q max %d", op.GetCursor(), op.GetMaxKeys())
+	}
+	reply(op, &runnerv1.FileResult{HttpStatus: 200, Next: "b", Entries: []*runnerv1.FileEntryResult{{Name: "b", Type: "file", Size: 1}}})
+	if res = <-done; !bytes.Contains(res.body, []byte("<Marker>a</Marker>")) || !bytes.Contains(res.body, []byte("<NextMarker>b</NextMarker>")) || bytes.Contains(res.body, []byte("KeyCount")) {
+		t.Fatalf("v1 list: %s", res.body)
+	}
+	done = async("GET", "/files/?list-type=2&start-after=a", "", nil)
+	op = next(runnerv1.FileOp_FILE_OP_LIST)
+	if op.GetCursor() != "a" {
+		t.Fatalf("v2 start-after cursor %q", op.GetCursor())
+	}
+	reply(op, &runnerv1.FileResult{HttpStatus: 200, Next: "b", Entries: []*runnerv1.FileEntryResult{{Name: "b", Type: "file", Size: 1}}})
+	if res = <-done; !bytes.Contains(res.body, []byte("<NextContinuationToken>b</NextContinuationToken>")) || !bytes.Contains(res.body, []byte("<KeyCount>1</KeyCount>")) || bytes.Contains(res.body, []byte("<Marker>")) {
+		t.Fatalf("v2 list: %s", res.body)
+	}
+	done = async("GET", "/files/?list-type=2&continuation-token=b&start-after=a", "", nil)
+	if op = next(runnerv1.FileOp_FILE_OP_LIST); op.GetCursor() != "b" {
+		t.Fatalf("continuation-token should win over start-after: %q", op.GetCursor())
+	}
+	reply(op, &runnerv1.FileResult{HttpStatus: 200})
+	<-done
 	done = async("HEAD", "/files/index.html", "", nil)
 	op = next(runnerv1.FileOp_FILE_OP_STAT)
 	reply(op, &runnerv1.FileResult{HttpStatus: 200, Content: "file", Size: 3, Etag: "abc"})
@@ -253,11 +297,41 @@ func TestS3(t *testing.T) {
 	if _, err := down.Recv(); err != nil {
 		t.Fatal(err)
 	}
-	_ = down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Header{Header: &runnerv1.TransferHeader{Size: 2, Etag: "abc"}}})
+	total := int64(3)
+	_ = down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Header{Header: &runnerv1.TransferHeader{Size: 2, Etag: "abc", Total: &total}}})
 	_ = down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Chunk{Chunk: &runnerv1.TransferChunk{Data: []byte("in")}}})
 	_ = down.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_End{End: &runnerv1.TransferEnd{TotalBytes: 2}}})
-	if res = <-done; res.status != 206 || string(res.body) != "in" {
-		t.Fatalf("get: %d %s", res.status, res.body)
+	if res = <-done; res.status != 206 || string(res.body) != "in" || lastHeader.Get("Content-Range") != "bytes 0-1/3" {
+		t.Fatalf("get: %d %s %q", res.status, res.body, lastHeader.Get("Content-Range"))
+	}
+	done = async("GET", "/files/index.html", "", func(r *http.Request) { r.Header.Set("Range", "bytes=1-") })
+	op = next(runnerv1.FileOp_FILE_OP_DOWNLOAD)
+	if op.GetOffset() != 1 || op.GetLength() != 0 {
+		t.Fatalf("open range %+v", op)
+	}
+	serveDownload(op, "dx", 3)
+	if res = <-done; res.status != 206 || string(res.body) != "dx" || lastHeader.Get("Content-Range") != "bytes 1-2/3" {
+		t.Fatalf("open range: %d %s %q", res.status, res.body, lastHeader.Get("Content-Range"))
+	}
+	done = async("GET", "/files/index.html", "", func(r *http.Request) { r.Header.Set("Range", "bytes=-2") })
+	reply(next(runnerv1.FileOp_FILE_OP_STAT), &runnerv1.FileResult{HttpStatus: 200, Content: "file", Size: 3, Etag: "abc"})
+	op = next(runnerv1.FileOp_FILE_OP_DOWNLOAD)
+	if op.GetOffset() != 1 || op.GetLength() != 2 {
+		t.Fatalf("suffix range %+v", op)
+	}
+	serveDownload(op, "dx", 3)
+	if res = <-done; res.status != 206 || string(res.body) != "dx" || lastHeader.Get("Content-Range") != "bytes 1-2/3" {
+		t.Fatalf("suffix range: %d %s %q", res.status, res.body, lastHeader.Get("Content-Range"))
+	}
+	done = async("GET", "/files/index.html", "", func(r *http.Request) { r.Header.Set("Range", "bytes=-0") })
+	reply(next(runnerv1.FileOp_FILE_OP_STAT), &runnerv1.FileResult{HttpStatus: 200, Content: "file", Size: 3, Etag: "abc"})
+	if res = <-done; res.status != 416 || !bytes.Contains(res.body, []byte("InvalidRange")) || lastHeader.Get("Content-Range") != "bytes */3" {
+		t.Fatalf("empty suffix: %d %s", res.status, res.body)
+	}
+	done = async("GET", "/files/index.html", "", func(r *http.Request) { r.Header.Set("Range", "bytes=5-") })
+	serveDownload(next(runnerv1.FileOp_FILE_OP_DOWNLOAD), "", 3)
+	if res = <-done; res.status != 416 || !bytes.Contains(res.body, []byte("InvalidRange")) || lastHeader.Get("Content-Range") != "bytes */3" {
+		t.Fatalf("past end: %d %s %q", res.status, res.body, lastHeader.Get("Content-Range"))
 	}
 	anon := make(chan fileHTTPResult, 1)
 	go func() {
@@ -314,8 +388,24 @@ func TestS3(t *testing.T) {
 		t.Fatalf("bulk %#v", op.GetPaths())
 	}
 	reply(op, &runnerv1.FileResult{HttpStatus: 200})
-	if res = <-done; !bytes.Contains(res.body, []byte("DeleteResult")) {
+	if res = <-done; !bytes.Contains(res.body, []byte("<Deleted><Key>a</Key></Deleted>")) {
 		t.Fatalf("bulk: %s", res.body)
+	}
+	done = async("POST", "/files/?delete", `<Delete><Quiet>true</Quiet><Object><Key>a</Key></Object><Object><Key>b</Key></Object></Delete>`, nil)
+	reply(next(runnerv1.FileOp_FILE_OP_DELETE_MANY), &runnerv1.FileResult{HttpStatus: 200, Entries: []*runnerv1.FileEntryResult{{Name: "b", Type: "busy"}}})
+	if res = <-done; bytes.Contains(res.body, []byte("<Deleted>")) || !bytes.Contains(res.body, []byte("<Error><Key>b</Key>")) {
+		t.Fatalf("quiet bulk: %s", res.body)
+	}
+	done = async("POST", "/files/?delete", `<Delete><Object><Key>a</Key></Object><Object><Key>b</Key></Object></Delete>`, nil)
+	reply(next(runnerv1.FileOp_FILE_OP_DELETE_MANY), &runnerv1.FileResult{HttpStatus: 200, Entries: []*runnerv1.FileEntryResult{{Name: "b", Type: "busy"}}})
+	if res = <-done; !bytes.Contains(res.body, []byte("<Deleted><Key>a</Key></Deleted>")) || bytes.Contains(res.body, []byte("<Deleted><Key>b</Key>")) {
+		t.Fatalf("partial bulk: %s", res.body)
+	}
+	if res = call("PUT", "/files/", "", true, nil); res.status != 409 || !bytes.Contains(res.body, []byte("BucketAlreadyOwnedByYou")) {
+		t.Fatalf("create bucket: %d %s", res.status, res.body)
+	}
+	if res = call("PUT", "/files/?versioning", "", true, nil); res.status != 501 {
+		t.Fatalf("bucket config: %d %s", res.status, res.body)
 	}
 	done = async("PUT", "/files/copy", "", func(r *http.Request) { r.Header.Set("X-Amz-Copy-Source", "/files/a") })
 	reply(next(runnerv1.FileOp_FILE_OP_COPY), &runnerv1.FileResult{HttpStatus: 200, Etag: "copy"})
@@ -327,10 +417,36 @@ func TestS3(t *testing.T) {
 	if res = <-done; !bytes.Contains(res.body, []byte("up1")) {
 		t.Fatalf("create multipart: %s", res.body)
 	}
+	done = async("PUT", "/files/multi?partNumber=1&uploadId=up1", "", func(r *http.Request) {
+		r.Header.Set("X-Amz-Copy-Source", "/files/a")
+		r.Header.Set("X-Amz-Copy-Source-Range", "bytes=0-9")
+	})
+	op = next(runnerv1.FileOp_FILE_OP_PART)
+	if op.GetPath() != "a" || op.GetDestination() != "multi" || op.GetOffset() != 0 || op.GetLength() != 10 {
+		t.Fatalf("part copy op: %+v", op)
+	}
+	reply(op, &runnerv1.FileResult{HttpStatus: 200, Etag: "pc"})
+	if res = <-done; res.status != 200 || lastHeader.Get("ETag") != `"pc"` {
+		t.Fatalf("part copy: %d %s", res.status, res.body)
+	}
+	if res = call("PUT", "/files/multi?partNumber=1&uploadId=up1", "", true, func(r *http.Request) {
+		r.Header.Set("X-Amz-Copy-Source", "/files/a")
+		r.Header.Set("X-Amz-Copy-Source-Range", "bytes=-5")
+	}); res.status != 400 {
+		t.Fatalf("suffix copy range: %d %s", res.status, res.body)
+	}
 	done = async("DELETE", "/files/multi?uploadId=up1", "", nil)
 	reply(next(runnerv1.FileOp_FILE_OP_ABORT), &runnerv1.FileResult{HttpStatus: 200})
 	if res = <-done; res.status != 204 {
 		t.Fatalf("abort: %d %s", res.status, res.body)
+	}
+	done = async("HEAD", "/files/logs/2026-11-07T10:00:00+a=b@c.log", "", nil)
+	if op = next(runnerv1.FileOp_FILE_OP_STAT); op.GetPath() != "logs/2026-11-07T10:00:00+a=b@c.log" {
+		t.Fatalf("special key path %q", op.GetPath())
+	}
+	reply(op, &runnerv1.FileResult{HttpStatus: 200, Content: "file", Size: 1})
+	if res = <-done; res.status != 200 {
+		t.Fatalf("special key: %d", res.status)
 	}
 	done = async("GET", "/files/._angelcloud-storage/x", "", nil)
 	op = next(runnerv1.FileOp_FILE_OP_DOWNLOAD)
@@ -398,4 +514,48 @@ func jsonRequest(t *testing.T, base, method, path, token, body string) fileHTTPR
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return fileHTTPResult{resp.StatusCode, b, nil}
+}
+
+// The canonical URI must encode every byte outside A-Z a-z 0-9 - _ . ~, as AWS SDKs do,
+// whatever the client left unescaped on the wire.
+func TestCanonicalPath(t *testing.T) {
+	for raw, want := range map[string]string{
+		"":                               "/",
+		"/":                              "/",
+		"/files/a.txt":                   "/files/a.txt",
+		"/files/a b":                     "/files/a%20b",
+		"/files/2026-11-07T10:00:00.log": "/files/2026-11-07T10%3A00%3A00.log",
+		"/files/a+b=c@d,e;f$g&h!i":       "/files/a%2Bb%3Dc%40d%2Ce%3Bf%24g%26h%21i",
+		"/files/a%3Ab":                   "/files/a%3Ab",
+		"/files/a%2Fb/c":                 "/files/a%2Fb/c",
+		"/files/~x_y-z":                  "/files/~x_y-z",
+		"/files/%E2%9C%93":               "/files/%E2%9C%93",
+	} {
+		r, err := http.NewRequest("GET", "http://h"+raw, nil)
+		if err != nil {
+			t.Fatal(raw, err)
+		}
+		if got := canonicalPath(r.URL.EscapedPath()); got != want {
+			t.Errorf("canonicalPath(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestParseRange(t *testing.T) {
+	for h, want := range map[string]struct {
+		r  byteRange
+		ok bool
+	}{
+		"bytes=0-1":     {byteRange{start: 0, length: 2}, true},
+		"bytes=5-":      {byteRange{start: 5}, true},
+		"bytes=-3":      {byteRange{length: 3, suffix: true}, true},
+		"bytes=3-1":     {byteRange{}, false},
+		"bytes=0-1,4-5": {byteRange{}, false},
+		"items=0-1":     {byteRange{}, false},
+		"":              {byteRange{}, false},
+	} {
+		if got, ok := parseRange(h); got != want.r || ok != want.ok {
+			t.Errorf("parseRange(%q) = %+v %v, want %+v %v", h, got, ok, want.r, want.ok)
+		}
+	}
 }

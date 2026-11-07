@@ -517,8 +517,11 @@ message TransferRunner {
 }
 
 message TransferHeader {
+  // Bytes this transfer sends: the requested range, or the whole file.
   int64 size = 1;
   string etag = 2;
+  // The whole file's size, for Content-Range. Unset from runners built before it existed.
+  optional int64 total = 3;
 }
 
 message TransferBackend {
