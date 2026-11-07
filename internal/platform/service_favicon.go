@@ -63,9 +63,13 @@ type serviceIcon struct {
 }
 
 // localEdgeClient sends every request to the edge on this host, whatever the URL's host.
+//
+// It doesn't verify certificates. The connection never leaves this machine, so there is nothing to
+// authenticate, and a custom domain behind a proxy often has a certificate only that proxy trusts
+// (a Cloudflare Origin certificate, for one). Checking that HTTPS works is the domain probe's job.
 func localEdgeClient() *http.Client {
 	return serviceIconClient(&http.Transport{
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, //nolint:gosec // loopback only, see above
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:443")
 		},
