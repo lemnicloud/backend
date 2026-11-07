@@ -66,6 +66,8 @@ type ModelRuntime struct {
 	Shell string `json:"shell,omitempty"`
 	// Where an application keeps its data, relative to /srv. Empty means the user chooses.
 	RequiredMountPath string `json:"required_mount_path,omitempty"`
+	// A link to the runtime's own documentation of its environment variables.
+	EnvReference string `json:"env_reference,omitempty"`
 }
 
 // modelRuntime is a runtime as users see it: its display name (or name), description and icon.
@@ -90,6 +92,7 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	mr.MinCPU = r.GetFloat("min_cpu")
 	mr.MinMemoryMB = r.GetInt("min_memory_mb")
 	mr.Shell = strings.TrimSpace(r.GetString("shell"))
+	mr.EnvReference = r.GetString("env_reference")
 	if r.GetBool("application") {
 		mr.RequiredMountPath = strings.TrimSpace(r.GetString("required_mount_path"))
 	}
