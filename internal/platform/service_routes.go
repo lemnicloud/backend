@@ -16,8 +16,11 @@ const maxServiceRoutes = 20
 
 var routePathRe = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
 
-// normalizeRoutePath accepts api, /api and /api/, and returns /api. /.well-known stays with
-// the platform: certificates and domain checks depend on it.
+// Paths the platform answers on every hostname: domain checks and certificate validation. The
+// rest of /.well-known is the services', for files like Apple Pay's domain association.
+var reservedRoutePaths = []string{"/.well-known/angelcloud", "/.well-known/acme-challenge"}
+
+// normalizeRoutePath accepts api, /api and /api/, and returns /api.
 func normalizeRoutePath(raw string) (string, error) {
 	path := "/" + strings.Trim(strings.TrimSpace(raw), "/")
 	if path == "/" {
@@ -34,8 +37,13 @@ func normalizeRoutePath(raw string) (string, error) {
 			return "", errors.New("A path can't include . or .. as a segment.")
 		}
 	}
-	if first := strings.ToLower(strings.Split(path[1:], "/")[0]); first == ".well-known" {
-		return "", errors.New("/.well-known is reserved for the platform.")
+	// Paths match without regard to case, and a route covers everything under it, so neither
+	// a reserved path nor one that contains it, like /.well-known, can be a route.
+	lower := strings.ToLower(path)
+	for _, reserved := range reservedRoutePaths {
+		if lower == reserved || strings.HasPrefix(lower, reserved+"/") || strings.HasPrefix(reserved, lower+"/") {
+			return "", errors.New(reserved + " is reserved for the platform.")
+		}
 	}
 	return path, nil
 }

@@ -14,12 +14,14 @@ import (
 )
 
 func TestNormalizeRoutePath(t *testing.T) {
-	for raw, want := range map[string]string{"/api": "/api", "api": "/api", "/api/": "/api", " /api/v1/ ": "/api/v1", "/a.b_c-d~e": "/a.b_c-d~e"} {
+	for raw, want := range map[string]string{"/api": "/api", "api": "/api", "/api/": "/api", " /api/v1/ ": "/api/v1", "/a.b_c-d~e": "/a.b_c-d~e",
+		"/.well-known/apple-developer-merchantid-domain-association": "/.well-known/apple-developer-merchantid-domain-association",
+		"/.well-known/angelcloudish":                                 "/.well-known/angelcloudish", "/.well-known/acme-challenges": "/.well-known/acme-challenges"} {
 		if got, err := normalizeRoutePath(raw); err != nil || got != want {
 			t.Errorf("%q = %q, %v", raw, got, err)
 		}
 	}
-	for _, raw := range []string{"", "/", "//", "/a b", "/api/*", "/a/../b", "/.", "/a//b", "/.well-known", "/.WELL-KNOWN/x", "/a?b", "/" + strings.Repeat("a", 128)} {
+	for _, raw := range []string{"", "/", "//", "/a b", "/api/*", "/a/../b", "/.", "/a//b", "/.well-known", "/.well-known/angelcloud", "/.well-known/angelcloud/domain", "/.WELL-KNOWN/ACME-CHALLENGE/x", "/.well-known/acme-challenge", "/a?b", "/" + strings.Repeat("a", 128)} {
 		if got, err := normalizeRoutePath(raw); err == nil {
 			t.Errorf("%q accepted as %q", raw, got)
 		}
@@ -68,7 +70,8 @@ func TestServiceRouteAPI(t *testing.T) {
 	post("itself", token, `{"path": "/self", "target": "`+svc.Id+`"}`, 400, "Choose another service")
 	post("a worker", token, `{"path": "/w", "target": "`+worker.Id+`"}`, 400, "Choose a web service")
 	post("another namespace's service", token, `{"path": "/x", "target": "`+otherSvc.Id+`"}`, 400, "in this namespace")
-	post("a reserved path", token, `{"path": "/.well-known/x", "target": "`+api.Id+`"}`, 400, "reserved")
+	post("a reserved path", token, `{"path": "/.well-known/angelcloud/domain", "target": "`+api.Id+`"}`, 400, "reserved")
+	post("the rest of /.well-known", token, `{"path": "/.well-known/apple-app-site-association", "target": "`+api.Id+`"}`, 200, `"path":"/.well-known/apple-app-site-association"`)
 	post("someone outside the namespace", strangerToken, `{"path": "/y", "target": "`+api.Id+`"}`, 404, "Service not found")
 	row, err := app.FindFirstRecordByData("service_routes", "path", "/api")
 	if err != nil {

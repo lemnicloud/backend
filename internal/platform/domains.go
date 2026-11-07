@@ -25,7 +25,7 @@ import (
 	"angelcloud/backend/internal/migrations"
 )
 
-const domainProbePath = "/.well-known/angelcloud-domain"
+const domainProbePath = "/.well-known/angelcloud/domain"
 const domainDNSGrace = 24 * time.Hour
 const maxNamespaceDomains = 100
 
