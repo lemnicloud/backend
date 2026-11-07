@@ -37,6 +37,10 @@ type Heartbeat struct {
 type RepoDisk struct {
 	Used     int64            `json:"used"`
 	Services map[string]int64 `json:"services,omitempty"`
+	// Datasets is every service dataset the runner holds in this namespace.
+	Datasets []string `json:"datasets,omitempty"`
+	// VolumeRoot is set when the runner holds volumes/<namespace>, even with nothing in it.
+	VolumeRoot bool `json:"volume_root,omitempty"`
 }
 
 // WatchResponse is the full desired state for one runner at one revision.
@@ -61,6 +65,16 @@ type WatchResponse struct {
 	// NamespaceKeys unlock the encrypted datasets of namespaces with data on this runner.
 	// Never serialized to JSON, so they can't end up in a log or a file by accident.
 	NamespaceKeys []NamespaceKey `json:"-"`
+	// ServiceDrops are service datasets to destroy, because their services no longer exist.
+	ServiceDrops []ServiceDrop `json:"service_drops,omitempty"`
+	// NamespaceDrops are namespaces that no longer exist, whose empty roots to destroy.
+	NamespaceDrops []string `json:"namespace_drops,omitempty"`
+}
+
+// ServiceDrop is one service dataset, repos/<namespace>/<service>, to destroy.
+type ServiceDrop struct {
+	NamespaceID string `json:"namespace_id"`
+	ServiceID   string `json:"service_id"`
 }
 
 // NamespaceKey is the raw ZFS key of one namespace.

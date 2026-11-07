@@ -201,6 +201,10 @@ message RepoUsage {
 message RepoDisk {
   int64 used = 1;
   map<string, int64> services = 2;
+  // Every service dataset the runner holds in this namespace, whatever the snapshot lists.
+  repeated string datasets = 3;
+  // The runner holds volumes/<namespace>, even with nothing in it.
+  bool volume_root = 4;
 }
 
 message StatusReport {
@@ -274,6 +278,15 @@ message Snapshot {
   repeated RepoDrop drops = 11;
   // Keys for the namespaces with data on this runner. A runner never writes them to disk.
   repeated NamespaceKey namespace_keys = 12;
+  // Service datasets to destroy: their services no longer exist.
+  repeated ServiceDrop service_drops = 13;
+  // Namespaces that no longer exist, whose empty roots to destroy.
+  repeated string namespace_drops = 14;
+}
+
+message ServiceDrop {
+  string namespace_id = 1;
+  string service_id = 2;
 }
 
 // NamespaceKey unlocks one namespace's encrypted datasets.

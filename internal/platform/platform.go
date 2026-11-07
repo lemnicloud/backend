@@ -58,6 +58,11 @@ func Register(app core.App) *Platform {
 	p.bindDeploys()
 	p.bindEdges()
 	p.bindDomains()
+	p.app.Cron().MustAdd("sweepRepoDatasets", "17 * * * *", func() {
+		if err := sweepRepoDatasets(p.app, time.Now()); err != nil {
+			p.app.Logger().Error("sweeping repository datasets", "error", err)
+		}
+	})
 	p.bindMonitoring()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {

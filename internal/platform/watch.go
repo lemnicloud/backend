@@ -241,6 +241,9 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 		if err := fillNamespaceKeys(tx, s); err != nil {
 			return err
 		}
+		if err := fillServiceDrops(tx, s, runner); err != nil {
+			return err
+		}
 
 		out = s
 		return nil

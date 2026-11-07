@@ -66,7 +66,7 @@ func TestSealFieldsUp(t *testing.T) {
 		{"storage_keys", "keyaaaaaaaaaaaa", "secret", "s3cret-key"},
 	} {
 		var sealed string
-		if err := app.DB().Select(want.field+"_sealed").From(want.table).Where(dbx.HashExp{"id": want.id}).Row(&sealed); err != nil {
+		if err := app.DB().Select(want.field + "_sealed").From(want.table).Where(dbx.HashExp{"id": want.id}).Row(&sealed); err != nil {
 			t.Fatal(err)
 		}
 		if want.value != "" && (strings.Contains(sealed, want.value) || !strings.HasPrefix(sealed, "v1:")) {

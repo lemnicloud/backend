@@ -1454,9 +1454,13 @@ func (x *RepoUsage) GetByNamespace() map[string]*RepoDisk {
 }
 
 type RepoDisk struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Used          int64                  `protobuf:"varint,1,opt,name=used,proto3" json:"used,omitempty"`
-	Services      map[string]int64       `protobuf:"bytes,2,rep,name=services,proto3" json:"services,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Used     int64                  `protobuf:"varint,1,opt,name=used,proto3" json:"used,omitempty"`
+	Services map[string]int64       `protobuf:"bytes,2,rep,name=services,proto3" json:"services,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// Every service dataset the runner holds in this namespace, whatever the snapshot lists.
+	Datasets []string `protobuf:"bytes,3,rep,name=datasets,proto3" json:"datasets,omitempty"`
+	// The runner holds volumes/<namespace>, even with nothing in it.
+	VolumeRoot    bool `protobuf:"varint,4,opt,name=volume_root,json=volumeRoot,proto3" json:"volume_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1503,6 +1507,20 @@ func (x *RepoDisk) GetServices() map[string]int64 {
 		return x.Services
 	}
 	return nil
+}
+
+func (x *RepoDisk) GetDatasets() []string {
+	if x != nil {
+		return x.Datasets
+	}
+	return nil
+}
+
+func (x *RepoDisk) GetVolumeRoot() bool {
+	if x != nil {
+		return x.VolumeRoot
+	}
+	return false
 }
 
 type StatusReport struct {
@@ -2057,8 +2075,12 @@ type Snapshot struct {
 	Drops    []*RepoDrop       `protobuf:"bytes,11,rep,name=drops,proto3" json:"drops,omitempty"`
 	// Keys for the namespaces with data on this runner. A runner never writes them to disk.
 	NamespaceKeys []*NamespaceKey `protobuf:"bytes,12,rep,name=namespace_keys,json=namespaceKeys,proto3" json:"namespace_keys,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Service datasets to destroy: their services no longer exist.
+	ServiceDrops []*ServiceDrop `protobuf:"bytes,13,rep,name=service_drops,json=serviceDrops,proto3" json:"service_drops,omitempty"`
+	// Namespaces that no longer exist, whose empty roots to destroy.
+	NamespaceDrops []string `protobuf:"bytes,14,rep,name=namespace_drops,json=namespaceDrops,proto3" json:"namespace_drops,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Snapshot) Reset() {
@@ -2175,6 +2197,72 @@ func (x *Snapshot) GetNamespaceKeys() []*NamespaceKey {
 	return nil
 }
 
+func (x *Snapshot) GetServiceDrops() []*ServiceDrop {
+	if x != nil {
+		return x.ServiceDrops
+	}
+	return nil
+}
+
+func (x *Snapshot) GetNamespaceDrops() []string {
+	if x != nil {
+		return x.NamespaceDrops
+	}
+	return nil
+}
+
+type ServiceDrop struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NamespaceId   string                 `protobuf:"bytes,1,opt,name=namespace_id,json=namespaceId,proto3" json:"namespace_id,omitempty"`
+	ServiceId     string                 `protobuf:"bytes,2,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServiceDrop) Reset() {
+	*x = ServiceDrop{}
+	mi := &file_api_runner_v1_runner_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServiceDrop) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServiceDrop) ProtoMessage() {}
+
+func (x *ServiceDrop) ProtoReflect() protoreflect.Message {
+	mi := &file_api_runner_v1_runner_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServiceDrop.ProtoReflect.Descriptor instead.
+func (*ServiceDrop) Descriptor() ([]byte, []int) {
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ServiceDrop) GetNamespaceId() string {
+	if x != nil {
+		return x.NamespaceId
+	}
+	return ""
+}
+
+func (x *ServiceDrop) GetServiceId() string {
+	if x != nil {
+		return x.ServiceId
+	}
+	return ""
+}
+
 // NamespaceKey unlocks one namespace's encrypted datasets.
 type NamespaceKey struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2186,7 +2274,7 @@ type NamespaceKey struct {
 
 func (x *NamespaceKey) Reset() {
 	*x = NamespaceKey{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[19]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2198,7 +2286,7 @@ func (x *NamespaceKey) String() string {
 func (*NamespaceKey) ProtoMessage() {}
 
 func (x *NamespaceKey) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[19]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2211,7 +2299,7 @@ func (x *NamespaceKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NamespaceKey.ProtoReflect.Descriptor instead.
 func (*NamespaceKey) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{19}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *NamespaceKey) GetNamespaceId() string {
@@ -2244,7 +2332,7 @@ type SnapshotPart struct {
 
 func (x *SnapshotPart) Reset() {
 	*x = SnapshotPart{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[20]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2256,7 +2344,7 @@ func (x *SnapshotPart) String() string {
 func (*SnapshotPart) ProtoMessage() {}
 
 func (x *SnapshotPart) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[20]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2269,7 +2357,7 @@ func (x *SnapshotPart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnapshotPart.ProtoReflect.Descriptor instead.
 func (*SnapshotPart) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{20}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *SnapshotPart) GetSnapshotId() string {
@@ -2319,7 +2407,7 @@ type RunnerIdentity struct {
 
 func (x *RunnerIdentity) Reset() {
 	*x = RunnerIdentity{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[21]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2331,7 +2419,7 @@ func (x *RunnerIdentity) String() string {
 func (*RunnerIdentity) ProtoMessage() {}
 
 func (x *RunnerIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[21]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2344,7 +2432,7 @@ func (x *RunnerIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunnerIdentity.ProtoReflect.Descriptor instead.
 func (*RunnerIdentity) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{21}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *RunnerIdentity) GetId() string {
@@ -2395,7 +2483,7 @@ type RuntimeVersion struct {
 
 func (x *RuntimeVersion) Reset() {
 	*x = RuntimeVersion{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[22]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2407,7 +2495,7 @@ func (x *RuntimeVersion) String() string {
 func (*RuntimeVersion) ProtoMessage() {}
 
 func (x *RuntimeVersion) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[22]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2420,7 +2508,7 @@ func (x *RuntimeVersion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeVersion.ProtoReflect.Descriptor instead.
 func (*RuntimeVersion) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{22}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *RuntimeVersion) GetId() string {
@@ -2532,7 +2620,7 @@ type Release struct {
 
 func (x *Release) Reset() {
 	*x = Release{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[23]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2544,7 +2632,7 @@ func (x *Release) String() string {
 func (*Release) ProtoMessage() {}
 
 func (x *Release) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[23]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2557,7 +2645,7 @@ func (x *Release) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Release.ProtoReflect.Descriptor instead.
 func (*Release) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{23}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *Release) GetId() string {
@@ -2706,7 +2794,7 @@ type Cell struct {
 
 func (x *Cell) Reset() {
 	*x = Cell{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[24]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2718,7 +2806,7 @@ func (x *Cell) String() string {
 func (*Cell) ProtoMessage() {}
 
 func (x *Cell) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[24]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2731,7 +2819,7 @@ func (x *Cell) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Cell.ProtoReflect.Descriptor instead.
 func (*Cell) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{24}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *Cell) GetId() string {
@@ -2880,7 +2968,7 @@ type CellNetwork struct {
 
 func (x *CellNetwork) Reset() {
 	*x = CellNetwork{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[25]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2892,7 +2980,7 @@ func (x *CellNetwork) String() string {
 func (*CellNetwork) ProtoMessage() {}
 
 func (x *CellNetwork) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[25]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2905,7 +2993,7 @@ func (x *CellNetwork) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CellNetwork.ProtoReflect.Descriptor instead.
 func (*CellNetwork) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{25}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *CellNetwork) GetId() string {
@@ -2954,7 +3042,7 @@ type CellVolume struct {
 
 func (x *CellVolume) Reset() {
 	*x = CellVolume{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[26]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2966,7 +3054,7 @@ func (x *CellVolume) String() string {
 func (*CellVolume) ProtoMessage() {}
 
 func (x *CellVolume) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[26]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2979,7 +3067,7 @@ func (x *CellVolume) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CellVolume.ProtoReflect.Descriptor instead.
 func (*CellVolume) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{26}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *CellVolume) GetId() string {
@@ -3014,7 +3102,7 @@ type NetworkDNS struct {
 
 func (x *NetworkDNS) Reset() {
 	*x = NetworkDNS{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[27]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3026,7 +3114,7 @@ func (x *NetworkDNS) String() string {
 func (*NetworkDNS) ProtoMessage() {}
 
 func (x *NetworkDNS) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[27]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3039,7 +3127,7 @@ func (x *NetworkDNS) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkDNS.ProtoReflect.Descriptor instead.
 func (*NetworkDNS) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{27}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *NetworkDNS) GetId() string {
@@ -3072,7 +3160,7 @@ type AddressList struct {
 
 func (x *AddressList) Reset() {
 	*x = AddressList{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[28]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3084,7 +3172,7 @@ func (x *AddressList) String() string {
 func (*AddressList) ProtoMessage() {}
 
 func (x *AddressList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[28]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3097,7 +3185,7 @@ func (x *AddressList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddressList.ProtoReflect.Descriptor instead.
 func (*AddressList) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{28}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *AddressList) GetAddresses() []string {
@@ -3122,7 +3210,7 @@ type Volume struct {
 
 func (x *Volume) Reset() {
 	*x = Volume{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[29]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3134,7 +3222,7 @@ func (x *Volume) String() string {
 func (*Volume) ProtoMessage() {}
 
 func (x *Volume) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[29]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3147,7 +3235,7 @@ func (x *Volume) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Volume.ProtoReflect.Descriptor instead.
 func (*Volume) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{29}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *Volume) GetId() string {
@@ -3210,7 +3298,7 @@ type NamespaceQuota struct {
 
 func (x *NamespaceQuota) Reset() {
 	*x = NamespaceQuota{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[30]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3222,7 +3310,7 @@ func (x *NamespaceQuota) String() string {
 func (*NamespaceQuota) ProtoMessage() {}
 
 func (x *NamespaceQuota) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[30]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3235,7 +3323,7 @@ func (x *NamespaceQuota) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NamespaceQuota.ProtoReflect.Descriptor instead.
 func (*NamespaceQuota) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{30}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *NamespaceQuota) GetNamespaceId() string {
@@ -3264,7 +3352,7 @@ type Repo struct {
 
 func (x *Repo) Reset() {
 	*x = Repo{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[31]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3276,7 +3364,7 @@ func (x *Repo) String() string {
 func (*Repo) ProtoMessage() {}
 
 func (x *Repo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[31]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3289,7 +3377,7 @@ func (x *Repo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Repo.ProtoReflect.Descriptor instead.
 func (*Repo) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{31}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *Repo) GetNamespaceId() string {
@@ -3331,7 +3419,7 @@ type RepoDrop struct {
 
 func (x *RepoDrop) Reset() {
 	*x = RepoDrop{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[32]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3343,7 +3431,7 @@ func (x *RepoDrop) String() string {
 func (*RepoDrop) ProtoMessage() {}
 
 func (x *RepoDrop) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[32]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3356,7 +3444,7 @@ func (x *RepoDrop) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RepoDrop.ProtoReflect.Descriptor instead.
 func (*RepoDrop) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{32}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *RepoDrop) GetId() string {
@@ -3416,7 +3504,7 @@ type FileOperation struct {
 
 func (x *FileOperation) Reset() {
 	*x = FileOperation{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[33]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3428,7 +3516,7 @@ func (x *FileOperation) String() string {
 func (*FileOperation) ProtoMessage() {}
 
 func (x *FileOperation) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[33]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3441,7 +3529,7 @@ func (x *FileOperation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileOperation.ProtoReflect.Descriptor instead.
 func (*FileOperation) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{33}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *FileOperation) GetRequestId() string {
@@ -3643,7 +3731,7 @@ type FilePart struct {
 
 func (x *FilePart) Reset() {
 	*x = FilePart{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[34]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3655,7 +3743,7 @@ func (x *FilePart) String() string {
 func (*FilePart) ProtoMessage() {}
 
 func (x *FilePart) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[34]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3668,7 +3756,7 @@ func (x *FilePart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilePart.ProtoReflect.Descriptor instead.
 func (*FilePart) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{34}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *FilePart) GetNumber() int32 {
@@ -3711,7 +3799,7 @@ type FileResult struct {
 
 func (x *FileResult) Reset() {
 	*x = FileResult{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[35]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3723,7 +3811,7 @@ func (x *FileResult) String() string {
 func (*FileResult) ProtoMessage() {}
 
 func (x *FileResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[35]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3736,7 +3824,7 @@ func (x *FileResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileResult.ProtoReflect.Descriptor instead.
 func (*FileResult) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{35}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *FileResult) GetRequestId() string {
@@ -3878,7 +3966,7 @@ type FileEntryResult struct {
 
 func (x *FileEntryResult) Reset() {
 	*x = FileEntryResult{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[36]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3890,7 +3978,7 @@ func (x *FileEntryResult) String() string {
 func (*FileEntryResult) ProtoMessage() {}
 
 func (x *FileEntryResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[36]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3903,7 +3991,7 @@ func (x *FileEntryResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileEntryResult.ProtoReflect.Descriptor instead.
 func (*FileEntryResult) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{36}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *FileEntryResult) GetName() string {
@@ -3950,7 +4038,7 @@ type CancelOperation struct {
 
 func (x *CancelOperation) Reset() {
 	*x = CancelOperation{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[37]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3962,7 +4050,7 @@ func (x *CancelOperation) String() string {
 func (*CancelOperation) ProtoMessage() {}
 
 func (x *CancelOperation) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[37]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3975,7 +4063,7 @@ func (x *CancelOperation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelOperation.ProtoReflect.Descriptor instead.
 func (*CancelOperation) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{37}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *CancelOperation) GetRequestId() string {
@@ -3999,7 +4087,7 @@ type OpenShell struct {
 
 func (x *OpenShell) Reset() {
 	*x = OpenShell{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[38]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4011,7 +4099,7 @@ func (x *OpenShell) String() string {
 func (*OpenShell) ProtoMessage() {}
 
 func (x *OpenShell) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[38]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4024,7 +4112,7 @@ func (x *OpenShell) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenShell.ProtoReflect.Descriptor instead.
 func (*OpenShell) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{38}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *OpenShell) GetRequestId() string {
@@ -4085,7 +4173,7 @@ type TransferRunner struct {
 
 func (x *TransferRunner) Reset() {
 	*x = TransferRunner{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[39]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4097,7 +4185,7 @@ func (x *TransferRunner) String() string {
 func (*TransferRunner) ProtoMessage() {}
 
 func (x *TransferRunner) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[39]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4110,7 +4198,7 @@ func (x *TransferRunner) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferRunner.ProtoReflect.Descriptor instead.
 func (*TransferRunner) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{39}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *TransferRunner) GetBody() isTransferRunner_Body {
@@ -4209,7 +4297,7 @@ type TransferHeader struct {
 
 func (x *TransferHeader) Reset() {
 	*x = TransferHeader{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[40]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4221,7 +4309,7 @@ func (x *TransferHeader) String() string {
 func (*TransferHeader) ProtoMessage() {}
 
 func (x *TransferHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[40]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4234,7 +4322,7 @@ func (x *TransferHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferHeader.ProtoReflect.Descriptor instead.
 func (*TransferHeader) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{40}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *TransferHeader) GetSize() int64 {
@@ -4266,7 +4354,7 @@ type TransferBackend struct {
 
 func (x *TransferBackend) Reset() {
 	*x = TransferBackend{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[41]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4278,7 +4366,7 @@ func (x *TransferBackend) String() string {
 func (*TransferBackend) ProtoMessage() {}
 
 func (x *TransferBackend) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[41]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4291,7 +4379,7 @@ func (x *TransferBackend) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferBackend.ProtoReflect.Descriptor instead.
 func (*TransferBackend) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{41}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *TransferBackend) GetBody() isTransferBackend_Body {
@@ -4377,7 +4465,7 @@ type TransferAttach struct {
 
 func (x *TransferAttach) Reset() {
 	*x = TransferAttach{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[42]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4389,7 +4477,7 @@ func (x *TransferAttach) String() string {
 func (*TransferAttach) ProtoMessage() {}
 
 func (x *TransferAttach) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[42]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4402,7 +4490,7 @@ func (x *TransferAttach) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferAttach.ProtoReflect.Descriptor instead.
 func (*TransferAttach) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{42}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *TransferAttach) GetRequestId() string {
@@ -4443,7 +4531,7 @@ type TransferAttached struct {
 
 func (x *TransferAttached) Reset() {
 	*x = TransferAttached{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[43]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4455,7 +4543,7 @@ func (x *TransferAttached) String() string {
 func (*TransferAttached) ProtoMessage() {}
 
 func (x *TransferAttached) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[43]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4468,7 +4556,7 @@ func (x *TransferAttached) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferAttached.ProtoReflect.Descriptor instead.
 func (*TransferAttached) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{43}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *TransferAttached) GetRequestId() string {
@@ -4495,7 +4583,7 @@ type TransferChunk struct {
 
 func (x *TransferChunk) Reset() {
 	*x = TransferChunk{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[44]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4507,7 +4595,7 @@ func (x *TransferChunk) String() string {
 func (*TransferChunk) ProtoMessage() {}
 
 func (x *TransferChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[44]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4520,7 +4608,7 @@ func (x *TransferChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferChunk.ProtoReflect.Descriptor instead.
 func (*TransferChunk) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{44}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *TransferChunk) GetOffset() uint64 {
@@ -4546,7 +4634,7 @@ type TransferEnd struct {
 
 func (x *TransferEnd) Reset() {
 	*x = TransferEnd{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[45]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4558,7 +4646,7 @@ func (x *TransferEnd) String() string {
 func (*TransferEnd) ProtoMessage() {}
 
 func (x *TransferEnd) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[45]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4571,7 +4659,7 @@ func (x *TransferEnd) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferEnd.ProtoReflect.Descriptor instead.
 func (*TransferEnd) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{45}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *TransferEnd) GetTotalBytes() uint64 {
@@ -4595,7 +4683,7 @@ type TransferResult struct {
 
 func (x *TransferResult) Reset() {
 	*x = TransferResult{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[46]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4607,7 +4695,7 @@ func (x *TransferResult) String() string {
 func (*TransferResult) ProtoMessage() {}
 
 func (x *TransferResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[46]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4620,7 +4708,7 @@ func (x *TransferResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferResult.ProtoReflect.Descriptor instead.
 func (*TransferResult) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{46}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *TransferResult) GetRequestId() string {
@@ -4681,7 +4769,7 @@ type ShellRunner struct {
 
 func (x *ShellRunner) Reset() {
 	*x = ShellRunner{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[47]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4693,7 +4781,7 @@ func (x *ShellRunner) String() string {
 func (*ShellRunner) ProtoMessage() {}
 
 func (x *ShellRunner) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[47]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4706,7 +4794,7 @@ func (x *ShellRunner) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShellRunner.ProtoReflect.Descriptor instead.
 func (*ShellRunner) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{47}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ShellRunner) GetBody() isShellRunner_Body {
@@ -4794,7 +4882,7 @@ type ShellBackend struct {
 
 func (x *ShellBackend) Reset() {
 	*x = ShellBackend{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[48]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4806,7 +4894,7 @@ func (x *ShellBackend) String() string {
 func (*ShellBackend) ProtoMessage() {}
 
 func (x *ShellBackend) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[48]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4819,7 +4907,7 @@ func (x *ShellBackend) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShellBackend.ProtoReflect.Descriptor instead.
 func (*ShellBackend) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{48}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ShellBackend) GetBody() isShellBackend_Body {
@@ -4889,7 +4977,7 @@ type ShellAttach struct {
 
 func (x *ShellAttach) Reset() {
 	*x = ShellAttach{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[49]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4901,7 +4989,7 @@ func (x *ShellAttach) String() string {
 func (*ShellAttach) ProtoMessage() {}
 
 func (x *ShellAttach) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[49]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4914,7 +5002,7 @@ func (x *ShellAttach) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShellAttach.ProtoReflect.Descriptor instead.
 func (*ShellAttach) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{49}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ShellAttach) GetRequestId() string {
@@ -4947,7 +5035,7 @@ type ShellAttached struct {
 
 func (x *ShellAttached) Reset() {
 	*x = ShellAttached{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[50]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4959,7 +5047,7 @@ func (x *ShellAttached) String() string {
 func (*ShellAttached) ProtoMessage() {}
 
 func (x *ShellAttached) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[50]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4972,7 +5060,7 @@ func (x *ShellAttached) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShellAttached.ProtoReflect.Descriptor instead.
 func (*ShellAttached) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{50}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ShellAttached) GetRequestId() string {
@@ -4991,7 +5079,7 @@ type ShellStdin struct {
 
 func (x *ShellStdin) Reset() {
 	*x = ShellStdin{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[51]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5003,7 +5091,7 @@ func (x *ShellStdin) String() string {
 func (*ShellStdin) ProtoMessage() {}
 
 func (x *ShellStdin) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[51]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5016,7 +5104,7 @@ func (x *ShellStdin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShellStdin.ProtoReflect.Descriptor instead.
 func (*ShellStdin) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{51}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *ShellStdin) GetData() []byte {
@@ -5035,7 +5123,7 @@ type ShellStdout struct {
 
 func (x *ShellStdout) Reset() {
 	*x = ShellStdout{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[52]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5047,7 +5135,7 @@ func (x *ShellStdout) String() string {
 func (*ShellStdout) ProtoMessage() {}
 
 func (x *ShellStdout) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[52]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5060,7 +5148,7 @@ func (x *ShellStdout) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShellStdout.ProtoReflect.Descriptor instead.
 func (*ShellStdout) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{52}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *ShellStdout) GetData() []byte {
@@ -5080,7 +5168,7 @@ type ShellResize struct {
 
 func (x *ShellResize) Reset() {
 	*x = ShellResize{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[53]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5092,7 +5180,7 @@ func (x *ShellResize) String() string {
 func (*ShellResize) ProtoMessage() {}
 
 func (x *ShellResize) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[53]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5105,7 +5193,7 @@ func (x *ShellResize) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShellResize.ProtoReflect.Descriptor instead.
 func (*ShellResize) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{53}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ShellResize) GetCols() uint32 {
@@ -5131,7 +5219,7 @@ type ShellExit struct {
 
 func (x *ShellExit) Reset() {
 	*x = ShellExit{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[54]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5143,7 +5231,7 @@ func (x *ShellExit) String() string {
 func (*ShellExit) ProtoMessage() {}
 
 func (x *ShellExit) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[54]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5156,7 +5244,7 @@ func (x *ShellExit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShellExit.ProtoReflect.Descriptor instead.
 func (*ShellExit) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{54}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *ShellExit) GetCode() int32 {
@@ -5175,7 +5263,7 @@ type ShellStartError struct {
 
 func (x *ShellStartError) Reset() {
 	*x = ShellStartError{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[55]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5187,7 +5275,7 @@ func (x *ShellStartError) String() string {
 func (*ShellStartError) ProtoMessage() {}
 
 func (x *ShellStartError) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[55]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5200,7 +5288,7 @@ func (x *ShellStartError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShellStartError.ProtoReflect.Descriptor instead.
 func (*ShellStartError) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{55}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *ShellStartError) GetMessage() string {
@@ -5282,10 +5370,13 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\fby_namespace\x18\x01 \x03(\v20.angelcloud.runner.v1.RepoUsage.ByNamespaceEntryR\vbyNamespace\x1a^\n" +
 	"\x10ByNamespaceEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x124\n" +
-	"\x05value\x18\x02 \x01(\v2\x1e.angelcloud.runner.v1.RepoDiskR\x05value:\x028\x01\"\xa5\x01\n" +
+	"\x05value\x18\x02 \x01(\v2\x1e.angelcloud.runner.v1.RepoDiskR\x05value:\x028\x01\"\xe2\x01\n" +
 	"\bRepoDisk\x12\x12\n" +
 	"\x04used\x18\x01 \x01(\x03R\x04used\x12H\n" +
-	"\bservices\x18\x02 \x03(\v2,.angelcloud.runner.v1.RepoDisk.ServicesEntryR\bservices\x1a;\n" +
+	"\bservices\x18\x02 \x03(\v2,.angelcloud.runner.v1.RepoDisk.ServicesEntryR\bservices\x12\x1a\n" +
+	"\bdatasets\x18\x03 \x03(\tR\bdatasets\x12\x1f\n" +
+	"\vvolume_root\x18\x04 \x01(\bR\n" +
+	"volumeRoot\x1a;\n" +
 	"\rServicesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xda\x02\n" +
@@ -5336,7 +5427,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\n" +
 	"used_bytes\x18\x03 \x01(\x03R\tusedBytes\x12\x14\n" +
 	"\x05error\x18\x04 \x01(\tR\x05error\x12\x1c\n" +
-	"\tdestroyed\x18\x05 \x01(\bR\tdestroyed\"\xf9\x05\n" +
+	"\tdestroyed\x18\x05 \x01(\bR\tdestroyed\"\xea\x06\n" +
 	"\bSnapshot\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12<\n" +
 	"\x06runner\x18\x02 \x01(\v2$.angelcloud.runner.v1.RunnerIdentityR\x06runner\x12B\n" +
@@ -5350,10 +5441,16 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x05repos\x18\n" +
 	" \x03(\v2\x1a.angelcloud.runner.v1.RepoR\x05repos\x124\n" +
 	"\x05drops\x18\v \x03(\v2\x1e.angelcloud.runner.v1.RepoDropR\x05drops\x12I\n" +
-	"\x0enamespace_keys\x18\f \x03(\v2\".angelcloud.runner.v1.NamespaceKeyR\rnamespaceKeys\x1a9\n" +
+	"\x0enamespace_keys\x18\f \x03(\v2\".angelcloud.runner.v1.NamespaceKeyR\rnamespaceKeys\x12F\n" +
+	"\rservice_drops\x18\r \x03(\v2!.angelcloud.runner.v1.ServiceDropR\fserviceDrops\x12'\n" +
+	"\x0fnamespace_drops\x18\x0e \x03(\tR\x0enamespaceDrops\x1a9\n" +
 	"\vConfigEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"J\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"O\n" +
+	"\vServiceDrop\x12!\n" +
+	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12\x1d\n" +
+	"\n" +
+	"service_id\x18\x02 \x01(\tR\tserviceId\"J\n" +
 	"\fNamespaceKey\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12\x17\n" +
 	"\azfs_key\x18\x02 \x01(\fR\x06zfsKey\"\x91\x01\n" +
@@ -5726,7 +5823,7 @@ func file_api_runner_v1_runner_proto_rawDescGZIP() []byte {
 }
 
 var file_api_runner_v1_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_api_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 62)
+var file_api_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 63)
 var file_api_runner_v1_runner_proto_goTypes = []any{
 	(ProtocolVersion)(0),         // 0: angelcloud.runner.v1.ProtocolVersion
 	(Capability)(0),              // 1: angelcloud.runner.v1.Capability
@@ -5756,68 +5853,69 @@ var file_api_runner_v1_runner_proto_goTypes = []any{
 	(*RuntimeReport)(nil),        // 25: angelcloud.runner.v1.RuntimeReport
 	(*VolumeReport)(nil),         // 26: angelcloud.runner.v1.VolumeReport
 	(*Snapshot)(nil),             // 27: angelcloud.runner.v1.Snapshot
-	(*NamespaceKey)(nil),         // 28: angelcloud.runner.v1.NamespaceKey
-	(*SnapshotPart)(nil),         // 29: angelcloud.runner.v1.SnapshotPart
-	(*RunnerIdentity)(nil),       // 30: angelcloud.runner.v1.RunnerIdentity
-	(*RuntimeVersion)(nil),       // 31: angelcloud.runner.v1.RuntimeVersion
-	(*Release)(nil),              // 32: angelcloud.runner.v1.Release
-	(*Cell)(nil),                 // 33: angelcloud.runner.v1.Cell
-	(*CellNetwork)(nil),          // 34: angelcloud.runner.v1.CellNetwork
-	(*CellVolume)(nil),           // 35: angelcloud.runner.v1.CellVolume
-	(*NetworkDNS)(nil),           // 36: angelcloud.runner.v1.NetworkDNS
-	(*AddressList)(nil),          // 37: angelcloud.runner.v1.AddressList
-	(*Volume)(nil),               // 38: angelcloud.runner.v1.Volume
-	(*NamespaceQuota)(nil),       // 39: angelcloud.runner.v1.NamespaceQuota
-	(*Repo)(nil),                 // 40: angelcloud.runner.v1.Repo
-	(*RepoDrop)(nil),             // 41: angelcloud.runner.v1.RepoDrop
-	(*FileOperation)(nil),        // 42: angelcloud.runner.v1.FileOperation
-	(*FilePart)(nil),             // 43: angelcloud.runner.v1.FilePart
-	(*FileResult)(nil),           // 44: angelcloud.runner.v1.FileResult
-	(*FileEntryResult)(nil),      // 45: angelcloud.runner.v1.FileEntryResult
-	(*CancelOperation)(nil),      // 46: angelcloud.runner.v1.CancelOperation
-	(*OpenShell)(nil),            // 47: angelcloud.runner.v1.OpenShell
-	(*TransferRunner)(nil),       // 48: angelcloud.runner.v1.TransferRunner
-	(*TransferHeader)(nil),       // 49: angelcloud.runner.v1.TransferHeader
-	(*TransferBackend)(nil),      // 50: angelcloud.runner.v1.TransferBackend
-	(*TransferAttach)(nil),       // 51: angelcloud.runner.v1.TransferAttach
-	(*TransferAttached)(nil),     // 52: angelcloud.runner.v1.TransferAttached
-	(*TransferChunk)(nil),        // 53: angelcloud.runner.v1.TransferChunk
-	(*TransferEnd)(nil),          // 54: angelcloud.runner.v1.TransferEnd
-	(*TransferResult)(nil),       // 55: angelcloud.runner.v1.TransferResult
-	(*ShellRunner)(nil),          // 56: angelcloud.runner.v1.ShellRunner
-	(*ShellBackend)(nil),         // 57: angelcloud.runner.v1.ShellBackend
-	(*ShellAttach)(nil),          // 58: angelcloud.runner.v1.ShellAttach
-	(*ShellAttached)(nil),        // 59: angelcloud.runner.v1.ShellAttached
-	(*ShellStdin)(nil),           // 60: angelcloud.runner.v1.ShellStdin
-	(*ShellStdout)(nil),          // 61: angelcloud.runner.v1.ShellStdout
-	(*ShellResize)(nil),          // 62: angelcloud.runner.v1.ShellResize
-	(*ShellExit)(nil),            // 63: angelcloud.runner.v1.ShellExit
-	(*ShellStartError)(nil),      // 64: angelcloud.runner.v1.ShellStartError
-	nil,                          // 65: angelcloud.runner.v1.RepoUsage.ByNamespaceEntry
-	nil,                          // 66: angelcloud.runner.v1.RepoDisk.ServicesEntry
-	nil,                          // 67: angelcloud.runner.v1.Snapshot.ConfigEntry
-	nil,                          // 68: angelcloud.runner.v1.Release.BuildEnvEntry
-	nil,                          // 69: angelcloud.runner.v1.Cell.EnvEntry
-	nil,                          // 70: angelcloud.runner.v1.NetworkDNS.RecordsEntry
+	(*ServiceDrop)(nil),          // 28: angelcloud.runner.v1.ServiceDrop
+	(*NamespaceKey)(nil),         // 29: angelcloud.runner.v1.NamespaceKey
+	(*SnapshotPart)(nil),         // 30: angelcloud.runner.v1.SnapshotPart
+	(*RunnerIdentity)(nil),       // 31: angelcloud.runner.v1.RunnerIdentity
+	(*RuntimeVersion)(nil),       // 32: angelcloud.runner.v1.RuntimeVersion
+	(*Release)(nil),              // 33: angelcloud.runner.v1.Release
+	(*Cell)(nil),                 // 34: angelcloud.runner.v1.Cell
+	(*CellNetwork)(nil),          // 35: angelcloud.runner.v1.CellNetwork
+	(*CellVolume)(nil),           // 36: angelcloud.runner.v1.CellVolume
+	(*NetworkDNS)(nil),           // 37: angelcloud.runner.v1.NetworkDNS
+	(*AddressList)(nil),          // 38: angelcloud.runner.v1.AddressList
+	(*Volume)(nil),               // 39: angelcloud.runner.v1.Volume
+	(*NamespaceQuota)(nil),       // 40: angelcloud.runner.v1.NamespaceQuota
+	(*Repo)(nil),                 // 41: angelcloud.runner.v1.Repo
+	(*RepoDrop)(nil),             // 42: angelcloud.runner.v1.RepoDrop
+	(*FileOperation)(nil),        // 43: angelcloud.runner.v1.FileOperation
+	(*FilePart)(nil),             // 44: angelcloud.runner.v1.FilePart
+	(*FileResult)(nil),           // 45: angelcloud.runner.v1.FileResult
+	(*FileEntryResult)(nil),      // 46: angelcloud.runner.v1.FileEntryResult
+	(*CancelOperation)(nil),      // 47: angelcloud.runner.v1.CancelOperation
+	(*OpenShell)(nil),            // 48: angelcloud.runner.v1.OpenShell
+	(*TransferRunner)(nil),       // 49: angelcloud.runner.v1.TransferRunner
+	(*TransferHeader)(nil),       // 50: angelcloud.runner.v1.TransferHeader
+	(*TransferBackend)(nil),      // 51: angelcloud.runner.v1.TransferBackend
+	(*TransferAttach)(nil),       // 52: angelcloud.runner.v1.TransferAttach
+	(*TransferAttached)(nil),     // 53: angelcloud.runner.v1.TransferAttached
+	(*TransferChunk)(nil),        // 54: angelcloud.runner.v1.TransferChunk
+	(*TransferEnd)(nil),          // 55: angelcloud.runner.v1.TransferEnd
+	(*TransferResult)(nil),       // 56: angelcloud.runner.v1.TransferResult
+	(*ShellRunner)(nil),          // 57: angelcloud.runner.v1.ShellRunner
+	(*ShellBackend)(nil),         // 58: angelcloud.runner.v1.ShellBackend
+	(*ShellAttach)(nil),          // 59: angelcloud.runner.v1.ShellAttach
+	(*ShellAttached)(nil),        // 60: angelcloud.runner.v1.ShellAttached
+	(*ShellStdin)(nil),           // 61: angelcloud.runner.v1.ShellStdin
+	(*ShellStdout)(nil),          // 62: angelcloud.runner.v1.ShellStdout
+	(*ShellResize)(nil),          // 63: angelcloud.runner.v1.ShellResize
+	(*ShellExit)(nil),            // 64: angelcloud.runner.v1.ShellExit
+	(*ShellStartError)(nil),      // 65: angelcloud.runner.v1.ShellStartError
+	nil,                          // 66: angelcloud.runner.v1.RepoUsage.ByNamespaceEntry
+	nil,                          // 67: angelcloud.runner.v1.RepoDisk.ServicesEntry
+	nil,                          // 68: angelcloud.runner.v1.Snapshot.ConfigEntry
+	nil,                          // 69: angelcloud.runner.v1.Release.BuildEnvEntry
+	nil,                          // 70: angelcloud.runner.v1.Cell.EnvEntry
+	nil,                          // 71: angelcloud.runner.v1.NetworkDNS.RecordsEntry
 }
 var file_api_runner_v1_runner_proto_depIdxs = []int32{
 	15, // 0: angelcloud.runner.v1.RunnerToBackend.hello:type_name -> angelcloud.runner.v1.Hello
 	18, // 1: angelcloud.runner.v1.RunnerToBackend.heartbeat:type_name -> angelcloud.runner.v1.Heartbeat
 	21, // 2: angelcloud.runner.v1.RunnerToBackend.status_report:type_name -> angelcloud.runner.v1.StatusReport
-	44, // 3: angelcloud.runner.v1.RunnerToBackend.file_result:type_name -> angelcloud.runner.v1.FileResult
+	45, // 3: angelcloud.runner.v1.RunnerToBackend.file_result:type_name -> angelcloud.runner.v1.FileResult
 	16, // 4: angelcloud.runner.v1.BackendToRunner.welcome:type_name -> angelcloud.runner.v1.Welcome
 	27, // 5: angelcloud.runner.v1.BackendToRunner.snapshot:type_name -> angelcloud.runner.v1.Snapshot
-	29, // 6: angelcloud.runner.v1.BackendToRunner.snapshot_part:type_name -> angelcloud.runner.v1.SnapshotPart
+	30, // 6: angelcloud.runner.v1.BackendToRunner.snapshot_part:type_name -> angelcloud.runner.v1.SnapshotPart
 	22, // 7: angelcloud.runner.v1.BackendToRunner.report_ack:type_name -> angelcloud.runner.v1.ReportAck
-	42, // 8: angelcloud.runner.v1.BackendToRunner.file_operation:type_name -> angelcloud.runner.v1.FileOperation
-	47, // 9: angelcloud.runner.v1.BackendToRunner.open_shell:type_name -> angelcloud.runner.v1.OpenShell
-	46, // 10: angelcloud.runner.v1.BackendToRunner.cancel:type_name -> angelcloud.runner.v1.CancelOperation
+	43, // 8: angelcloud.runner.v1.BackendToRunner.file_operation:type_name -> angelcloud.runner.v1.FileOperation
+	48, // 9: angelcloud.runner.v1.BackendToRunner.open_shell:type_name -> angelcloud.runner.v1.OpenShell
+	47, // 10: angelcloud.runner.v1.BackendToRunner.cancel:type_name -> angelcloud.runner.v1.CancelOperation
 	17, // 11: angelcloud.runner.v1.BackendToRunner.drain:type_name -> angelcloud.runner.v1.Drain
 	1,  // 12: angelcloud.runner.v1.Hello.capabilities:type_name -> angelcloud.runner.v1.Capability
 	1,  // 13: angelcloud.runner.v1.Welcome.capabilities:type_name -> angelcloud.runner.v1.Capability
 	19, // 14: angelcloud.runner.v1.Heartbeat.repo_usage:type_name -> angelcloud.runner.v1.RepoUsage
-	65, // 15: angelcloud.runner.v1.RepoUsage.by_namespace:type_name -> angelcloud.runner.v1.RepoUsage.ByNamespaceEntry
-	66, // 16: angelcloud.runner.v1.RepoDisk.services:type_name -> angelcloud.runner.v1.RepoDisk.ServicesEntry
+	66, // 15: angelcloud.runner.v1.RepoUsage.by_namespace:type_name -> angelcloud.runner.v1.RepoUsage.ByNamespaceEntry
+	67, // 16: angelcloud.runner.v1.RepoDisk.services:type_name -> angelcloud.runner.v1.RepoDisk.ServicesEntry
 	23, // 17: angelcloud.runner.v1.StatusReport.cell:type_name -> angelcloud.runner.v1.CellReport
 	24, // 18: angelcloud.runner.v1.StatusReport.release:type_name -> angelcloud.runner.v1.ReleaseReport
 	25, // 19: angelcloud.runner.v1.StatusReport.runtime:type_name -> angelcloud.runner.v1.RuntimeReport
@@ -5827,65 +5925,66 @@ var file_api_runner_v1_runner_proto_depIdxs = []int32{
 	4,  // 23: angelcloud.runner.v1.ReleaseReport.status:type_name -> angelcloud.runner.v1.ReleaseState
 	5,  // 24: angelcloud.runner.v1.RuntimeReport.status:type_name -> angelcloud.runner.v1.RuntimeState
 	6,  // 25: angelcloud.runner.v1.VolumeReport.status:type_name -> angelcloud.runner.v1.VolumeState
-	30, // 26: angelcloud.runner.v1.Snapshot.runner:type_name -> angelcloud.runner.v1.RunnerIdentity
-	67, // 27: angelcloud.runner.v1.Snapshot.config:type_name -> angelcloud.runner.v1.Snapshot.ConfigEntry
-	31, // 28: angelcloud.runner.v1.Snapshot.runtimes:type_name -> angelcloud.runner.v1.RuntimeVersion
-	32, // 29: angelcloud.runner.v1.Snapshot.releases:type_name -> angelcloud.runner.v1.Release
-	33, // 30: angelcloud.runner.v1.Snapshot.cells:type_name -> angelcloud.runner.v1.Cell
-	36, // 31: angelcloud.runner.v1.Snapshot.networks:type_name -> angelcloud.runner.v1.NetworkDNS
-	38, // 32: angelcloud.runner.v1.Snapshot.volumes:type_name -> angelcloud.runner.v1.Volume
-	39, // 33: angelcloud.runner.v1.Snapshot.quotas:type_name -> angelcloud.runner.v1.NamespaceQuota
-	40, // 34: angelcloud.runner.v1.Snapshot.repos:type_name -> angelcloud.runner.v1.Repo
-	41, // 35: angelcloud.runner.v1.Snapshot.drops:type_name -> angelcloud.runner.v1.RepoDrop
-	28, // 36: angelcloud.runner.v1.Snapshot.namespace_keys:type_name -> angelcloud.runner.v1.NamespaceKey
-	5,  // 37: angelcloud.runner.v1.RuntimeVersion.status:type_name -> angelcloud.runner.v1.RuntimeState
-	4,  // 38: angelcloud.runner.v1.Release.status:type_name -> angelcloud.runner.v1.ReleaseState
-	68, // 39: angelcloud.runner.v1.Release.build_env:type_name -> angelcloud.runner.v1.Release.BuildEnvEntry
-	3,  // 40: angelcloud.runner.v1.Cell.desired_state:type_name -> angelcloud.runner.v1.CellState
-	34, // 41: angelcloud.runner.v1.Cell.network:type_name -> angelcloud.runner.v1.CellNetwork
-	35, // 42: angelcloud.runner.v1.Cell.volumes:type_name -> angelcloud.runner.v1.CellVolume
-	69, // 43: angelcloud.runner.v1.Cell.env:type_name -> angelcloud.runner.v1.Cell.EnvEntry
-	70, // 44: angelcloud.runner.v1.NetworkDNS.records:type_name -> angelcloud.runner.v1.NetworkDNS.RecordsEntry
-	7,  // 45: angelcloud.runner.v1.FileOperation.op:type_name -> angelcloud.runner.v1.FileOp
-	43, // 46: angelcloud.runner.v1.FileOperation.parts:type_name -> angelcloud.runner.v1.FilePart
-	2,  // 47: angelcloud.runner.v1.FileResult.reason:type_name -> angelcloud.runner.v1.ErrorReason
-	45, // 48: angelcloud.runner.v1.FileResult.entries:type_name -> angelcloud.runner.v1.FileEntryResult
-	43, // 49: angelcloud.runner.v1.FileResult.parts:type_name -> angelcloud.runner.v1.FilePart
-	51, // 50: angelcloud.runner.v1.TransferRunner.attach:type_name -> angelcloud.runner.v1.TransferAttach
-	53, // 51: angelcloud.runner.v1.TransferRunner.chunk:type_name -> angelcloud.runner.v1.TransferChunk
-	54, // 52: angelcloud.runner.v1.TransferRunner.end:type_name -> angelcloud.runner.v1.TransferEnd
-	55, // 53: angelcloud.runner.v1.TransferRunner.result:type_name -> angelcloud.runner.v1.TransferResult
-	49, // 54: angelcloud.runner.v1.TransferRunner.header:type_name -> angelcloud.runner.v1.TransferHeader
-	52, // 55: angelcloud.runner.v1.TransferBackend.attached:type_name -> angelcloud.runner.v1.TransferAttached
-	53, // 56: angelcloud.runner.v1.TransferBackend.chunk:type_name -> angelcloud.runner.v1.TransferChunk
-	54, // 57: angelcloud.runner.v1.TransferBackend.end:type_name -> angelcloud.runner.v1.TransferEnd
-	55, // 58: angelcloud.runner.v1.TransferBackend.result:type_name -> angelcloud.runner.v1.TransferResult
-	8,  // 59: angelcloud.runner.v1.TransferAttach.direction:type_name -> angelcloud.runner.v1.TransferDirection
-	2,  // 60: angelcloud.runner.v1.TransferResult.reason:type_name -> angelcloud.runner.v1.ErrorReason
-	58, // 61: angelcloud.runner.v1.ShellRunner.attach:type_name -> angelcloud.runner.v1.ShellAttach
-	61, // 62: angelcloud.runner.v1.ShellRunner.stdout:type_name -> angelcloud.runner.v1.ShellStdout
-	63, // 63: angelcloud.runner.v1.ShellRunner.exit:type_name -> angelcloud.runner.v1.ShellExit
-	64, // 64: angelcloud.runner.v1.ShellRunner.start_error:type_name -> angelcloud.runner.v1.ShellStartError
-	59, // 65: angelcloud.runner.v1.ShellBackend.attached:type_name -> angelcloud.runner.v1.ShellAttached
-	60, // 66: angelcloud.runner.v1.ShellBackend.stdin:type_name -> angelcloud.runner.v1.ShellStdin
-	62, // 67: angelcloud.runner.v1.ShellBackend.resize:type_name -> angelcloud.runner.v1.ShellResize
-	20, // 68: angelcloud.runner.v1.RepoUsage.ByNamespaceEntry.value:type_name -> angelcloud.runner.v1.RepoDisk
-	37, // 69: angelcloud.runner.v1.NetworkDNS.RecordsEntry.value:type_name -> angelcloud.runner.v1.AddressList
-	9,  // 70: angelcloud.runner.v1.Runner.Enroll:input_type -> angelcloud.runner.v1.EnrollRequest
-	11, // 71: angelcloud.runner.v1.Runner.Authenticate:input_type -> angelcloud.runner.v1.AuthenticateRequest
-	13, // 72: angelcloud.runner.v1.Runner.Connect:input_type -> angelcloud.runner.v1.RunnerToBackend
-	48, // 73: angelcloud.runner.v1.Runner.Transfer:input_type -> angelcloud.runner.v1.TransferRunner
-	56, // 74: angelcloud.runner.v1.Runner.Shell:input_type -> angelcloud.runner.v1.ShellRunner
-	10, // 75: angelcloud.runner.v1.Runner.Enroll:output_type -> angelcloud.runner.v1.EnrollResponse
-	12, // 76: angelcloud.runner.v1.Runner.Authenticate:output_type -> angelcloud.runner.v1.AuthenticateResponse
-	14, // 77: angelcloud.runner.v1.Runner.Connect:output_type -> angelcloud.runner.v1.BackendToRunner
-	50, // 78: angelcloud.runner.v1.Runner.Transfer:output_type -> angelcloud.runner.v1.TransferBackend
-	57, // 79: angelcloud.runner.v1.Runner.Shell:output_type -> angelcloud.runner.v1.ShellBackend
-	75, // [75:80] is the sub-list for method output_type
-	70, // [70:75] is the sub-list for method input_type
-	70, // [70:70] is the sub-list for extension type_name
-	70, // [70:70] is the sub-list for extension extendee
-	0,  // [0:70] is the sub-list for field type_name
+	31, // 26: angelcloud.runner.v1.Snapshot.runner:type_name -> angelcloud.runner.v1.RunnerIdentity
+	68, // 27: angelcloud.runner.v1.Snapshot.config:type_name -> angelcloud.runner.v1.Snapshot.ConfigEntry
+	32, // 28: angelcloud.runner.v1.Snapshot.runtimes:type_name -> angelcloud.runner.v1.RuntimeVersion
+	33, // 29: angelcloud.runner.v1.Snapshot.releases:type_name -> angelcloud.runner.v1.Release
+	34, // 30: angelcloud.runner.v1.Snapshot.cells:type_name -> angelcloud.runner.v1.Cell
+	37, // 31: angelcloud.runner.v1.Snapshot.networks:type_name -> angelcloud.runner.v1.NetworkDNS
+	39, // 32: angelcloud.runner.v1.Snapshot.volumes:type_name -> angelcloud.runner.v1.Volume
+	40, // 33: angelcloud.runner.v1.Snapshot.quotas:type_name -> angelcloud.runner.v1.NamespaceQuota
+	41, // 34: angelcloud.runner.v1.Snapshot.repos:type_name -> angelcloud.runner.v1.Repo
+	42, // 35: angelcloud.runner.v1.Snapshot.drops:type_name -> angelcloud.runner.v1.RepoDrop
+	29, // 36: angelcloud.runner.v1.Snapshot.namespace_keys:type_name -> angelcloud.runner.v1.NamespaceKey
+	28, // 37: angelcloud.runner.v1.Snapshot.service_drops:type_name -> angelcloud.runner.v1.ServiceDrop
+	5,  // 38: angelcloud.runner.v1.RuntimeVersion.status:type_name -> angelcloud.runner.v1.RuntimeState
+	4,  // 39: angelcloud.runner.v1.Release.status:type_name -> angelcloud.runner.v1.ReleaseState
+	69, // 40: angelcloud.runner.v1.Release.build_env:type_name -> angelcloud.runner.v1.Release.BuildEnvEntry
+	3,  // 41: angelcloud.runner.v1.Cell.desired_state:type_name -> angelcloud.runner.v1.CellState
+	35, // 42: angelcloud.runner.v1.Cell.network:type_name -> angelcloud.runner.v1.CellNetwork
+	36, // 43: angelcloud.runner.v1.Cell.volumes:type_name -> angelcloud.runner.v1.CellVolume
+	70, // 44: angelcloud.runner.v1.Cell.env:type_name -> angelcloud.runner.v1.Cell.EnvEntry
+	71, // 45: angelcloud.runner.v1.NetworkDNS.records:type_name -> angelcloud.runner.v1.NetworkDNS.RecordsEntry
+	7,  // 46: angelcloud.runner.v1.FileOperation.op:type_name -> angelcloud.runner.v1.FileOp
+	44, // 47: angelcloud.runner.v1.FileOperation.parts:type_name -> angelcloud.runner.v1.FilePart
+	2,  // 48: angelcloud.runner.v1.FileResult.reason:type_name -> angelcloud.runner.v1.ErrorReason
+	46, // 49: angelcloud.runner.v1.FileResult.entries:type_name -> angelcloud.runner.v1.FileEntryResult
+	44, // 50: angelcloud.runner.v1.FileResult.parts:type_name -> angelcloud.runner.v1.FilePart
+	52, // 51: angelcloud.runner.v1.TransferRunner.attach:type_name -> angelcloud.runner.v1.TransferAttach
+	54, // 52: angelcloud.runner.v1.TransferRunner.chunk:type_name -> angelcloud.runner.v1.TransferChunk
+	55, // 53: angelcloud.runner.v1.TransferRunner.end:type_name -> angelcloud.runner.v1.TransferEnd
+	56, // 54: angelcloud.runner.v1.TransferRunner.result:type_name -> angelcloud.runner.v1.TransferResult
+	50, // 55: angelcloud.runner.v1.TransferRunner.header:type_name -> angelcloud.runner.v1.TransferHeader
+	53, // 56: angelcloud.runner.v1.TransferBackend.attached:type_name -> angelcloud.runner.v1.TransferAttached
+	54, // 57: angelcloud.runner.v1.TransferBackend.chunk:type_name -> angelcloud.runner.v1.TransferChunk
+	55, // 58: angelcloud.runner.v1.TransferBackend.end:type_name -> angelcloud.runner.v1.TransferEnd
+	56, // 59: angelcloud.runner.v1.TransferBackend.result:type_name -> angelcloud.runner.v1.TransferResult
+	8,  // 60: angelcloud.runner.v1.TransferAttach.direction:type_name -> angelcloud.runner.v1.TransferDirection
+	2,  // 61: angelcloud.runner.v1.TransferResult.reason:type_name -> angelcloud.runner.v1.ErrorReason
+	59, // 62: angelcloud.runner.v1.ShellRunner.attach:type_name -> angelcloud.runner.v1.ShellAttach
+	62, // 63: angelcloud.runner.v1.ShellRunner.stdout:type_name -> angelcloud.runner.v1.ShellStdout
+	64, // 64: angelcloud.runner.v1.ShellRunner.exit:type_name -> angelcloud.runner.v1.ShellExit
+	65, // 65: angelcloud.runner.v1.ShellRunner.start_error:type_name -> angelcloud.runner.v1.ShellStartError
+	60, // 66: angelcloud.runner.v1.ShellBackend.attached:type_name -> angelcloud.runner.v1.ShellAttached
+	61, // 67: angelcloud.runner.v1.ShellBackend.stdin:type_name -> angelcloud.runner.v1.ShellStdin
+	63, // 68: angelcloud.runner.v1.ShellBackend.resize:type_name -> angelcloud.runner.v1.ShellResize
+	20, // 69: angelcloud.runner.v1.RepoUsage.ByNamespaceEntry.value:type_name -> angelcloud.runner.v1.RepoDisk
+	38, // 70: angelcloud.runner.v1.NetworkDNS.RecordsEntry.value:type_name -> angelcloud.runner.v1.AddressList
+	9,  // 71: angelcloud.runner.v1.Runner.Enroll:input_type -> angelcloud.runner.v1.EnrollRequest
+	11, // 72: angelcloud.runner.v1.Runner.Authenticate:input_type -> angelcloud.runner.v1.AuthenticateRequest
+	13, // 73: angelcloud.runner.v1.Runner.Connect:input_type -> angelcloud.runner.v1.RunnerToBackend
+	49, // 74: angelcloud.runner.v1.Runner.Transfer:input_type -> angelcloud.runner.v1.TransferRunner
+	57, // 75: angelcloud.runner.v1.Runner.Shell:input_type -> angelcloud.runner.v1.ShellRunner
+	10, // 76: angelcloud.runner.v1.Runner.Enroll:output_type -> angelcloud.runner.v1.EnrollResponse
+	12, // 77: angelcloud.runner.v1.Runner.Authenticate:output_type -> angelcloud.runner.v1.AuthenticateResponse
+	14, // 78: angelcloud.runner.v1.Runner.Connect:output_type -> angelcloud.runner.v1.BackendToRunner
+	51, // 79: angelcloud.runner.v1.Runner.Transfer:output_type -> angelcloud.runner.v1.TransferBackend
+	58, // 80: angelcloud.runner.v1.Runner.Shell:output_type -> angelcloud.runner.v1.ShellBackend
+	76, // [76:81] is the sub-list for method output_type
+	71, // [71:76] is the sub-list for method input_type
+	71, // [71:71] is the sub-list for extension type_name
+	71, // [71:71] is the sub-list for extension extendee
+	0,  // [0:71] is the sub-list for field type_name
 }
 
 func init() { file_api_runner_v1_runner_proto_init() }
@@ -5915,27 +6014,27 @@ func file_api_runner_v1_runner_proto_init() {
 		(*StatusReport_Runtime)(nil),
 		(*StatusReport_Volume)(nil),
 	}
-	file_api_runner_v1_runner_proto_msgTypes[30].OneofWrappers = []any{}
-	file_api_runner_v1_runner_proto_msgTypes[39].OneofWrappers = []any{
+	file_api_runner_v1_runner_proto_msgTypes[31].OneofWrappers = []any{}
+	file_api_runner_v1_runner_proto_msgTypes[40].OneofWrappers = []any{
 		(*TransferRunner_Attach)(nil),
 		(*TransferRunner_Chunk)(nil),
 		(*TransferRunner_End)(nil),
 		(*TransferRunner_Result)(nil),
 		(*TransferRunner_Header)(nil),
 	}
-	file_api_runner_v1_runner_proto_msgTypes[41].OneofWrappers = []any{
+	file_api_runner_v1_runner_proto_msgTypes[42].OneofWrappers = []any{
 		(*TransferBackend_Attached)(nil),
 		(*TransferBackend_Chunk)(nil),
 		(*TransferBackend_End)(nil),
 		(*TransferBackend_Result)(nil),
 	}
-	file_api_runner_v1_runner_proto_msgTypes[47].OneofWrappers = []any{
+	file_api_runner_v1_runner_proto_msgTypes[48].OneofWrappers = []any{
 		(*ShellRunner_Attach)(nil),
 		(*ShellRunner_Stdout)(nil),
 		(*ShellRunner_Exit)(nil),
 		(*ShellRunner_StartError)(nil),
 	}
-	file_api_runner_v1_runner_proto_msgTypes[48].OneofWrappers = []any{
+	file_api_runner_v1_runner_proto_msgTypes[49].OneofWrappers = []any{
 		(*ShellBackend_Attached)(nil),
 		(*ShellBackend_Stdin)(nil),
 		(*ShellBackend_Resize)(nil),
@@ -5946,7 +6045,7 @@ func file_api_runner_v1_runner_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_runner_v1_runner_proto_rawDesc), len(file_api_runner_v1_runner_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   62,
+			NumMessages:   63,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -36,7 +36,7 @@ func (p *Platform) bindPlatformConfig() {
 			if err := json.Unmarshal([]byte(e.Record.GetString("value")), &v); err != nil || v < 0 {
 				return validation.Errors{"value": validation.NewError("validation_credits", "Must be a number of billionths of a dollar per MB-hour, 0 or more.")}
 			}
-		case userNamespacesKey:
+		case userNamespacesKey, repoSweepKey:
 			var allowed bool
 			if err := json.Unmarshal([]byte(e.Record.GetString("value")), &allowed); err != nil {
 				return validation.Errors{"value": validation.NewError("validation_bool", "Must be true or false.")}

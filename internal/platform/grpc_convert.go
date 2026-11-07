@@ -78,6 +78,10 @@ func snapshotProto(s *api.WatchResponse) (*runnerv1.Snapshot, error) {
 	for _, d := range s.Drops {
 		out.Drops = append(out.Drops, &runnerv1.RepoDrop{Id: d.ID, NamespaceId: d.NamespaceID, ServiceId: d.ServiceID})
 	}
+	for _, d := range s.ServiceDrops {
+		out.ServiceDrops = append(out.ServiceDrops, &runnerv1.ServiceDrop{NamespaceId: d.NamespaceID, ServiceId: d.ServiceID})
+	}
+	out.NamespaceDrops = append(out.NamespaceDrops, s.NamespaceDrops...)
 	for _, k := range s.NamespaceKeys {
 		out.NamespaceKeys = append(out.NamespaceKeys, &runnerv1.NamespaceKey{NamespaceId: k.NamespaceID, ZfsKey: k.ZFSKey})
 	}
@@ -175,7 +179,7 @@ func heartbeatFromProto(h *runnerv1.Heartbeat) api.Heartbeat {
 			if disk == nil {
 				continue
 			}
-			out.RepoUsage[ns] = api.RepoDisk{Used: disk.GetUsed(), Services: disk.GetServices()}
+			out.RepoUsage[ns] = api.RepoDisk{Used: disk.GetUsed(), Services: disk.GetServices(), Datasets: disk.GetDatasets(), VolumeRoot: disk.GetVolumeRoot()}
 		}
 	}
 	return out
