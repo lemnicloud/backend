@@ -18,7 +18,11 @@ import (
 	"sync"
 	"time"
 
+	validation "github.com/pocketbase/ozzo-validation/v4"
 	"github.com/pocketbase/pocketbase/core"
+
+	// So a time zone can be checked on a host with no zone files.
+	_ "time/tzdata"
 )
 
 // Monitoring embeds a Grafana dashboard in the console. The monitoring host's Caddy sends
@@ -114,6 +118,12 @@ func (c grafanaConfig) do(ctx context.Context, method, path string, org int, bod
 }
 
 func (p *Platform) bindMonitoring() {
+	p.app.OnRecordValidate("users").BindFunc(func(e *core.RecordEvent) error {
+		if !validTimezone(e.Record.GetString("timezone")) {
+			return validation.Errors{"timezone": validation.NewError("validation_timezone", "Choose a time zone from the list.")}
+		}
+		return e.Next()
+	})
 	p.app.OnRecordAfterDeleteSuccess("namespaces").BindFunc(func(e *core.RecordEvent) error {
 		p.monitoringMu.Lock()
 		delete(p.monitoringSetup, e.Record.Id)
@@ -159,13 +169,35 @@ func (p *Platform) openMonitoring(e *core.RequestEvent) error {
 	http.SetCookie(e.Response, &http.Cookie{Name: monitoringNamespaceCookie, Value: ns.Id, Path: "/", HttpOnly: true, Secure: true})
 	// No var-datasource: the dashboard's datasource variable falls back to the org's only
 	// Prometheus datasource.
+	// No time range: it's the one saved on the dashboard. The time zone is the user's.
 	loc := fmt.Sprintf(
-		"/d/%s/angelcloud-service?orgId=%d&from=now-1h&to=now&timezone=browser&var-service_id=%s&kiosk&_dash.hideLinks&refresh=1m",
-		url.PathEscape(cfg.dashboardUID), ns.GetInt("grafana_org_id"), url.QueryEscape(svc.Id))
+		"/d/%s/angelcloud-service?orgId=%d&timezone=%s&var-service_id=%s&kiosk&_dash.hideLinks&refresh=1m",
+		url.PathEscape(cfg.dashboardUID), ns.GetInt("grafana_org_id"), url.QueryEscape(grafanaTimezone(user.GetString("timezone"))), url.QueryEscape(svc.Id))
 	if theme := e.Request.PostFormValue("theme"); theme == "light" || theme == "dark" {
 		loc += "&theme=" + theme
 	}
 	return e.Redirect(http.StatusSeeOther, loc)
+}
+
+// validTimezone reports whether value can be a user's time zone: empty for the default, or an
+// IANA name. time.LoadLocation also takes "Local", which means nothing to a user.
+func validTimezone(value string) bool {
+	if value == "" {
+		return true
+	}
+	if value == "Local" {
+		return false
+	}
+	_, err := time.LoadLocation(value)
+	return err == nil
+}
+
+// grafanaTimezone is a user's time zone as Grafana's URL takes it, where UTC is written utc.
+func grafanaTimezone(value string) string {
+	if value == "" || value == "UTC" {
+		return "utc"
+	}
+	return value
 }
 
 // grafanaSetupFor is how long a namespace's Grafana setup is trusted before checking it again.

@@ -75,3 +75,32 @@ func TestVerifyMonitoringRejectsUnauthorizedNamespace(t *testing.T) {
 		},
 	}).Test(t)
 }
+
+func TestUserTimezone(t *testing.T) {
+	for value, want := range map[string]string{"": "utc", "UTC": "utc", "Asia/Jakarta": "Asia/Jakarta"} {
+		if got := grafanaTimezone(value); got != want {
+			t.Errorf("grafanaTimezone(%q) = %q, want %q", value, got, want)
+		}
+		if !validTimezone(value) {
+			t.Errorf("%q refused", value)
+		}
+	}
+	for _, value := range []string{"Local", "Mars/Olympus", "../../etc/passwd", "Asia/Jakarta&from=now-1y"} {
+		if validTimezone(value) {
+			t.Errorf("%q accepted", value)
+		}
+	}
+	app := newApp(t)
+	u, err := newUser(t, app, "tzuser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Set("timezone", "Mars/Olympus")
+	if err := app.Save(u); err == nil {
+		t.Fatal("saved an unknown time zone")
+	}
+	u.Set("timezone", "Asia/Jakarta")
+	if err := app.Save(u); err != nil {
+		t.Fatal(err)
+	}
+}
