@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"mime"
 	"net"
@@ -16,14 +18,17 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/disintegration/imaging"
 	"github.com/gabriel-vasile/mimetype"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
+	_ "golang.org/x/image/webp" // decodes WebP runtime icons
 	"golang.org/x/net/html"
 	"golang.org/x/sync/singleflight"
 )
@@ -52,6 +57,11 @@ var serviceIconTypes = map[string]string{
 	"image/gif":                ".gif",
 	"image/jpeg":               ".jpg",
 	"image/webp":               ".webp",
+}
+
+// The Content-Type each stored extension is served with.
+var faviconContentTypes = map[string]string{
+	".png": "image/png", ".ico": "image/x-icon", ".svg": "image/svg+xml", ".gif": "image/gif", ".jpg": "image/jpeg", ".webp": "image/webp",
 }
 
 // errIconUnreachable is a check that couldn't reach the service. Its stored icon is kept.
@@ -301,32 +311,130 @@ type favicons struct {
 	group  singleflight.Group
 	mu     sync.Mutex
 	failed map[string]time.Time
+	// Runtime icons at favicon size, by storage key.
+	runtimes map[string]*serviceIcon
 }
 
-// serviceFavicon serves a web service's favicon to the namespace's readers, fetching it from
-// the service when the stored one is more than serviceFaviconAge old.
+// serviceFavicon serves a service's icon to the namespace's readers. An application service has
+// its runtime's icon, scaled down to faviconSize. A web service has the favicon of its own site,
+// fetched again when the stored one is more than serviceFaviconAge old. A service with neither
+// gets an empty 200, so the console's requests don't show up as errors.
 func (p *Platform) serviceFavicon(e *core.RequestEvent) error {
 	svc, err := domainService(e, "readers")
 	if err != nil {
 		return err
+	}
+	e.Response.Header().Set("Cache-Control", "private, max-age=3600")
+	if rt, err := e.App.FindRecordById("runtimes", svc.GetString("runtime")); err == nil && rt.GetBool("application") {
+		icon, err := p.runtimeFavicon(e.App, rt)
+		if err != nil {
+			e.App.Logger().Warn("scaling runtime icon", "runtime", rt.Id, "error", err)
+		}
+		if icon == nil {
+			return noFavicon(e)
+		}
+		return writeFavicon(e, icon)
 	}
 	key, err := p.favicon(e.Request.Context(), svc, time.Now())
 	if err != nil {
 		e.App.Logger().Warn("fetching service favicon", "service", svc.Id, "error", err)
 	}
 	if key == "" {
-		return e.NotFoundError("This service has no icon.", nil)
+		return noFavicon(e)
 	}
 	fsys, err := e.App.NewFilesystem()
 	if err != nil {
 		return err
 	}
 	defer fsys.Close()
-	e.Response.Header().Set("Cache-Control", "private, max-age=3600")
 	if err := fsys.Serve(e.Response, e.Request, key, path.Base(key)); err != nil {
-		return e.NotFoundError("This service has no icon.", nil)
+		return noFavicon(e)
 	}
 	return nil
+}
+
+// noFavicon is the answer for a service without an icon: 200 with an empty body.
+func noFavicon(e *core.RequestEvent) error {
+	e.Response.Header().Set("Content-Length", "0")
+	e.Response.WriteHeader(http.StatusOK)
+	return nil
+}
+
+func writeFavicon(e *core.RequestEvent, icon *serviceIcon) error {
+	h := e.Response.Header()
+	h.Set("Content-Type", faviconContentTypes[icon.ext])
+	h.Set("Content-Length", strconv.Itoa(len(icon.data)))
+	// An SVG opened on its own can't run scripts or load anything.
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	h.Set("X-Content-Type-Options", "nosniff")
+	e.Response.WriteHeader(http.StatusOK)
+	_, err := e.Response.Write(icon.data)
+	return err
+}
+
+// faviconSize is the largest side of a raster runtime icon served as a favicon: twice the size
+// the console draws it, for high-density screens.
+const faviconSize = 64
+
+// runtimeFavicon is rt's icon at favicon size, or nil when it has none. An SVG is served as it is;
+// a PNG or WebP larger than faviconSize is scaled down and served as PNG. Results are kept per
+// icon file, and an uploaded icon gets a new file name.
+func (p *Platform) runtimeFavicon(app core.App, rt *core.Record) (*serviceIcon, error) {
+	name := rt.GetString("icon")
+	if name == "" {
+		return nil, nil
+	}
+	key := rt.BaseFilesPath() + "/" + name
+	p.favicons.mu.Lock()
+	cached, ok := p.favicons.runtimes[key]
+	p.favicons.mu.Unlock()
+	if ok {
+		return cached, nil
+	}
+	fsys, err := app.NewFilesystem()
+	if err != nil {
+		return nil, err
+	}
+	defer fsys.Close()
+	r, err := fsys.GetReader(key)
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(r, serviceIconMaxBytes+1))
+	r.Close()
+	if err != nil {
+		return nil, err
+	}
+	icon, err := scaleFavicon(data)
+	if err != nil || icon == nil {
+		return nil, err
+	}
+	p.favicons.mu.Lock()
+	if p.favicons.runtimes == nil {
+		p.favicons.runtimes = map[string]*serviceIcon{}
+	}
+	p.favicons.runtimes[key] = icon
+	p.favicons.mu.Unlock()
+	return icon, nil
+}
+
+func scaleFavicon(data []byte) (*serviceIcon, error) {
+	icon := iconFromBytes(data)
+	if icon == nil || icon.ext == ".svg" {
+		return icon, nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if b := img.Bounds(); b.Dx() <= faviconSize && b.Dy() <= faviconSize && icon.ext == ".png" {
+		return icon, nil
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, imaging.Fit(img, faviconSize, faviconSize, imaging.Lanczos)); err != nil {
+		return nil, err
+	}
+	return &serviceIcon{data: out.Bytes(), ext: ".png"}, nil
 }
 
 // favicon is the storage key of svc's favicon, or "" when it has none. A stale or missing one

@@ -294,11 +294,84 @@ func TestServiceFaviconEndpoint(t *testing.T) {
 		s.Test(t)
 	}
 
+	run := func(s tests.ApiScenario) {
+		t.Helper()
+		s.Method, s.URL, s.Headers = http.MethodGet, url, map[string]string{"Authorization": owner}
+		s.TestAppFactory, s.DisableTestAppCleanup = reuse, true
+		s.Test(t)
+	}
+	empty := func(t testing.TB, _ *tests.TestApp, res *http.Response) {
+		if res.Header.Get("Content-Length") != "0" {
+			t.Fatalf("Content-Length = %q, want an empty body", res.Header.Get("Content-Length"))
+		}
+	}
+
+	// A site without an icon answers 200 with nothing, not an error.
+	if _, err := app.DB().Update("services", dbx.Params{"favicon": ""}, dbx.HashExp{"id": svc.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	run(tests.ApiScenario{Name: "no favicon is an empty 200", ExpectedStatus: 200, NotExpectedContent: []string{`"data"`}, AfterTestFunc: empty})
+
+	// An application service has its runtime's icon, scaled down, whatever its site has.
+	rt, _ := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if _, err := app.DB().Update("runtimes", dbx.Params{"application": true}, dbx.HashExp{"id": rt.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	run(tests.ApiScenario{Name: "an application without a runtime icon is an empty 200", ExpectedStatus: 200, NotExpectedContent: []string{`"data"`}, AfterTestFunc: empty})
+	big := image.NewRGBA(image.Rect(0, 0, 256, 128))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, big); err != nil {
+		t.Fatal(err)
+	}
+	fsys, _ = app.NewFilesystem()
+	if err := fsys.Upload(buf.Bytes(), rt.BaseFilesPath()+"/runtime_icon.png"); err != nil {
+		t.Fatal(err)
+	}
+	fsys.Close()
+	if _, err := app.DB().Update("runtimes", dbx.Params{"icon": "runtime_icon.png"}, dbx.HashExp{"id": rt.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	run(tests.ApiScenario{Name: "an application gets its runtime's icon", ExpectedStatus: 200, ExpectedContent: []string{"PNG"},
+		AfterTestFunc: func(t testing.TB, _ *tests.TestApp, res *http.Response) {
+			if res.Header.Get("Content-Type") != "image/png" || res.Header.Get("Content-Length") == "0" {
+				t.Fatalf("headers = %v", res.Header)
+			}
+		}})
+
 	// Hidden from the services collection API.
 	rec, _ := app.FindRecordById("services", svc.Id)
 	raw, _ := rec.MarshalJSON()
 	if strings.Contains(string(raw), "favicon") {
 		t.Fatalf("favicon fields exposed: %s", raw)
+	}
+}
+
+func TestScaleFavicon(t *testing.T) {
+	encode := func(w, h int) []byte {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, w, h))); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	icon, err := scaleFavicon(encode(512, 256))
+	if err != nil || icon == nil || icon.ext != ".png" {
+		t.Fatalf("large PNG = %+v, %v", icon, err)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(icon.data))
+	if err != nil || cfg.Width != faviconSize || cfg.Height != faviconSize/2 {
+		t.Fatalf("scaled to %dx%d, %v", cfg.Width, cfg.Height, err)
+	}
+	small := encode(32, 32)
+	if icon, _ := scaleFavicon(small); icon == nil || !bytes.Equal(icon.data, small) {
+		t.Fatal("a small PNG was re-encoded")
+	}
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"></svg>`)
+	if icon, _ := scaleFavicon(svg); icon == nil || icon.ext != ".svg" || !bytes.Equal(icon.data, svg) {
+		t.Fatalf("SVG = %+v", icon)
+	}
+	if icon, _ := scaleFavicon([]byte("not an image")); icon != nil {
+		t.Fatal("accepted text")
 	}
 }
 
