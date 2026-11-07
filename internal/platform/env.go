@@ -33,10 +33,37 @@ const (
 	maxNamespaceEnvLoad = 4 << 20
 )
 
+// A variable's stage says when it's used. A run variable reaches the service and its builds,
+// as config vars do on other platforms. A build variable reaches builds only, so a token that
+// only a build needs never reaches the running service.
+const (
+	envStageRun   = "run"
+	envStageBuild = "build"
+)
+
 type envVarInput struct {
 	Key    string  `json:"key"`
-	Value  *string `json:"value"` // nil keeps an existing secret's value
+	Value  *string `json:"value"` // nil keeps an existing variable's value
 	Secret bool    `json:"secret"`
+	Stage  string  `json:"stage"` // empty keeps an existing variable's stage, or is run for a new one
+}
+
+func recordEnvStage(r *core.Record) string {
+	if r.GetString("stage") == envStageBuild {
+		return envStageBuild
+	}
+	return envStageRun
+}
+
+// inputEnvStage is the stage a variable about to be saved will have.
+func inputEnvStage(v envVarInput, existing *core.Record) string {
+	if v.Stage != "" {
+		return v.Stage
+	}
+	if existing != nil {
+		return recordEnvStage(existing)
+	}
+	return envStageRun
 }
 
 type putEnvRequest struct {
@@ -48,6 +75,7 @@ type envVarOutput struct {
 	Value     string `json:"value"` // always empty for a secret
 	Secret    bool   `json:"secret"`
 	Immutable bool   `json:"immutable"`
+	Stage     string `json:"stage"`
 }
 
 // getEnv lists a service's variables for its namespace's readers. Values are encrypted at
@@ -68,7 +96,7 @@ func (p *Platform) getEnv(e *core.RequestEvent) error {
 	}
 	vars := make([]envVarOutput, 0, len(rows))
 	for _, r := range rows {
-		v := envVarOutput{Key: r.GetString("key"), Secret: r.GetBool("secret"), Immutable: r.GetBool("immutable")}
+		v := envVarOutput{Key: r.GetString("key"), Secret: r.GetBool("secret"), Immutable: r.GetBool("immutable"), Stage: recordEnvStage(r)}
 		if !v.Secret {
 			v.Value = values[v.Key]
 		}
@@ -102,6 +130,9 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 			return e.BadRequestError(v.Key+" is set twice.", nil)
 		}
 		seen[v.Key] = true
+		if v.Stage != "" && v.Stage != envStageRun && v.Stage != envStageBuild {
+			return e.BadRequestError(v.Key+" must be used at run or at build.", nil)
+		}
 		if v.Value != nil && len(*v.Value) > maxEnvValueBytes {
 			return e.BadRequestError(fmt.Sprintf("%s can be up to %d KB.", v.Key, maxEnvValueBytes>>10), nil)
 		}
@@ -119,6 +150,9 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 	}
 
 	var changed []string
+	// Only a change to what the service runs with rolls its cells. A build variable waits
+	// for the next deploy.
+	rolls := false
 	err = e.App.RunInTransaction(func(tx core.App) error {
 		existing, stored, err := envValues(tx, svc)
 		if err != nil {
@@ -140,6 +174,7 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 					return err
 				}
 				changed = append(changed, "removed "+r.GetString("key"))
+				rolls = rolls || recordEnvStage(r) == envStageRun
 			}
 		}
 		col, err := tx.FindCollectionByNameOrId("env_vars")
@@ -153,7 +188,7 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 				if v.Value != nil {
 					value = *v.Value
 				}
-				if value != stored[v.Key] || v.Secret != r.GetBool("secret") {
+				if value != stored[v.Key] || v.Secret != r.GetBool("secret") || inputEnvStage(v, r) != recordEnvStage(r) {
 					return e.BadRequestError(v.Key+" can't be changed after the service is created.", nil)
 				}
 				// The runtime's flag sticks on the row, without rolling the cells.
@@ -181,20 +216,27 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 			if v.Value != nil {
 				value = *v.Value
 			}
-			if r.IsNew() || value != stored[v.Key] || v.Secret != r.GetBool("secret") {
+			stage := inputEnvStage(v, byKey[v.Key])
+			before := envStageRun
+			if !r.IsNew() {
+				before = recordEnvStage(r)
+			}
+			if r.IsNew() || value != stored[v.Key] || v.Secret != r.GetBool("secret") || stage != before {
+				rolls = rolls || stage == envStageRun || before == envStageRun && !r.IsNew()
 				sealed, err := platformkey.SealEnv(aead, svc.GetString("namespace"), svc.Id, v.Key, value)
 				if err != nil {
 					return err
 				}
 				r.Set("ciphertext", sealed)
 				r.Set("secret", v.Secret)
+				r.Set("stage", stage)
 				changed = append(changed, "set "+v.Key)
 				if err := tx.Save(r); err != nil {
 					return err
 				}
 			}
 		}
-		if len(changed) == 0 {
+		if !rolls {
 			return nil
 		}
 		svc.Set("env_version", svc.GetInt("env_version")+1)
@@ -205,6 +247,9 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 	}
 	if len(changed) == 0 {
 		return e.JSON(200, map[string]any{"changed": false})
+	}
+	if !rolls {
+		return e.JSON(200, map[string]any{"changed": true})
 	}
 
 	dep, err := envRelease(e.App, svc.Id, e.Auth.Id, changed)
@@ -300,7 +345,8 @@ func unmetRequiredEnv(app core.App, svc *core.Record) string {
 	}
 	return unmetRequired(required, func(key string) (string, bool, bool) {
 		v := have[key]
-		if v == nil {
+		// A runtime needs its variables to run, so a build variable doesn't count.
+		if v == nil || recordEnvStage(v) != envStageRun {
 			return "", false, false
 		}
 		return values[key], v.GetBool("secret"), true
@@ -314,9 +360,13 @@ func unmetRequiredInputs(app core.App, svc *core.Record, vars []envVarInput) str
 	if msg != "" || len(required) == 0 {
 		return msg
 	}
-	_, stored, err := envValues(app, svc)
+	rows, stored, err := envValues(app, svc)
 	if err != nil {
 		return "The runtime's required variables couldn't be checked."
+	}
+	byKey := map[string]*core.Record{}
+	for _, r := range rows {
+		byKey[r.GetString("key")] = r
 	}
 	incoming := map[string]envVarInput{}
 	for _, v := range vars {
@@ -324,7 +374,7 @@ func unmetRequiredInputs(app core.App, svc *core.Record, vars []envVarInput) str
 	}
 	return unmetRequired(required, func(key string) (string, bool, bool) {
 		v, ok := incoming[key]
-		if !ok {
+		if !ok || inputEnvStage(v, byKey[key]) != envStageRun {
 			return "", false, false
 		}
 		if v.Value == nil {
@@ -556,17 +606,21 @@ func NamespaceZFSKey(app core.App, namespaceID string) ([]byte, error) {
 }
 
 // serviceEnv is the complete environment of a service's process: the runtime's variables,
-// then the user's, then the platform's, which always win.
-func serviceEnv(app core.App, svc, rel *core.Record, runtimeEnvs map[string]string) (map[string]string, error) {
+// then the user's, then the platform's, which always win. A build also gets build variables.
+func serviceEnv(app core.App, svc, rel *core.Record, runtimeEnvs map[string]string, forBuild bool) (map[string]string, error) {
 	env := map[string]string{}
 	for k, v := range runtimeEnvs {
 		env[k] = v
 	}
-	_, values, err := envValues(app, svc)
+	rows, values, err := envValues(app, svc)
 	if err != nil {
 		return nil, err
 	}
-	maps.Copy(env, values)
+	for _, r := range rows {
+		if forBuild || recordEnvStage(r) == envStageRun {
+			env[r.GetString("key")] = values[r.GetString("key")]
+		}
+	}
 	if port := rel.GetInt("port"); port > 0 {
 		env["PORT"] = strconv.Itoa(port)
 	}

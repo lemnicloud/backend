@@ -189,7 +189,7 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 			if !c.Application {
 				c.TreeID = releaseTree(rel)
 			}
-			if c.Env, err = serviceEnv(tx, svc, rel, runtimeEnvs); err != nil {
+			if c.Env, err = serviceEnv(tx, svc, rel, runtimeEnvs, false); err != nil {
 				return err
 			}
 			c.Env["ANGEL_CELL_ID"] = cell.Id
@@ -347,7 +347,7 @@ func withBuild(app core.App, release *api.Release, svc, rel *core.Record, script
 			_ = decodeField(rt, "envs", &runtimeEnvs)
 		}
 	}
-	env, err := serviceEnv(app, svc, rel, runtimeEnvs)
+	env, err := serviceEnv(app, svc, rel, runtimeEnvs, true)
 	if err != nil {
 		return err
 	}

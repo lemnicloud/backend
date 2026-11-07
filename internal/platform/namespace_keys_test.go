@@ -157,3 +157,104 @@ func snapshotForKeys(namespace, volumeState string) *api.WatchResponse {
 		Drops:   []api.RepoDrop{{ID: "d", NamespaceID: namespace}},
 	}
 }
+
+func TestBuildStageVariables(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	storeEnv(t, app, svc, "RUN_VAR", "at run", false)
+	aead, err := envCipher(app, svc.GetString("namespace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := platformkey.SealEnv(aead, svc.GetString("namespace"), svc.Id, "NPM_TOKEN", "build-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustCreate(t, app, "env_vars", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "key": "NPM_TOKEN", "ciphertext": sealed, "secret": true, "stage": "build"})
+
+	run, err := serviceEnv(app, svc, rel, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run["RUN_VAR"] != "at run" {
+		t.Fatalf("run env RUN_VAR = %q", run["RUN_VAR"])
+	}
+	if _, leaked := run["NPM_TOKEN"]; leaked {
+		t.Fatal("a build variable reached the running service")
+	}
+	build, err := serviceEnv(app, svc, rel, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if build["RUN_VAR"] != "at run" || build["NPM_TOKEN"] != "build-only" {
+		t.Fatalf("build env = %q, %q", build["RUN_VAR"], build["NPM_TOKEN"])
+	}
+}
+
+func TestPutEnvStages(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	user, err := app.FindRecordById("users", ns.GetStringSlice("writers")[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := user.NewAuthToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory := func(testing.TB) *tests.TestApp { return app }
+	put := func(name, body string, status int, want ...string) {
+		t.Helper()
+		(&tests.ApiScenario{
+			Name: name, Method: http.MethodPut, URL: "/api/services/" + svc.Id + "/env",
+			Body:            strings.NewReader(body),
+			Headers:         map[string]string{"Authorization": token, "Content-Type": "application/json"},
+			ExpectedStatus:  status,
+			ExpectedContent: want,
+			TestAppFactory:  factory, DisableTestAppCleanup: true,
+		}).Test(t)
+	}
+	version := func() int {
+		t.Helper()
+		s, err := app.FindRecordById("services", svc.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.GetInt("env_version")
+	}
+	start := version()
+	put("a build variable doesn't roll the cells", `{"vars": [{"key": "NPM_TOKEN", "value": "t0ken", "secret": true, "stage": "build"}]}`, 200, `"changed":true`)
+	if version() != start {
+		t.Fatal("a build variable rolled the cells")
+	}
+	put("a run variable rolls them, and omitting a stage keeps it", `{"vars": [{"key": "NPM_TOKEN", "value": null, "secret": true}, {"key": "LOG_LEVEL", "value": "info"}]}`, 200, `"deployment"`)
+	if version() != start+1 {
+		t.Fatal("a run variable didn't roll the cells")
+	}
+	row, err := app.FindFirstRecordByFilter("env_vars", "key = 'NPM_TOKEN'")
+	if err != nil || recordEnvStage(row) != envStageBuild {
+		t.Fatalf("stage = %q, %v", row.GetString("stage"), err)
+	}
+	if got := storedEnv(t, app, svc.Id, "NPM_TOKEN"); got != "t0ken" {
+		t.Fatalf("value = %q", got)
+	}
+	row, _ = app.FindFirstRecordByFilter("env_vars", "key = 'LOG_LEVEL'")
+	if recordEnvStage(row) != envStageRun {
+		t.Fatalf("a new variable's stage = %q", row.GetString("stage"))
+	}
+	put("moving a variable from build to run rolls them", `{"vars": [{"key": "NPM_TOKEN", "value": null, "secret": true, "stage": "run"}, {"key": "LOG_LEVEL", "value": null}]}`, 200, `"deployment"`)
+	if version() != start+2 {
+		t.Fatal("moving to run didn't roll the cells")
+	}
+	put("removing a build variable doesn't", `{"vars": [{"key": "BUILD_ONE", "value": "x", "stage": "build"}, {"key": "NPM_TOKEN", "value": null, "secret": true}, {"key": "LOG_LEVEL", "value": null}]}`, 200, `"changed":true`)
+	before := version()
+	put("removed", `{"vars": [{"key": "NPM_TOKEN", "value": null, "secret": true}, {"key": "LOG_LEVEL", "value": null}]}`, 200, `"changed":true`)
+	if version() != before {
+		t.Fatal("removing a build variable rolled the cells")
+	}
+	put("an unknown stage is refused", `{"vars": [{"key": "X", "value": "1", "stage": "later"}]}`, 400, "must be used at run or at build")
+}
