@@ -2,28 +2,24 @@ package platform
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
+
+	"angelcloud/backend/internal/platformkey"
 )
 
 const (
@@ -31,12 +27,6 @@ const (
 	// Uploaded certificates travel inline in the one Caddy config every tenant shares.
 	maxNamespaceCertificates = 10
 	certificateRenewAhead    = 30 * 24 * time.Hour
-)
-
-var (
-	certificateKeyMu sync.Mutex
-	// The wrapping key, read once per data directory.
-	certificateAEADs = map[string]cipher.AEAD{}
 )
 
 // parseDomainCertificate checks only that the certificate covers host, has no IP
@@ -126,65 +116,31 @@ func (l *domainLookup) uploadedConflict(d *core.Record) string {
 	return l.certificateConflict(d, names)
 }
 
-// The wrapping key lives beside the database but is not in it, so a database copy
-// alone does not expose private keys. Back it up with the data directory: without
-// it, stored certificate keys cannot be decrypted.
-func domainCertificateAEAD(app core.App) (cipher.AEAD, error) {
-	certificateKeyMu.Lock()
-	defer certificateKeyMu.Unlock()
-	path := filepath.Join(app.DataDir(), "domain-certificate.key")
-	if aead, ok := certificateAEADs[path]; ok {
-		return aead, nil
-	}
-	key, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		key = make([]byte, 32)
-		if _, err := rand.Read(key); err != nil {
-			return nil, err
-		}
-		err = os.WriteFile(path, key, 0o600)
-	}
+// checkPlatformKey runs before the server starts: stored certificate keys are unreadable
+// without the platform key, so a missing one must be restored, not replaced.
+func checkPlatformKey(app core.App) error {
+	stored, err := app.CountRecords("domains", dbx.Not(dbx.HashExp{"certificate_key_encrypted": ""}))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if len(key) != 32 {
-		return nil, errors.New("invalid domain certificate wrapping key")
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	certificateAEADs[path] = aead
-	return aead, nil
+	return platformkey.Ensure(app.DataDir(), stored > 0)
 }
 
 // The domain id is the additional data, so a ciphertext can't be moved to another domain.
 func encryptDomainKey(app core.App, id, key string) (string, error) {
-	aead, err := domainCertificateAEAD(app)
+	aead, err := platformkey.AEAD(app.DataDir(), platformkey.DomainCertificates)
 	if err != nil {
 		return "", err
 	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, []byte(key), []byte(id))), nil
+	return platformkey.Seal(aead, []byte(key), []byte(id))
 }
 
 func decryptDomainKey(app core.App, id, encrypted string) (string, error) {
-	aead, err := domainCertificateAEAD(app)
+	aead, err := platformkey.AEAD(app.DataDir(), platformkey.DomainCertificates)
 	if err != nil {
 		return "", err
 	}
-	data, err := base64.StdEncoding.DecodeString(encrypted)
-	if err != nil || len(data) < aead.NonceSize() {
-		return "", errors.New("invalid encrypted domain certificate key")
-	}
-	key, err := aead.Open(nil, data[:aead.NonceSize()], data[aead.NonceSize():], []byte(id))
+	key, err := platformkey.Open(aead, encrypted, []byte(id))
 	return string(key), err
 }
 

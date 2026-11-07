@@ -39,7 +39,6 @@ bk() { [ ! -e "$$1" ] || cp -p "$$1" "$$K/"; }
 bk "$$A/bin/$(BIN)"
 bk "$$A/ansible.yaml"
 sqlite3 "$$A/data/pb/data.db" ".backup '$$K/data.db'"
-bk "$$A/data/pb/domain-certificate.key"
 echo "backup: $$K"
 install -m 0755 -o root -g wheel $(TMP)/$(BIN) "$$A/bin/$(BIN)"
 install -m 0644 -o root -g wheel $(TMP)/ansible.yaml "$$A/ansible.yaml"

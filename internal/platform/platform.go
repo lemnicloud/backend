@@ -60,6 +60,9 @@ func Register(app core.App) *Platform {
 	p.bindMonitoring()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		if err := checkPlatformKey(se.App); err != nil {
+			return err
+		}
 		p.loadStorageDomain(se.App)
 		// Before PocketBase's body limit: S3 objects can be any size, and uploads are streamed.
 		se.Router.Bind(&hook.Handler[*core.RequestEvent]{
