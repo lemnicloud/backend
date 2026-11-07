@@ -44,6 +44,7 @@ func TestVolumeFileBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	volume.Set("status", "ready")
+	volume.Set("s3", true)
 	if err = app.Save(volume); err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +379,7 @@ func TestVolumeFileBridge(t *testing.T) {
 			t.Fatalf("absolute deadline cut off operation: %+v", res)
 		}
 	})
-	t.Run("pending and deleting volumes reject file access", func(t *testing.T) {
+	t.Run("unready and non-s3 volumes reject file access", func(t *testing.T) {
 		v, e := app.FindRecordById("volumes", volume.Id)
 		if e != nil {
 			t.Fatal(e)
@@ -401,6 +402,14 @@ func TestVolumeFileBridge(t *testing.T) {
 		}
 		if _, e = p.fileAccess(volume.Id, user.Id); e == nil {
 			t.Fatal("deleting volume allowed")
+		}
+		v.Set("desired_state", "present")
+		v.Set("s3", false)
+		if e = app.Save(v); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = p.fileAccess(volume.Id, user.Id); e == nil {
+			t.Fatal("file browser allowed without s3")
 		}
 	})
 

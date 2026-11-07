@@ -67,6 +67,9 @@ func (p *Platform) fileAccess(volume, user string) (*core.Record, error) {
 	if v.GetString("status") != "ready" || v.GetString("desired_state") == "deleted" {
 		return nil, apis.NewBadRequestError("This volume isn't ready for file access.", nil)
 	}
+	if !v.GetBool("s3") {
+		return nil, apis.NewBadRequestError("Turn on S3 to browse this volume's files.", nil)
+	}
 	return v, nil
 }
 func validFileOp(op string) bool {

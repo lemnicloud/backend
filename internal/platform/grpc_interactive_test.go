@@ -86,6 +86,7 @@ func TestRunnerGRPCFilesAndShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	volume.Set("status", "ready")
+	volume.Set("s3", true)
 	if err = app.Save(volume); err != nil {
 		t.Fatal(err)
 	}
