@@ -38,7 +38,7 @@ func main() {
 		Dir:          "internal/migrations",
 	})
 
-	app.RootCmd.AddCommand(namespaceZFSKeyCommand(app))
+	app.RootCmd.AddCommand(namespaceZFSKeyCommand(app), serviceStateCommand(app))
 
 	p := platform.Register(app)
 	p.SetGRPC(platform.GRPCConfig{Listen: grpcListen, CertFile: grpcCert, KeyFile: grpcKey})
@@ -87,6 +87,28 @@ func namespaceZFSKeyCommand(app core.App) *cobra.Command {
 			}
 			_, err = os.Stdout.Write(key)
 			return err
+		},
+	}
+}
+
+// serviceStateCommand stops or starts a service for an operator, through the same hooks as
+// the console. The running server's runners pick it up at their next heartbeat.
+func serviceStateCommand(app core.App) *cobra.Command {
+	return &cobra.Command{
+		Use:          "service-state <service id> <running|stopped>",
+		Short:        "Stop or start a service",
+		Args:         cobra.ExactArgs(2),
+		SilenceUsage: true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			if args[1] != "running" && args[1] != "stopped" {
+				return errors.New("the state must be running or stopped")
+			}
+			svc, err := app.FindRecordById("services", args[0])
+			if err != nil {
+				return err
+			}
+			svc.Set("desired_state", args[1])
+			return app.Save(svc)
 		},
 	}
 }
