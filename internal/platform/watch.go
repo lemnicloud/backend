@@ -230,6 +230,9 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 		if err := fillRepoState(tx, s, runner.Id); err != nil {
 			return err
 		}
+		if err := fillNamespaceKeys(tx, s); err != nil {
+			return err
+		}
 
 		out = s
 		return nil

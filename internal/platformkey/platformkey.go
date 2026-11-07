@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -22,6 +23,8 @@ const (
 	keySize = 32
 	// DomainCertificates is the HKDF label for uploaded certificates' private keys.
 	DomainCertificates = "angelcloud/domain-cert/v1"
+	// namespaceWrap is the HKDF label for the key that wraps namespace keys.
+	namespaceWrap = "angelcloud/namespace-wrap/v1"
 )
 
 var (
@@ -145,4 +148,72 @@ func Open(aead cipher.AEAD, sealed string, additional []byte) ([]byte, error) {
 		return nil, errors.New("invalid ciphertext")
 	}
 	return aead.Open(nil, data[:aead.NonceSize()], data[aead.NonceSize():], additional)
+}
+
+// NewNamespaceKey makes a namespace's key and returns it wrapped with the platform key.
+// The namespace id is the additional data, so a wrapped key can't move to another namespace.
+func NewNamespaceKey(dataDir, namespaceID string) (string, error) {
+	aead, err := AEAD(dataDir, namespaceWrap)
+	if err != nil {
+		return "", err
+	}
+	key := make([]byte, keySize)
+	if _, err := rand.Read(key); err != nil {
+		return "", err
+	}
+	return Seal(aead, key, []byte(namespaceID))
+}
+
+// namespaceDerived unwraps a namespace's key and derives the key for label. The namespace id
+// is the salt, so equal namespace keys would still derive different keys.
+func namespaceDerived(dataDir, namespaceID, wrapped, label string) ([]byte, error) {
+	aead, err := AEAD(dataDir, namespaceWrap)
+	if err != nil {
+		return nil, err
+	}
+	key, err := Open(aead, wrapped, []byte(namespaceID))
+	if err != nil {
+		return nil, fmt.Errorf("unwrapping the namespace key: %w", err)
+	}
+	return hkdf.Key(sha256.New, key, []byte(namespaceID), label, keySize)
+}
+
+// ZFSKey returns the raw key of a namespace's encrypted datasets.
+func ZFSKey(dataDir, namespaceID, wrapped string) ([]byte, error) {
+	return namespaceDerived(dataDir, namespaceID, wrapped, "angelcloud/zfs/v1")
+}
+
+// EnvCipher returns the cipher for a namespace's environment variables.
+func EnvCipher(dataDir, namespaceID, wrapped string) (cipher.AEAD, error) {
+	key, err := namespaceDerived(dataDir, namespaceID, wrapped, "angelcloud/env/v1")
+	if err != nil {
+		return nil, err
+	}
+	return NewGCM(key)
+}
+
+const envPrefix = "v1:"
+
+// The additional data ties a value to its variable, so it can't be moved to another one.
+func envAdditional(namespaceID, serviceID, key string) []byte {
+	return []byte(namespaceID + "/" + serviceID + "/" + key)
+}
+
+// SealEnv encrypts one environment variable's value.
+func SealEnv(aead cipher.AEAD, namespaceID, serviceID, key, value string) (string, error) {
+	sealed, err := Seal(aead, []byte(value), envAdditional(namespaceID, serviceID, key))
+	if err != nil {
+		return "", err
+	}
+	return envPrefix + sealed, nil
+}
+
+// OpenEnv reverses SealEnv.
+func OpenEnv(aead cipher.AEAD, namespaceID, serviceID, key, sealed string) (string, error) {
+	body, ok := strings.CutPrefix(sealed, envPrefix)
+	if !ok {
+		return "", errors.New("unknown ciphertext format")
+	}
+	value, err := Open(aead, body, envAdditional(namespaceID, serviceID, key))
+	return string(value), err
 }

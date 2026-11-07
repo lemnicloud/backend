@@ -1,7 +1,9 @@
 package platform
 
 import (
+	"crypto/cipher"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -11,7 +13,9 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
 
+	"angelcloud/backend/api"
 	"angelcloud/backend/internal/migrations"
+	"angelcloud/backend/internal/platformkey"
 )
 
 // Variables the platform sets on every service; users can't override them.
@@ -24,6 +28,7 @@ var reservedEnvKeys = []string{"PORT", "HOME", "USER", "LOGNAME", "SHELL", "PATH
 // counting each cell. The snapshot's own limit is much higher (see snapshotPartMax).
 const (
 	maxServiceEnvVars   = 200
+	maxEnvValueBytes    = 64 << 10
 	maxServiceEnvBytes  = 256 << 10
 	maxNamespaceEnvLoad = 4 << 20
 )
@@ -36,6 +41,41 @@ type envVarInput struct {
 
 type putEnvRequest struct {
 	Vars []envVarInput `json:"vars"`
+}
+
+type envVarOutput struct {
+	Key       string `json:"key"`
+	Value     string `json:"value"` // always empty for a secret
+	Secret    bool   `json:"secret"`
+	Immutable bool   `json:"immutable"`
+}
+
+// getEnv lists a service's variables for its namespace's readers. Values are encrypted at
+// rest, so this is the only way to read them. A secret's value is never returned.
+func (p *Platform) getEnv(e *core.RequestEvent) error {
+	svc, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
+	if err != nil {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), e.Auth.Id) {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	rows, values, err := envValues(e.App, svc)
+	if err != nil {
+		e.App.Logger().Error("reading environment variables", "service", svc.Id, "error", err)
+		return e.InternalServerError("The variables couldn't be read.", nil)
+	}
+	vars := make([]envVarOutput, 0, len(rows))
+	for _, r := range rows {
+		v := envVarOutput{Key: r.GetString("key"), Secret: r.GetBool("secret"), Immutable: r.GetBool("immutable")}
+		if !v.Secret {
+			v.Value = values[v.Key]
+		}
+		vars = append(vars, v)
+	}
+	slices.SortFunc(vars, func(a, b envVarOutput) int { return strings.Compare(a.Key, b.Key) })
+	return e.JSON(200, map[string]any{"vars": vars})
 }
 
 // putEnv replaces a service's whole set of environment variables at once. Like a config
@@ -62,6 +102,9 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 			return e.BadRequestError(v.Key+" is set twice.", nil)
 		}
 		seen[v.Key] = true
+		if v.Value != nil && len(*v.Value) > maxEnvValueBytes {
+			return e.BadRequestError(fmt.Sprintf("%s can be up to %d KB.", v.Key, maxEnvValueBytes>>10), nil)
+		}
 	}
 	if msg := unmetRequiredInputs(e.App, svc, req.Vars); msg != "" {
 		return e.BadRequestError(msg, nil)
@@ -77,7 +120,11 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 
 	var changed []string
 	err = e.App.RunInTransaction(func(tx core.App) error {
-		existing, err := tx.FindAllRecords("env_vars", dbx.HashExp{"service": svc.Id})
+		existing, stored, err := envValues(tx, svc)
+		if err != nil {
+			return err
+		}
+		aead, err := envCipher(tx, svc.GetString("namespace"))
 		if err != nil {
 			return err
 		}
@@ -102,11 +149,11 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 		for _, v := range req.Vars {
 			r := byKey[v.Key]
 			if r != nil && envImmutable(r, required) {
-				value := envValue(r)
+				value := stored[v.Key]
 				if v.Value != nil {
 					value = *v.Value
 				}
-				if value != envValue(r) || v.Secret != r.GetBool("secret") {
+				if value != stored[v.Key] || v.Secret != r.GetBool("secret") {
 					return e.BadRequestError(v.Key+" can't be changed after the service is created.", nil)
 				}
 				// The runtime's flag sticks on the row, without rolling the cells.
@@ -130,21 +177,17 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 					r.Set("immutable", true)
 				}
 			}
-			before := envValue(r) + strconv.FormatBool(r.GetBool("secret"))
-			value := envValue(r)
+			value := stored[v.Key]
 			if v.Value != nil {
 				value = *v.Value
 			}
-			// A secret's value moves to the hidden field; the visible one stays empty.
-			r.Set("secret", v.Secret)
-			if v.Secret {
-				r.Set("value", "")
-				r.Set("secret_value", value)
-			} else {
-				r.Set("value", value)
-				r.Set("secret_value", "")
-			}
-			if r.IsNew() || before != value+strconv.FormatBool(v.Secret) {
+			if r.IsNew() || value != stored[v.Key] || v.Secret != r.GetBool("secret") {
+				sealed, err := platformkey.SealEnv(aead, svc.GetString("namespace"), svc.Id, v.Key, value)
+				if err != nil {
+					return err
+				}
+				r.Set("ciphertext", sealed)
+				r.Set("secret", v.Secret)
 				changed = append(changed, "set "+v.Key)
 				if err := tx.Save(r); err != nil {
 					return err
@@ -247,7 +290,7 @@ func unmetRequiredEnv(app core.App, svc *core.Record) string {
 	if msg != "" || len(required) == 0 {
 		return msg
 	}
-	vars, err := app.FindAllRecords("env_vars", dbx.HashExp{"service": svc.Id})
+	vars, values, err := envValues(app, svc)
 	if err != nil {
 		return "The runtime's required variables couldn't be checked."
 	}
@@ -260,7 +303,7 @@ func unmetRequiredEnv(app core.App, svc *core.Record) string {
 		if v == nil {
 			return "", false, false
 		}
-		return envValue(v), v.GetBool("secret"), true
+		return values[key], v.GetBool("secret"), true
 	})
 }
 
@@ -271,13 +314,9 @@ func unmetRequiredInputs(app core.App, svc *core.Record, vars []envVarInput) str
 	if msg != "" || len(required) == 0 {
 		return msg
 	}
-	existing, err := app.FindAllRecords("env_vars", dbx.HashExp{"service": svc.Id})
+	_, stored, err := envValues(app, svc)
 	if err != nil {
 		return "The runtime's required variables couldn't be checked."
-	}
-	have := map[string]*core.Record{}
-	for _, v := range existing {
-		have[v.GetString("key")] = v
 	}
 	incoming := map[string]envVarInput{}
 	for _, v := range vars {
@@ -289,8 +328,8 @@ func unmetRequiredInputs(app core.App, svc *core.Record, vars []envVarInput) str
 			return "", false, false
 		}
 		if v.Value == nil {
-			if cur := have[key]; cur != nil {
-				return envValue(cur), v.Secret, true
+			if value, ok := stored[key]; ok {
+				return value, v.Secret, true
 			}
 			return "", false, false
 		}
@@ -364,13 +403,9 @@ func envSizeProblem(app core.App, svc *core.Record, vars []envVarInput) string {
 	if len(vars) > maxServiceEnvVars {
 		return fmt.Sprintf("A service can have up to %d variables.", maxServiceEnvVars)
 	}
-	existing, err := app.FindAllRecords("env_vars", dbx.HashExp{"service": svc.Id})
+	_, stored, err := envValues(app, svc)
 	if err != nil {
 		return "The variables' size couldn't be checked."
-	}
-	current := map[string]int{}
-	for _, r := range existing {
-		current[r.GetString("key")] = len(envValue(r))
 	}
 	size := 0
 	for _, v := range vars {
@@ -378,7 +413,7 @@ func envSizeProblem(app core.App, svc *core.Record, vars []envVarInput) string {
 		if v.Value != nil {
 			size += len(*v.Value)
 		} else {
-			size += current[v.Key]
+			size += len(stored[v.Key])
 		}
 	}
 	if size > maxServiceEnvBytes {
@@ -396,8 +431,10 @@ func envLoadProblem(app core.App, svc *core.Record, size, cells int) string {
 	var others struct {
 		Load int64 `db:"load"`
 	}
+	// Other services' sizes come from their ciphertext, with no need to decrypt: v1:, then
+	// base64 of a 12-byte nonce, the value and a 16-byte tag.
 	err := app.DB().NewQuery(`
-		SELECT COALESCE(SUM((LENGTH(e.key) + LENGTH(e.value) + LENGTH(e.secret_value)) * MAX(s.cell_count, 1)), 0) AS load
+		SELECT COALESCE(SUM((LENGTH(e.key) + MAX((LENGTH(e.ciphertext) - 3) * 3 / 4 - 28, 0)) * MAX(s.cell_count, 1)), 0) AS load
 		FROM env_vars e JOIN services s ON s.id = e.service
 		WHERE s.namespace = {:ns} AND s.id != {:svc}`).
 		Bind(dbx.Params{"ns": svc.GetString("namespace"), "svc": svc.Id}).One(&others)
@@ -412,13 +449,17 @@ func envLoadProblem(app core.App, svc *core.Record, size, cells int) string {
 
 // serviceEnvSize is the bytes of a service's stored variables.
 func serviceEnvSize(app core.App, serviceID string) (int, error) {
-	vars, err := app.FindAllRecords("env_vars", dbx.HashExp{"service": serviceID})
+	svc, err := app.FindRecordById("services", serviceID)
+	if err != nil {
+		return 0, err
+	}
+	_, values, err := envValues(app, svc)
 	if err != nil {
 		return 0, err
 	}
 	size := 0
-	for _, r := range vars {
-		size += len(r.GetString("key")) + len(envValue(r))
+	for key, value := range values {
+		size += len(key) + len(value)
 	}
 	return size, nil
 }
@@ -433,11 +474,85 @@ func envImmutable(r *core.Record, required map[string]RequiredEnv) bool {
 	return required[r.GetString("key")].Immutable
 }
 
-func envValue(r *core.Record) string {
-	if r.GetBool("secret") {
-		return r.GetString("secret_value")
+// envCipher returns the key that encrypts the variables of a namespace's services.
+func envCipher(app core.App, namespaceID string) (cipher.AEAD, error) {
+	ns, err := app.FindRecordById("namespaces", namespaceID)
+	if err != nil {
+		return nil, err
 	}
-	return r.GetString("value")
+	return platformkey.EnvCipher(app.DataDir(), ns.Id, ns.GetString("encryption_key"))
+}
+
+// envValues reads a service's variables and decrypts them, by key.
+func envValues(app core.App, svc *core.Record) ([]*core.Record, map[string]string, error) {
+	rows, err := app.FindAllRecords("env_vars", dbx.HashExp{"service": svc.Id})
+	if err != nil {
+		return nil, nil, err
+	}
+	values := make(map[string]string, len(rows))
+	if len(rows) == 0 {
+		return rows, values, nil
+	}
+	namespace := svc.GetString("namespace")
+	aead, err := envCipher(app, namespace)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, r := range rows {
+		key := r.GetString("key")
+		values[key], err = platformkey.OpenEnv(aead, namespace, svc.Id, key, r.GetString("ciphertext"))
+		if err != nil {
+			return nil, nil, fmt.Errorf("decrypting %s of service %s: %w", key, svc.Id, err)
+		}
+	}
+	return rows, values, nil
+}
+
+// fillNamespaceKeys adds the ZFS keys for namespaces with data on this runner. Dropping a
+// dataset needs no key, so drops and deleted volumes don't count. Only the derived ZFS key
+// leaves the backend: the namespace key and its environment key never do.
+func fillNamespaceKeys(tx core.App, s *api.WatchResponse) error {
+	ids := map[string]bool{}
+	for _, c := range s.Cells {
+		ids[c.NamespaceID] = true
+	}
+	for _, r := range s.Releases {
+		ids[r.NamespaceID] = true
+	}
+	for _, v := range s.Volumes {
+		if v.DesiredState != "deleted" {
+			ids[v.NamespaceID] = true
+		}
+	}
+	for _, q := range s.Quotas {
+		ids[q.NamespaceID] = true
+	}
+	for _, r := range s.Repos {
+		ids[r.NamespaceID] = true
+	}
+	delete(ids, "")
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		ns, err := tx.FindRecordById("namespaces", id)
+		if err != nil {
+			continue
+		}
+		key, err := platformkey.ZFSKey(tx.DataDir(), ns.Id, ns.GetString("encryption_key"))
+		if err != nil {
+			return fmt.Errorf("namespace %s: %w", ns.Id, err)
+		}
+		s.NamespaceKeys = append(s.NamespaceKeys, api.NamespaceKey{NamespaceID: ns.Id, ZFSKey: key})
+	}
+	return nil
+}
+
+// NamespaceZFSKey returns a namespace's raw ZFS key, for an operator moving existing
+// datasets under its encryption roots.
+func NamespaceZFSKey(app core.App, namespaceID string) ([]byte, error) {
+	ns, err := app.FindRecordById("namespaces", namespaceID)
+	if err != nil {
+		return nil, err
+	}
+	return platformkey.ZFSKey(app.DataDir(), ns.Id, ns.GetString("encryption_key"))
 }
 
 // serviceEnv is the complete environment of a service's process: the runtime's variables,
@@ -447,13 +562,11 @@ func serviceEnv(app core.App, svc, rel *core.Record, runtimeEnvs map[string]stri
 	for k, v := range runtimeEnvs {
 		env[k] = v
 	}
-	vars, err := app.FindAllRecords("env_vars", dbx.HashExp{"service": svc.Id})
+	_, values, err := envValues(app, svc)
 	if err != nil {
 		return nil, err
 	}
-	for _, v := range vars {
-		env[v.GetString("key")] = envValue(v)
-	}
+	maps.Copy(env, values)
 	if port := rel.GetInt("port"); port > 0 {
 		env["PORT"] = strconv.Itoa(port)
 	}

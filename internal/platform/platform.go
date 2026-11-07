@@ -90,6 +90,7 @@ func Register(app core.App) *Platform {
 		se.Router.GET("/metrics", p.serviceCellsMetric)
 		se.Router.GET("/api/platform/info", p.info).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))
+		se.Router.GET("/api/services/{id}/env", p.getEnv).Bind(apis.RequireAuth("users"))
 		se.Router.PUT("/api/services/{id}/env", requireApproved(p.putEnv)).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/shell", requireApproved(p.openShell)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/shells/{ticket}", p.shellUser)

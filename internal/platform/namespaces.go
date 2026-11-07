@@ -9,6 +9,8 @@ import (
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+
+	"angelcloud/backend/internal/platformkey"
 )
 
 type addNamespaceMemberRequest struct {
@@ -21,7 +23,7 @@ var namespaceRoles = []string{"owner", "admin", "developer", "viewer"}
 var roleFields = []string{"readers", "writers", "admins"}
 
 // Set by the backend, never by an API client.
-var backendNamespaceFields = []string{"grafana_org_id", "logs_account_id", "credits_hour", "credits_minute"}
+var backendNamespaceFields = []string{"grafana_org_id", "logs_account_id", "credits_hour", "credits_minute", "encryption_key"}
 
 func (p *Platform) bindNamespaces() {
 	// Every user gets a personal namespace, created in the same transaction as the user.
@@ -152,6 +154,20 @@ func (p *Platform) bindNamespaces() {
 		e.Record.Set("logs_account_id", account)
 		e.Record.Set("credits_minute", minute)
 		e.Record.Set("charge_credits", false)
+		// The key is bound to the namespace's id, so the id has to be settled first.
+		if e.Record.Id == "" {
+			e.Record.Set("id", core.GenerateDefaultRandomId())
+		}
+		wrapped, err := platformkey.NewNamespaceKey(e.App.DataDir(), e.Record.Id)
+		if err != nil {
+			return err
+		}
+		e.Record.Set("encryption_key", wrapped)
+		return e.Next()
+	})
+	// A namespace's key never changes: replacing it would lose its data. Only rotation may.
+	p.app.OnRecordUpdate("namespaces").BindFunc(func(e *core.RecordEvent) error {
+		e.Record.Set("encryption_key", e.Record.Original().Get("encryption_key"))
 		return e.Next()
 	})
 	p.app.OnRecordValidate("namespaces").BindFunc(func(e *core.RecordEvent) error {

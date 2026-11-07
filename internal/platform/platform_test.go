@@ -1155,7 +1155,7 @@ func TestRequiredEnvs(t *testing.T) {
 		t.Fatalf("missing = %q", msg)
 	}
 
-	mustCreate(t, app, "env_vars", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "key": "POSTGRES_PASSWORD", "value": "visible"})
+	storeEnv(t, app, svc, "POSTGRES_PASSWORD", "visible", false)
 	user := "postgres"
 	if msg := unmetRequiredInputs(app, svc, []envVarInput{
 		{Key: "POSTGRES_PASSWORD", Value: &user, Secret: false},
@@ -1176,13 +1176,11 @@ func TestRequiredEnvs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pw.Set("value", "")
-	pw.Set("secret", true)
-	pw.Set("secret_value", "s3cret")
-	if err := app.Save(pw); err != nil {
+	if err := app.Delete(pw); err != nil {
 		t.Fatal(err)
 	}
-	mustCreate(t, app, "env_vars", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "key": "POSTGRES_USER", "value": "postgres"})
+	storeEnv(t, app, svc, "POSTGRES_PASSWORD", "s3cret", true)
+	storeEnv(t, app, svc, "POSTGRES_USER", "postgres", false)
 	if msg := unmetRequiredEnv(app, svc); msg != "" {
 		t.Fatalf("satisfied = %q", msg)
 	}
@@ -1432,8 +1430,8 @@ func TestEnvVars(t *testing.T) {
 				t.Errorf("env release should mount the running checkout, dataset %q tree %q", rel.GetString("dataset"), rel.GetString("tree"))
 			}
 			secret, _ := app.FindFirstRecordByFilter("env_vars", "key = 'API_TOKEN'")
-			if secret.GetString("value") != "" || secret.GetString("secret_value") != "s3cret" {
-				t.Error("a secret's value must only live in the hidden field")
+			if strings.Contains(secret.GetString("ciphertext"), "s3cret") || storedEnv(t, app, svcID, "API_TOKEN") != "s3cret" {
+				t.Error("a secret's value must be stored encrypted")
 			}
 			if b, _ := json.Marshal(secret); strings.Contains(string(b), "s3cret") {
 				t.Error("a secret's value is exposed in the record JSON")
@@ -1488,8 +1486,8 @@ func TestImmutableEnvVar(t *testing.T) {
 	first.ExpectedContent = []string{`"changed":true`}
 	first.Test(t)
 	row, err := app.FindFirstRecordByFilter("env_vars", "key = 'POSTGRES_PASSWORD'")
-	if err != nil || !row.GetBool("immutable") || row.GetString("secret_value") != "s3cret" {
-		t.Fatalf("stored password immutable=%v value=%q err=%v", row != nil && row.GetBool("immutable"), row.GetString("secret_value"), err)
+	if err != nil || !row.GetBool("immutable") || storedEnv(t, app, row.GetString("service"), "POSTGRES_PASSWORD") != "s3cret" {
+		t.Fatalf("stored password immutable=%v err=%v", row != nil && row.GetBool("immutable"), err)
 	}
 	changed := put(`{"vars": [{"key": "POSTGRES_PASSWORD", "value": "new", "secret": true}]}`)
 	changed.ExpectedStatus = 400
@@ -1499,9 +1497,8 @@ func TestImmutableEnvVar(t *testing.T) {
 	kept.ExpectedStatus = 200
 	kept.ExpectedContent = []string{`"changed":true`}
 	kept.Test(t)
-	row, _ = app.FindFirstRecordByFilter("env_vars", "key = 'POSTGRES_PASSWORD'")
-	if row.GetString("secret_value") != "s3cret" {
-		t.Fatalf("password changed to %q", row.GetString("secret_value"))
+	if got := storedEnv(t, app, row.GetString("service"), "POSTGRES_PASSWORD"); got != "s3cret" {
+		t.Fatalf("password changed to %q", got)
 	}
 	omitted := put(`{"vars": [{"key": "LOG_LEVEL", "value": "info"}]}`)
 	omitted.ExpectedStatus = 400

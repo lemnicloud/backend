@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"html"
 	"log"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/plugins/migratecmd"
+	"github.com/spf13/cobra"
 
 	_ "angelcloud/backend/internal/migrations"
 	"angelcloud/backend/internal/platform"
@@ -35,6 +37,8 @@ func main() {
 		Automigrate:  false,
 		Dir:          "internal/migrations",
 	})
+
+	app.RootCmd.AddCommand(namespaceZFSKeyCommand(app))
 
 	p := platform.Register(app)
 	p.SetGRPC(platform.GRPCConfig{Listen: grpcListen, CertFile: grpcCert, KeyFile: grpcKey})
@@ -62,6 +66,28 @@ func main() {
 
 	if err := app.Start(); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// namespaceZFSKeyCommand writes a namespace's raw ZFS key to a pipe, for zfs(8) to read when
+// an operator moves existing datasets under its encryption roots. It never prints to a terminal.
+func namespaceZFSKeyCommand(app core.App) *cobra.Command {
+	return &cobra.Command{
+		Use:          "namespace-zfs-key <namespace id>",
+		Short:        "Write a namespace's raw ZFS key to a pipe",
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			if info, err := os.Stdout.Stat(); err != nil || info.Mode()&os.ModeCharDevice != 0 {
+				return errors.New("refusing to write a key to a terminal: pipe it to zfs")
+			}
+			key, err := platform.NamespaceZFSKey(app, args[0])
+			if err != nil {
+				return err
+			}
+			_, err = os.Stdout.Write(key)
+			return err
+		},
 	}
 }
 

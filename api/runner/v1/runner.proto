@@ -272,6 +272,14 @@ message Snapshot {
   repeated NamespaceQuota quotas = 9;
   repeated Repo repos = 10;
   repeated RepoDrop drops = 11;
+  // Keys for the namespaces with data on this runner. A runner never writes them to disk.
+  repeated NamespaceKey namespace_keys = 12;
+}
+
+// NamespaceKey unlocks one namespace's encrypted datasets.
+message NamespaceKey {
+  string namespace_id = 1;
+  bytes zfs_key = 2;
 }
 
 // SnapshotPart carries one slice of a marshaled Snapshot.

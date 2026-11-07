@@ -58,6 +58,15 @@ type WatchResponse struct {
 	Repos []Repo `json:"repos,omitempty"`
 	// Drops are release datasets this runner should destroy.
 	Drops []RepoDrop `json:"drops,omitempty"`
+	// NamespaceKeys unlock the encrypted datasets of namespaces with data on this runner.
+	// Never serialized to JSON, so they can't end up in a log or a file by accident.
+	NamespaceKeys []NamespaceKey `json:"-"`
+}
+
+// NamespaceKey is the raw ZFS key of one namespace.
+type NamespaceKey struct {
+	NamespaceID string
+	ZFSKey      []byte
 }
 
 // NamespaceQuota is the repository cap for one namespace, in bytes.

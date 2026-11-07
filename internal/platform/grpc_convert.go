@@ -78,6 +78,9 @@ func snapshotProto(s *api.WatchResponse) (*runnerv1.Snapshot, error) {
 	for _, d := range s.Drops {
 		out.Drops = append(out.Drops, &runnerv1.RepoDrop{Id: d.ID, NamespaceId: d.NamespaceID, ServiceId: d.ServiceID})
 	}
+	for _, k := range s.NamespaceKeys {
+		out.NamespaceKeys = append(out.NamespaceKeys, &runnerv1.NamespaceKey{NamespaceId: k.NamespaceID, ZfsKey: k.ZFSKey})
+	}
 	return out, nil
 }
 

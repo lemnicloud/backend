@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -95,5 +96,60 @@ func TestAEADDoesNotCreateTheKey(t *testing.T) {
 	}
 	if _, err := os.Stat(Location(dataDir)); !os.IsNotExist(err) {
 		t.Fatalf("key file: %v", err)
+	}
+}
+
+func TestNamespaceKeys(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "pb")
+	if err := Ensure(dataDir, false); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewNamespaceKey(dataDir, "nsa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewNamespaceKey(dataDir, "nsb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zfsA, err := ZFSKey(dataDir, "nsa", a)
+	if err != nil || len(zfsA) != keySize {
+		t.Fatalf("zfs key: %d bytes, %v", len(zfsA), err)
+	}
+	if again, _ := ZFSKey(dataDir, "nsa", a); !bytes.Equal(zfsA, again) {
+		t.Fatal("the ZFS key isn't stable")
+	}
+	if zfsB, _ := ZFSKey(dataDir, "nsb", b); bytes.Equal(zfsA, zfsB) {
+		t.Fatal("two namespaces share a ZFS key")
+	}
+	if _, err := ZFSKey(dataDir, "nsb", a); err == nil {
+		t.Fatal("a wrapped key opened under another namespace")
+	}
+	envA, err := EnvCipher(dataDir, "nsa", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envB, _ := EnvCipher(dataDir, "nsb", b)
+	sealed, err := SealEnv(envA, "nsa", "svc", "KEY", "value")
+	if err != nil || !strings.HasPrefix(sealed, "v1:") {
+		t.Fatalf("sealed %q, %v", sealed, err)
+	}
+	if got, err := OpenEnv(envA, "nsa", "svc", "KEY", sealed); err != nil || got != "value" {
+		t.Fatalf("opened %q, %v", got, err)
+	}
+	for name, open := range map[string]func() (string, error){
+		"another variable":  func() (string, error) { return OpenEnv(envA, "nsa", "svc", "OTHER", sealed) },
+		"another service":   func() (string, error) { return OpenEnv(envA, "nsa", "other", "KEY", sealed) },
+		"another namespace": func() (string, error) { return OpenEnv(envB, "nsa", "svc", "KEY", sealed) },
+		"no prefix":         func() (string, error) { return OpenEnv(envA, "nsa", "svc", "KEY", sealed[3:]) },
+	} {
+		if _, err := open(); err == nil {
+			t.Errorf("opened under %s", name)
+		}
+	}
+	// The ZFS key must not open environment values: each use has its own key.
+	direct, _ := NewGCM(zfsA)
+	if _, err := OpenEnv(direct, "nsa", "svc", "KEY", sealed); err == nil {
+		t.Fatal("the ZFS key opened an environment value")
 	}
 }
