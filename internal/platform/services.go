@@ -2,7 +2,6 @@ package platform
 
 import (
 	"net"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -97,9 +96,14 @@ func (p *Platform) bindServices() {
 				return validation.Errors{"source_filename": validation.NewError("validation_source_filename", "Use a single filename with letters, digits, dots, dashes or underscores.")}
 			case editor && r.GetString("source_code") == "":
 				return validation.Errors{"source_code": validation.NewError("validation_required", "Add some code to deploy.")}
-			case !editor && !validRepoURL(r.GetString("repo_url")):
-				return validation.Errors{"repo_url": validation.NewError("validation_repo_url", "Must be an https:// git URL with a public host name.")}
+			case !editor && repoURLCredentials(r.GetString("repo_url")):
+				return validation.Errors{"repo_url": validation.NewError("validation_repo_url", "Take the username and password out of the URL, and add them as a Git over HTTPS secret.")}
+			case !editor && repoURLKind(r.GetString("repo_url")) == "":
+				return validation.Errors{"repo_url": validation.NewError("validation_repo_url", "Use an https:// or SSH Git URL with a public host name.")}
 			}
+		}
+		if msg := gitSecretProblem(e.App, r, isApp); msg != "" {
+			return validation.Errors{"git_secret": validation.NewError("validation_git_secret", msg)}
 		}
 		if !isApp && r.GetString("type") == "private" {
 			return validation.Errors{"type": validation.NewError("validation_private", "Only applications run as private services.")}
@@ -178,12 +182,40 @@ func validSourceFilename(s string) bool {
 // validRepoURL accepts only https:// git URLs with a host and a repository path.
 // Credentials may be embedded (https://user:token@host/repo.git); the runner never
 // stores them in the checkout and strips them from anything it reports.
+// validRepoURL reports whether s is a repository URL a runner can fetch.
 func validRepoURL(s string) bool {
-	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
-		return false
+	return repoURLKind(s) != ""
+}
+
+// gitSecretProblem says what's wrong with a service's Git secret, or "". It belongs to the
+// service's namespace, matches how the repository is reached, and SSH can't go without one.
+func gitSecretProblem(app core.App, r *core.Record, isApp bool) string {
+	repoURL := r.GetString("repo_url")
+	kind := repoURLKind(repoURL)
+	id := r.GetString("git_secret")
+	if isApp || repoURL == "" || kind == "" {
+		if id != "" && (isApp || repoURL == "") {
+			r.Set("git_secret", "")
+		}
+		return ""
 	}
-	return strings.Trim(u.Path, "/") != "" && u.RawQuery == "" && u.Fragment == "" && publicRepoHost(u.Hostname())
+	if id == "" {
+		if kind == repoSSH {
+			return "An SSH repository needs a Git over SSH secret."
+		}
+		return ""
+	}
+	secret, err := app.FindRecordById("secrets", id)
+	if err != nil || secret.GetString("namespace") != r.GetString("namespace") {
+		return "Choose a secret in this namespace."
+	}
+	if secret.GetString("kind") != secretKindFor(kind) {
+		if kind == repoSSH {
+			return "An SSH repository needs a Git over SSH secret."
+		}
+		return "An https:// repository needs a Git over HTTPS secret."
+	}
+	return ""
 }
 
 // publicRepoHost refuses names that can only mean an address, and localhost: the runner fetches

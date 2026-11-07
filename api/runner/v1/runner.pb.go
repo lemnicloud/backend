@@ -2614,8 +2614,12 @@ type Release struct {
 	BuildEnv           map[string]string      `protobuf:"bytes,15,rep,name=build_env,json=buildEnv,proto3" json:"build_env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	BuildResourcesJson []byte                 `protobuf:"bytes,16,opt,name=build_resources_json,json=buildResourcesJson,proto3" json:"build_resources_json,omitempty"`
 	CloneFrom          string                 `protobuf:"bytes,17,opt,name=clone_from,json=cloneFrom,proto3" json:"clone_from,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// The service's Git secret, for the checkout. The runner keeps none of it.
+	GitUsername   string `protobuf:"bytes,18,opt,name=git_username,json=gitUsername,proto3" json:"git_username,omitempty"`
+	GitPassword   string `protobuf:"bytes,19,opt,name=git_password,json=gitPassword,proto3" json:"git_password,omitempty"`
+	GitSshKey     string `protobuf:"bytes,20,opt,name=git_ssh_key,json=gitSshKey,proto3" json:"git_ssh_key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Release) Reset() {
@@ -2763,6 +2767,27 @@ func (x *Release) GetBuildResourcesJson() []byte {
 func (x *Release) GetCloneFrom() string {
 	if x != nil {
 		return x.CloneFrom
+	}
+	return ""
+}
+
+func (x *Release) GetGitUsername() string {
+	if x != nil {
+		return x.GitUsername
+	}
+	return ""
+}
+
+func (x *Release) GetGitPassword() string {
+	if x != nil {
+		return x.GitPassword
+	}
+	return ""
+}
+
+func (x *Release) GetGitSshKey() string {
+	if x != nil {
+		return x.GitSshKey
 	}
 	return ""
 }
@@ -5481,7 +5506,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x13setup_commands_json\x18\n" +
 	" \x01(\fR\x11setupCommandsJson\x12(\n" +
 	"\x10smoke_tests_json\x18\v \x01(\fR\x0esmokeTestsJson\x12\x19\n" +
-	"\bbuilt_by\x18\f \x01(\tR\abuiltBy\"\xba\x05\n" +
+	"\bbuilt_by\x18\f \x01(\tR\abuiltBy\"\xa0\x06\n" +
 	"\aRelease\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -5504,7 +5529,10 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\tbuild_env\x18\x0f \x03(\v2+.angelcloud.runner.v1.Release.BuildEnvEntryR\bbuildEnv\x120\n" +
 	"\x14build_resources_json\x18\x10 \x01(\fR\x12buildResourcesJson\x12\x1d\n" +
 	"\n" +
-	"clone_from\x18\x11 \x01(\tR\tcloneFrom\x1a;\n" +
+	"clone_from\x18\x11 \x01(\tR\tcloneFrom\x12!\n" +
+	"\fgit_username\x18\x12 \x01(\tR\vgitUsername\x12!\n" +
+	"\fgit_password\x18\x13 \x01(\tR\vgitPassword\x12\x1e\n" +
+	"\vgit_ssh_key\x18\x14 \x01(\tR\tgitSshKey\x1a;\n" +
 	"\rBuildEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x93\x06\n" +

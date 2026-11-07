@@ -130,6 +130,11 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				Status:         r.GetString("status"),
 				KeepPaths:      keep,
 			}
+			if repoURL != "" {
+				if err := gitCredentials(tx, svc, &release); err != nil {
+					return err
+				}
+			}
 			if script := r.GetString("build_script"); script != "" {
 				if err := withBuild(tx, &release, svc, r, script); err != nil {
 					return err

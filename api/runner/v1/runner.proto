@@ -346,6 +346,10 @@ message Release {
   map<string, string> build_env = 15;
   bytes build_resources_json = 16;
   string clone_from = 17;
+  // The service's Git secret, for the checkout. The runner keeps none of it.
+  string git_username = 18;
+  string git_password = 19;
+  string git_ssh_key = 20;
 }
 
 message Cell {

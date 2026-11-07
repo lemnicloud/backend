@@ -17,6 +17,11 @@ func TestCreateSecretsMovesStorageKeys(t *testing.T) {
 	}
 	t.Cleanup(app.Cleanup)
 	// Back to before: no secrets, and storage_keys as it was.
+	services, _ := app.FindCollectionByNameOrId("services")
+	services.Fields.RemoveByName("git_secret")
+	if err := app.Save(services); err != nil {
+		t.Fatal(err)
+	}
 	secrets, err := app.FindCollectionByNameOrId("secrets")
 	if err != nil {
 		t.Fatal(err)

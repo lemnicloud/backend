@@ -24,7 +24,7 @@ func plainField(t testing.TB, app core.App, collection, id, field string) string
 
 func TestSealedServiceFields(t *testing.T) {
 	app, svc, _ := domainFixture(t)
-	const url = "https://user:tok3n-value@git.example.com/hello.git"
+	const url = "https://git.example.com/tok3n-value/hello.git"
 	loaded, err := app.FindRecordById("services", svc.Id)
 	if err != nil {
 		t.Fatal(err)

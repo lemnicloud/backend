@@ -206,6 +206,11 @@ type Release struct {
 	BuildResources json.RawMessage   `json:"build_resources,omitempty"`
 	// CloneFrom is the release dataset to clone for this checkout, when one exists.
 	CloneFrom string `json:"clone_from,omitempty"`
+	// The service's Git secret, for the checkout: a username and password over HTTPS, or a
+	// private key over SSH. Never serialized to JSON, so never logged or stored by accident.
+	GitUsername string `json:"-"`
+	GitPassword string `json:"-"`
+	GitSSHKey   string `json:"-"`
 }
 
 // Cell is one cell placed on this runner: the smallest unit of deployment, one jail

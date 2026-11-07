@@ -119,7 +119,10 @@ func TestPublicRepoHost(t *testing.T) {
 		"https://2130706433/a/b":          false,
 		"https://0x7f000001/a/b":          false,
 		"https://127.1/a/b":               false,
-		"https://user:tok@github.com/a/b": true,
+		"https://user:tok@github.com/a/b": false, // credentials belong in a Git secret
+		"git@127.0.0.1:a/b":               false,
+		"ssh://git@[::1]/a/b":             false,
+		"git@localhost:a/b":               false,
 	} {
 		if got := validRepoURL(url); got != want {
 			t.Errorf("validRepoURL(%q) = %v", url, got)

@@ -124,6 +124,7 @@ func releaseProto(rel api.Release) (*runnerv1.Release, error) {
 		KeepPaths: append([]string(nil), rel.KeepPaths...), BuildScript: rel.BuildScript,
 		RootDir: rel.RootDir, RuntimeVersionId: rel.RuntimeVersion, BuildEnv: copyMap(rel.BuildEnv),
 		BuildResourcesJson: append([]byte(nil), rel.BuildResources...), CloneFrom: rel.CloneFrom,
+		GitUsername: rel.GitUsername, GitPassword: rel.GitPassword, GitSshKey: rel.GitSSHKey,
 	}, nil
 }
 
