@@ -93,6 +93,8 @@ func Register(app core.App) *Platform {
 		se.Router.DELETE("/api/services/{id}/domains/{domain}/certificate", requireApproved(p.automaticDomainCertificate)).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/domains/{domain}/check", requireApproved(p.checkDomain)).Bind(apis.RequireAuth("users"))
 		se.Router.DELETE("/api/services/{id}/domains/{domain}", requireApproved(p.deleteDomain)).Bind(apis.RequireAuth("users"))
+		se.Router.POST("/api/services/{id}/routes", requireApproved(p.createServiceRoute)).Bind(apis.RequireAuth("users"))
+		se.Router.DELETE("/api/services/{id}/routes/{route}", requireApproved(p.deleteServiceRoute)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/metrics", p.serviceCellsMetric)
 		se.Router.GET("/api/platform/info", p.info).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))

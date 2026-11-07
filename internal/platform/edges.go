@@ -52,12 +52,13 @@ var (
 			"admin_url", "admin_block", "tls_certificate", "tls_key", "trusted_proxies",
 			"client_ip_header", "console_upstream", "tls_dns_provider", "acme_email", "caddy_apps",
 		},
-		"domains":      {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
-		"services":     {"namespace", "name", "type", "port", "edge_configs"},
-		"edge_configs": {"name", "config", "hidden"},
-		"cells":        {"service", "desired_state", "actual_state", "ip", "ready_at"},
-		"namespaces":   {"slug", "logs_account_id"},
-		"volumes":      {"namespace", "name", "s3"},
+		"domains":        {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
+		"services":       {"namespace", "name", "type", "port", "edge_configs"},
+		"edge_configs":   {"name", "config", "hidden"},
+		"cells":          {"service", "desired_state", "actual_state", "ip", "ready_at"},
+		"namespaces":     {"slug", "logs_account_id"},
+		"volumes":        {"namespace", "name", "s3"},
+		"service_routes": {"service", "namespace", "path", "target", "strip_path"},
 	}
 )
 
@@ -122,7 +123,7 @@ func (p *Platform) bindEdges() {
 		}
 		return e.Next()
 	}
-	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs", "volumes"}
+	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs", "volumes", "service_routes"}
 	p.app.OnRecordAfterCreateSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterDeleteSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterUpdateSuccess(collections...).BindFunc(updated)
@@ -474,7 +475,36 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			},
 		},
 	}
+	webByID := map[string]*core.Record{}
 	for _, svc := range services {
+		webByID[svc.Id] = svc
+	}
+	serviceRoutes, err := app.FindAllRecords("service_routes")
+	if err != nil {
+		return nil, err
+	}
+	// A longer path comes first, so /api/v2 isn't hidden by /api.
+	slices.SortFunc(serviceRoutes, func(a, b *core.Record) int {
+		if n := len(b.GetString("path")) - len(a.GetString("path")); n != 0 {
+			return n
+		}
+		return strings.Compare(a.GetString("path"), b.GetString("path"))
+	})
+	routesByService := map[string][]*core.Record{}
+	for _, r := range serviceRoutes {
+		routesByService[r.GetString("service")] = append(routesByService[r.GetString("service")], r)
+	}
+	// logFields names a service in its access logs.
+	logFields := func(svc *core.Record, logsAccount int) []any {
+		return []any{
+			map[string]any{"handler": "log_append", "key": "logs_account_id", "value": fmt.Sprint(logsAccount)},
+			map[string]any{"handler": "log_append", "key": "namespace_id", "value": svc.GetString("namespace")},
+			map[string]any{"handler": "log_append", "key": "service_id", "value": svc.Id},
+			map[string]any{"handler": "log_append", "key": "service_name", "value": svc.GetString("name")},
+		}
+	}
+	// serviceChain is what serves a request for a service, on any hostname or path.
+	serviceChain := func(svc *core.Record, logsAccount int) ([]any, error) {
 		// Route to every cell its runner reports running and healthy, old or new release:
 		// during a rollout both serve until the old ones are stopped.
 		var upstreams []map[string]string
@@ -484,6 +514,38 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			}
 			upstreams = append(upstreams, map[string]string{"dial": fmt.Sprintf("%s:%d", c.GetString("ip"), svc.GetInt("port"))})
 		}
+		extraHandlers, extras, err := mergeEdgeConfig(applicableEdgeConfigs(edgeConfigByID, svc))
+		if err != nil {
+			return nil, err
+		}
+		var handle map[string]any
+		if len(upstreams) == 0 {
+			handle = map[string]any{"handler": "static_response", "status_code": 503, "body": "service not running\n"}
+		} else {
+			handle = map[string]any{
+				"handler":   "reverse_proxy",
+				"upstreams": upstreams,
+				// Set, rather than add, the service identity so a client cannot spoof it.
+				"headers": map[string]any{"request": map[string]any{"set": map[string]any{
+					"X-Angel-Service-Name": []string{svc.GetString("name")},
+					"X-Angel-Service-Id":   []string{svc.Id},
+				}}},
+				// A cell can stop a moment before Caddy drops it from the upstreams (during a
+				// rollout); retrying another cell for a few seconds hides that from clients.
+				"load_balancing": map[string]any{
+					"selection_policy": map[string]any{"policy": "least_conn"},
+					"try_duration":     "5s",
+					"try_interval":     "100ms",
+				},
+				"health_checks": map[string]any{"passive": map[string]any{"fail_duration": "10s", "max_fails": 3}},
+			}
+			applyServiceProxy(handle, extras)
+		}
+		chain := logFields(svc, logsAccount)
+		chain = append(chain, extraHandlers...)
+		return append(chain, handle), nil
+	}
+	for _, svc := range services {
 		ns, ok := namespaceByID[svc.GetString("namespace")]
 		if !ok || ns.slug == "" {
 			return nil, fmt.Errorf("service %s has no namespace", svc.GetString("name"))
@@ -529,41 +591,40 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			})
 		}
 		slices.Sort(hosts)
-		extraHandlers, extras, err := mergeEdgeConfig(applicableEdgeConfigs(edgeConfigByID, svc))
+		chain, err := serviceChain(svc, ns.logsAccount)
 		if err != nil {
 			return nil, err
 		}
-		var handle map[string]any
-		if len(upstreams) == 0 {
-			handle = map[string]any{"handler": "static_response", "status_code": 503, "body": "service not running\n"}
-		} else {
-			handle = map[string]any{
-				"handler":   "reverse_proxy",
-				"upstreams": upstreams,
-				// Set, rather than add, the service identity so a client cannot spoof it.
-				"headers": map[string]any{"request": map[string]any{"set": map[string]any{
-					"X-Angel-Service-Name": []string{svc.GetString("name")},
-					"X-Angel-Service-Id":   []string{svc.Id},
-				}}},
-				// A cell can stop a moment before Caddy drops it from the upstreams (during a
-				// rollout); retrying another cell for a few seconds hides that from clients.
-				"load_balancing": map[string]any{
-					"selection_policy": map[string]any{"policy": "least_conn"},
-					"try_duration":     "5s",
-					"try_interval":     "100ms",
-				},
-				"health_checks": map[string]any{"passive": map[string]any{"fail_duration": "10s", "max_fails": 3}},
+		// Routes apply on all of the service's addresses, ahead of the service. Each path redirects
+		// to itself with a slash, and everything under that goes to the target, path unchanged.
+		for _, r := range routesByService[svc.Id] {
+			target := webByID[r.GetString("target")]
+			if target == nil || target.GetString("namespace") != svc.GetString("namespace") {
+				continue
 			}
-			applyServiceProxy(handle, extras)
+			path := r.GetString("path")
+			targetChain, err := serviceChain(target, ns.logsAccount)
+			if err != nil {
+				return nil, err
+			}
+			if r.GetBool("strip_path") {
+				// Just before the proxy, so the target's edge configs still see the full path.
+				at := len(targetChain) - 1
+				targetChain = slices.Insert(targetChain, at, any(map[string]any{"handler": "rewrite", "strip_path_prefix": path}))
+			}
+			routes = append(routes, map[string]any{
+				"@id":   "path-route-redirect-" + r.Id,
+				"match": []any{map[string]any{"host": hosts, "path": []string{path}}},
+				"handle": append(logFields(target, ns.logsAccount),
+					map[string]any{"handler": "static_response", "status_code": 308, "headers": map[string][]string{"Location": {"{http.request.uri.path}/{http.request.uri.prefixed_query}"}}}),
+				"terminal": true,
+			}, map[string]any{
+				"@id":      "path-route-" + r.Id,
+				"match":    []any{map[string]any{"host": hosts, "path": []string{path + "/*"}}},
+				"handle":   targetChain,
+				"terminal": true,
+			})
 		}
-		chain := []any{
-			map[string]any{"handler": "log_append", "key": "logs_account_id", "value": fmt.Sprint(ns.logsAccount)},
-			map[string]any{"handler": "log_append", "key": "namespace_id", "value": svc.GetString("namespace")},
-			map[string]any{"handler": "log_append", "key": "service_id", "value": svc.Id},
-			map[string]any{"handler": "log_append", "key": "service_name", "value": svc.GetString("name")},
-		}
-		chain = append(chain, extraHandlers...)
-		chain = append(chain, handle)
 		routes = append(routes, map[string]any{
 			"@id":      "svc-" + svc.Id,
 			"match":    []any{map[string]any{"host": hosts}},
