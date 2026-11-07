@@ -74,22 +74,26 @@ func localEdgeClient() *http.Client {
 }
 
 func serviceIconClient(transport http.RoundTripper) *http.Client {
-	return &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 3 {
-			return http.ErrUseLastResponse
-		}
-		// Redirects stay on the service: /, /index.html, a trailing slash.
-		if req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+	return &http.Client{Transport: transport, Timeout: 10 * time.Second}
+}
+
+// fetchServiceIcon finds the icon of the service at hosts: its platform hostname first, then its
+// active custom domains. Redirects and icon links are followed only among those hosts, so a
+// service that redirects its platform hostname to its own domain still has its icon read there.
+// A nil icon with a nil error means the site has none.
+func fetchServiceIcon(ctx context.Context, edge *http.Client, hosts []string) (*serviceIcon, error) {
+	ours := func(u *url.URL) bool {
+		return u.Scheme == "https" && slices.ContainsFunc(hosts, func(h string) bool { return strings.EqualFold(u.Hostname(), h) })
+	}
+	client := *edge
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 || !ours(req.URL) {
 			return http.ErrUseLastResponse
 		}
 		return nil
-	}}
-}
-
-// fetchServiceIcon finds host's icon. A nil icon with a nil error means the site has none.
-func fetchServiceIcon(ctx context.Context, client *http.Client, host string) (*serviceIcon, error) {
-	page := &url.URL{Scheme: "https", Host: host, Path: "/"}
-	res, err := iconGet(ctx, client, page.String(), "text/html")
+	}
+	page := &url.URL{Scheme: "https", Host: hosts[0], Path: "/"}
+	res, err := iconGet(ctx, &client, page.String(), "text/html")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errIconUnreachable, err)
 	}
@@ -102,6 +106,7 @@ func fetchServiceIcon(ctx context.Context, client *http.Client, host string) (*s
 	if res.StatusCode == 200 && isHTML(res.Header.Get("Content-Type")) {
 		candidates = iconLinks(bytes.NewReader(body))
 	}
+	// Where the home page ended up: relative links and /favicon.ico resolve against it.
 	base := res.Request.URL
 	tried := 0
 	for _, href := range candidates {
@@ -116,15 +121,15 @@ func fetchServiceIcon(ctx context.Context, client *http.Client, host string) (*s
 			continue
 		}
 		target := base.ResolveReference(ref)
-		if target.Scheme != "https" || !strings.EqualFold(target.Hostname(), host) {
+		if !ours(target) {
 			continue
 		}
 		tried++
-		if icon := fetchIconFile(ctx, client, target.String()); icon != nil {
+		if icon := fetchIconFile(ctx, &client, target.String()); icon != nil {
 			return icon, nil
 		}
 	}
-	return fetchIconFile(ctx, client, "https://"+host+"/favicon.ico"), nil
+	return fetchIconFile(ctx, &client, "https://"+base.Host+"/favicon.ico"), nil
 }
 
 func iconGet(ctx context.Context, client *http.Client, target, accept string) (*http.Response, error) {
@@ -390,7 +395,7 @@ func (p *Platform) refetchFavicon(ctx context.Context, id string, now time.Time)
 		client = localEdgeClient()
 		defer client.CloseIdleConnections()
 	}
-	icon, err := fetchServiceIcon(ctx, client, serviceHost(svc.GetString("name"), ns.GetString("slug"), domain))
+	icon, err := fetchServiceIcon(ctx, client, serviceIconHosts(p.app, svc, serviceHost(svc.GetString("name"), ns.GetString("slug"), domain)))
 	if err != nil {
 		p.setFaviconFailed(svc.Id, now, true)
 		if errors.Is(err, errIconUnreachable) {
@@ -427,4 +432,20 @@ func (p *Platform) refetchFavicon(ctx context.Context, id string, now time.Time)
 	}
 	svc.Set("favicon", name)
 	return faviconKey(svc), nil
+}
+
+// serviceIconHosts is svc's platform hostname, then the custom domains the edge serves it on.
+func serviceIconHosts(app core.App, svc *core.Record, platformHost string) []string {
+	hosts := []string{platformHost}
+	domains, err := app.FindAllRecords("domains", dbx.HashExp{"service": svc.Id})
+	if err != nil {
+		return hosts
+	}
+	lookup := newDomainLookup(app)
+	for _, d := range domains {
+		if lookup.active(d) {
+			hosts = append(hosts, d.GetString("hostname"))
+		}
+	}
+	return hosts
 }

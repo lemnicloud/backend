@@ -108,27 +108,70 @@ func TestFetchServiceIcon(t *testing.T) {
 
 	homeStatus = 200
 	page = `<head><link rel="icon" href="https://cdn.example.net/icon.png"><link rel="icon" href="/missing.png"><link rel="icon" href="static/icon.png"></head>`
-	icon, err := fetchServiceIcon(ctx, client, "hello.erin.apps.test")
+	icon, err := fetchServiceIcon(ctx, client, []string{"hello.erin.apps.test"})
 	if err != nil || icon == nil || !bytes.Equal(icon.data, pngData) || icon.ext != ".png" {
 		t.Fatalf("declared icon = %+v, %v", icon, err)
 	}
 
 	page = `<head><title>No icon</title></head>`
-	icon, err = fetchServiceIcon(ctx, client, "hello.erin.apps.test")
+	icon, err = fetchServiceIcon(ctx, client, []string{"hello.erin.apps.test"})
 	if err != nil || icon == nil || icon.ext != ".ico" {
 		t.Fatalf("favicon.ico fallback = %+v, %v", icon, err)
 	}
 
 	// A home page that redirects off the service still gets /favicon.ico from the service.
 	homeStatus = http.StatusFound
-	icon, err = fetchServiceIcon(ctx, client, "hello.erin.apps.test")
+	icon, err = fetchServiceIcon(ctx, client, []string{"hello.erin.apps.test"})
 	if err != nil || icon == nil || icon.ext != ".ico" {
 		t.Fatalf("off-host redirect = %+v, %v", icon, err)
 	}
 
 	homeStatus = http.StatusBadGateway
-	if _, err := fetchServiceIcon(ctx, client, "hello.erin.apps.test"); !errors.Is(err, errIconUnreachable) {
+	if _, err := fetchServiceIcon(ctx, client, []string{"hello.erin.apps.test"}); !errors.Is(err, errIconUnreachable) {
 		t.Fatalf("502 home page = %v, want unreachable", err)
+	}
+}
+
+// A service that redirects its platform hostname to its own custom domain has its icon read
+// there; a redirect anywhere else is not followed.
+func TestFetchServiceIconFollowsOwnDomain(t *testing.T) {
+	pngData := testPNG(t, color.Black)
+	var asked []string
+	client := iconServer(t, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Host+r.URL.Path)
+		switch r.Host {
+		case "vault.erin.apps.test":
+			http.Redirect(w, r, "https://vault.example.com"+r.URL.Path, http.StatusPermanentRedirect)
+		case "vault.example.com":
+			if r.URL.Path == "/" {
+				_, _ = io.WriteString(w, `<head><link rel="icon" type="image/png" sizes="32x32" href="images/favicon-32x32.png"/></head>`)
+				return
+			}
+			if r.URL.Path == "/images/favicon-32x32.png" {
+				_, _ = w.Write(pngData)
+				return
+			}
+			http.NotFound(w, r)
+		default:
+			t.Errorf("asked a host outside the service: %s", r.Host)
+			http.NotFound(w, r)
+		}
+	})
+	icon, err := fetchServiceIcon(context.Background(), client, []string{"vault.erin.apps.test", "vault.example.com"})
+	if err != nil || icon == nil || !bytes.Equal(icon.data, pngData) {
+		t.Fatalf("own domain: %+v, %v (asked %q)", icon, err, asked)
+	}
+
+	// Without the domain among the service's hosts, the redirect stops at the platform hostname.
+	asked = nil
+	icon, err = fetchServiceIcon(context.Background(), client, []string{"vault.erin.apps.test"})
+	if err != nil || icon != nil {
+		t.Fatalf("foreign domain: %+v, %v", icon, err)
+	}
+	for _, a := range asked {
+		if !strings.HasPrefix(a, "vault.erin.apps.test/") {
+			t.Fatalf("followed a redirect off the service: %q", asked)
+		}
 	}
 }
 
@@ -256,5 +299,23 @@ func TestServiceFaviconEndpoint(t *testing.T) {
 	raw, _ := rec.MarshalJSON()
 	if strings.Contains(string(raw), "favicon") {
 		t.Fatalf("favicon fields exposed: %s", raw)
+	}
+}
+
+func TestServiceIconHostsIncludeActiveDomains(t *testing.T) {
+	app, svc, d := domainFixture(t)
+	host := serviceHost("hello", "erin", "apps.example.com")
+	if got := serviceIconHosts(app, svc, host); !slices.Equal(got, []string{host}) {
+		t.Fatalf("unverified domain included: %q", got)
+	}
+	if err := saveDomainDNS(app, d.Id, domainTarget(app, svc), domainTarget(app, svc), nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = app.FindRecordById("domains", d.Id)
+	if !domainActive(app, d) {
+		t.Fatal("fixture domain not active")
+	}
+	if got := serviceIconHosts(app, svc, host); !slices.Equal(got, []string{host, "app.customer.com"}) {
+		t.Fatalf("hosts = %q", got)
 	}
 }
