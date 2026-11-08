@@ -14,9 +14,9 @@ import (
 	"time"
 
 	runnerv1 "angelcloud/backend/api/runner/v1"
-	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tests"
-	"github.com/pocketbase/pocketbase/tools/types"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tests"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
 func signS3(r *http.Request, access, secret string, now time.Time) {

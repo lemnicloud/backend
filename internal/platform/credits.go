@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pocketbase/dbx"
-	validation "github.com/pocketbase/ozzo-validation/v4"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/dbx"
+	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // Storage prices: one MB for an hour, in billionths of a dollar. An MB is 1024^2 bytes. A

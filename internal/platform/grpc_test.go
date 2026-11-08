@@ -8,8 +8,8 @@ import (
 	"time"
 
 	runnerv1 "angelcloud/backend/api/runner/v1"
-	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/tests"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/tests"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"

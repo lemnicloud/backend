@@ -15,8 +15,8 @@ import (
 	"angelcloud/backend/api"
 	runnerv1 "angelcloud/backend/api/runner/v1"
 	"angelcloud/backend/internal/migrations"
-	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tools/router"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
 )
 
 const storageDomainKey = "storage.domain"

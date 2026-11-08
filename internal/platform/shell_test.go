@@ -11,10 +11,10 @@ import (
 	"time"
 
 	runnerv1 "angelcloud/backend/api/runner/v1"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/coder/websocket"
-	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/apis"
-	"github.com/pocketbase/pocketbase/core"
 )
 
 func TestShell(t *testing.T) {

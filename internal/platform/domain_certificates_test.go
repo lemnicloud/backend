@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // testCertificate returns a PEM chain (leaf, then CA) and the leaf's PEM key.

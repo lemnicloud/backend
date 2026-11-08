@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // Collections whose changes affect what runners or edges should do.

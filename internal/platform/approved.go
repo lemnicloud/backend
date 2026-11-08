@@ -1,7 +1,7 @@
 package platform
 
 import (
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // Only approved users change anything. Anyone else can sign in and look around (their personal

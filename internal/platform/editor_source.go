@@ -3,7 +3,7 @@ package platform
 import (
 	"net/http"
 
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // deployedSource returns the editor snapshot used by the service's current release. Release
