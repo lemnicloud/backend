@@ -466,11 +466,13 @@ func (p *Platform) bindDomains() {
 			if e.Record.Collection().Name == "namespaces" {
 				field = "namespace"
 			}
-			filter := dbx.HashExp{field: e.Record.Id}
-			if e.Record.Collection().Name == "platform_config" {
-				filter = dbx.HashExp{}
+			// services.domain changes every service's hostname. An empty HashExp builds an
+			// invalid WHERE (), so all domains are read without one.
+			var filters []dbx.Expression
+			if e.Record.Collection().Name != "platform_config" {
+				filters = append(filters, dbx.HashExp{field: e.Record.Id})
 			}
-			domains, err := tx.FindAllRecords("domains", filter)
+			domains, err := tx.FindAllRecords("domains", filters...)
 			if err != nil {
 				return err
 			}

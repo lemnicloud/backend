@@ -80,14 +80,11 @@ func TestDomainVerificationLifecycle(t *testing.T) {
 	if !domainActive(app, d) {
 		t.Fatal("DNS recovery did not activate route")
 	}
+	moveServicesDomain(t, app, "apps2.example.com")
 	svc, _ = app.FindRecordById("services", svc.Id)
-	svc.Set("name", "renamed")
-	if err := app.Save(svc); err != nil {
-		t.Fatal(err)
-	}
 	d, _ = app.FindRecordById("domains", d.Id)
 	if domainActive(app, d) || d.GetString("status") != "pending" {
-		t.Fatal("rename retained verification")
+		t.Fatal("a new service hostname retained verification")
 	}
 	if err := saveDomainDNS(app, d.Id, target, target, nil, now); err != nil {
 		t.Fatal(err)
@@ -382,4 +379,18 @@ func TestDomainCaddyValidation(t *testing.T) {
 	d.Set("redirect_default", true)
 	uploadTestCertificate(t, app, d, []string{"app.customer.com"})
 	validate()
+}
+
+// moveServicesDomain changes services.domain, which changes every service's hostname. Services
+// can't be renamed, so this is how a hostname changes.
+func moveServicesDomain(t testing.TB, app core.App, domain string) {
+	t.Helper()
+	cfg, err := app.FindFirstRecordByData("platform_config", "key", "services.domain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Set("value", domain)
+	if err := app.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
 }

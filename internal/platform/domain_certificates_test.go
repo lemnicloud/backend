@@ -98,14 +98,10 @@ func TestDomainTXTVerification(t *testing.T) {
 	if d, _ = app.FindRecordById("domains", d.Id); !domainActive(app, d) {
 		t.Fatalf("TXT not verified: %s", d.GetString("last_error"))
 	}
-	// A proxied CNAME is hidden, so a service rename must not drop a TXT-verified domain.
-	svc, _ = app.FindRecordById("services", svc.Id)
-	svc.Set("name", "renamed")
-	if err := app.Save(svc); err != nil {
-		t.Fatal(err)
-	}
+	// A proxied CNAME is hidden, so a new service hostname must not drop a TXT-verified domain.
+	moveServicesDomain(t, app, "apps2.example.com")
 	if d, _ = app.FindRecordById("domains", d.Id); !domainActive(app, d) {
-		t.Fatal("rename dropped a TXT-verified domain")
+		t.Fatal("a new service hostname dropped a TXT-verified domain")
 	}
 }
 
