@@ -20,7 +20,7 @@ import (
 )
 
 // Fields on volumes that only the backend and runners write.
-var volumeBackendFields = []string{"runner", "desired_state", "status", "used_bytes", "last_error"}
+var volumeBackendFields = []string{"runner", "desired_state", "status", "used_bytes", "last_error", "copy_from"}
 
 // One mount path segment: no spaces or shell-special characters.
 var mountSegmentRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -312,10 +312,18 @@ func applyVolumeStatus(ctx context.Context, app core.App, v *core.Record, s api.
 		}
 		return app.Delete(v)
 	}
+	copied := v.GetString("copy_from") != "" && v.GetString("status") != "ready" && s.Status == "ready"
 	v.Set("status", s.Status)
 	v.Set("used_bytes", s.UsedBytes)
 	v.Set("last_error", s.Error)
-	return app.Save(v)
+	if err := app.Save(v); err != nil {
+		return err
+	}
+	// A copied volume holds its files now, so its service can start.
+	if copied {
+		return reconcileCells(app, v.GetString("service"))
+	}
+	return nil
 }
 
 // mountsJSON is a cell's mounts as stored on its record.

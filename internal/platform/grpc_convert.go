@@ -60,6 +60,7 @@ func snapshotProto(s *api.WatchResponse) (*runnerv1.Snapshot, error) {
 		}
 		out.Volumes = append(out.Volumes, &runnerv1.Volume{
 			Id: v.ID, NamespaceId: v.NamespaceID, SizeMb: size, ServiceId: v.ServiceID, DesiredState: v.DesiredState, S3: v.S3, Public: v.Public,
+			CopyFromVolumeId: v.CopyFrom,
 		})
 	}
 	for _, q := range s.Quotas {
@@ -125,6 +126,7 @@ func releaseProto(rel api.Release) (*runnerv1.Release, error) {
 		RootDir: rel.RootDir, RuntimeVersionId: rel.RuntimeVersion, BuildEnv: copyMap(rel.BuildEnv),
 		BuildResourcesJson: append([]byte(nil), rel.BuildResources...), CloneFrom: rel.CloneFrom,
 		GitUsername: rel.GitUsername, GitPassword: rel.GitPassword, GitSshKey: rel.GitSSHKey,
+		GitStoreServiceId: rel.GitStore, WatchRefs: append([]string(nil), rel.WatchRefs...),
 	}, nil
 }
 
@@ -198,7 +200,8 @@ func cellReportFromProto(r *runnerv1.CellReport) (api.CellStatus, error) {
 }
 
 func releaseReportFromProto(r *runnerv1.ReleaseReport) (api.ReleaseStatus, error) {
-	out := api.ReleaseStatus{CommitSHA: r.GetCommitSha(), Error: r.GetError(), DatasetGone: r.GetDatasetGone()}
+	out := api.ReleaseStatus{CommitSHA: r.GetCommitSha(), Error: r.GetError(), DatasetGone: r.GetDatasetGone(),
+		RefsChecked: r.GetRefsChecked(), MissingRefs: append([]string(nil), r.GetMissingRefs()...)}
 	if r.GetStatus() == runnerv1.ReleaseState_RELEASE_STATE_UNSPECIFIED && r.GetDatasetGone() {
 		return out, nil
 	}

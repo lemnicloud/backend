@@ -135,6 +135,17 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				if err := gitCredentials(tx, svc, &release); err != nil {
 					return err
 				}
+				// A family fetches into its parent's store, and hears which of its branches
+				// the repository still has.
+				root := familyRoot(tx, svc)
+				if root.Id != svc.Id {
+					release.GitStore = root.Id
+				}
+				family, err := familyMembers(tx, root.Id)
+				if err != nil {
+					return err
+				}
+				release.WatchRefs = watchRefs(family)
 			}
 			if script := r.GetString("build_script"); script != "" {
 				if err := withBuild(tx, &release, svc, r, script); err != nil {
@@ -238,6 +249,7 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				DesiredState: v.GetString("desired_state"),
 				S3:           v.GetBool("s3"),
 				Public:       v.GetBool("public"),
+				CopyFrom:     v.GetString("copy_from"),
 			})
 		}
 

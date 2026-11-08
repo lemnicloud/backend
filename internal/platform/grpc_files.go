@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"time"
 
@@ -22,6 +23,15 @@ var errFileShutdown = errors.New("shutting down")
 
 func (p *Platform) runnerConnected(id string) bool {
 	return p.runnerSrv != nil && p.runnerSrv.broker.current(id) != nil
+}
+
+// runnerCan reports whether a runner is connected and said in its hello that it can do this.
+func (p *Platform) runnerCan(id string, capability runnerv1.Capability) bool {
+	if p.runnerSrv == nil {
+		return false
+	}
+	sess := p.runnerSrv.broker.current(id)
+	return sess != nil && slices.Contains(sess.capabilities, capability)
 }
 
 func (p *Platform) noteRunnerSeen(id string) {

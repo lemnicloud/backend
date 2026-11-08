@@ -40,7 +40,7 @@ func (b *sessionBroker) runnerLock(id string) *sync.Mutex {
 	return b.locks[id]
 }
 
-func (b *sessionBroker) replace(runnerID string, cancel context.CancelFunc) *controlSession {
+func (b *sessionBroker) replace(runnerID string, cancel context.CancelFunc, capabilities ...runnerv1.Capability) *controlSession {
 	lock := b.runnerLock(runnerID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -49,6 +49,7 @@ func (b *sessionBroker) replace(runnerID string, cancel context.CancelFunc) *con
 	sess := &controlSession{
 		id: randomHex(16), runnerID: runnerID, generation: b.gen[runnerID], cancel: cancel,
 		acks: make(chan *runnerv1.BackendToRunner, ackQueue), snaps: newSnapSlot(),
+		capabilities: append([]runnerv1.Capability(nil), capabilities...),
 	}
 	old := b.cur[runnerID]
 	b.cur[runnerID] = sess
@@ -100,6 +101,8 @@ type controlSession struct {
 	cancel     context.CancelFunc
 	acks       chan *runnerv1.BackendToRunner
 	snaps      *snapSlot
+	// What the runner said it can do, in its hello. Never changes.
+	capabilities []runnerv1.Capability
 }
 
 type snapSlot struct {
@@ -161,7 +164,7 @@ func (s *runnerServer) Connect(stream runnerv1.Runner_ConnectServer) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sess := s.broker.replace(runner.Id, cancel)
+	sess := s.broker.replace(runner.Id, cancel, hello.GetCapabilities()...)
 	defer func() {
 		s.broker.end(sess)
 		s.p.failGRPCSession(sess)
@@ -305,6 +308,10 @@ func (s *runnerServer) handleControl(ctx context.Context, sess *controlSession, 
 	}
 	if result := msg.GetFileResult(); result != nil {
 		s.acceptFileResult(runner.Id, result)
+		return nil
+	}
+	if result := msg.GetGitProbeResult(); result != nil {
+		s.p.acceptGitProbeResult(runner.Id, result)
 		return nil
 	}
 	return status.Error(codes.InvalidArgument, "empty control message")

@@ -72,6 +72,8 @@ func secretKindFor(repoKind string) string {
 // password for HTTPS, or for SSH a private key, opened with its passphrase so the runner never
 // needs it. They travel in the snapshot and are never stored on the runner.
 func gitCredentials(app core.App, svc *core.Record, release *api.Release) error {
+	// A branch signs in with its parent's Git secret.
+	svc = familyRoot(app, svc)
 	id := svc.GetString("git_secret")
 	if id == "" {
 		return nil

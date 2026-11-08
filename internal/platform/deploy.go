@@ -463,6 +463,14 @@ func reconcileCells(app core.App, serviceID string) error {
 				count = 0
 			}
 		}
+		// A volume being filled with another volume's files isn't ready to mount: the service
+		// starts once the copy is done (see applyVolumeStatus).
+		if copying, err := tx.CountRecords("volumes", dbx.NewExp(
+			"service = {:s} AND desired_state = 'present' AND copy_from != '' AND status != 'ready'", dbx.Params{"s": serviceID})); err != nil {
+			return err
+		} else if copying > 0 {
+			count = 0
+		}
 		for slot := 0; slot < count; slot++ {
 			found, blocked := false, false
 			for _, c := range cells {

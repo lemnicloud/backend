@@ -28,6 +28,10 @@ type Platform struct {
 	// Decoded S3 object bytes. Process-local, reset on restart, scraped from /metrics.
 	s3Transfers s3TransferMetrics
 
+	// Repository checks waiting for a runner's answer. probeRepo runs one; tests replace it.
+	gitProbes gitProbes
+	probeRepo gitProbeFunc
+
 	grpcCfg   GRPCConfig
 	grpcOnce  sync.Once
 	runnerSrv *runnerServer
@@ -53,12 +57,15 @@ func Register(app core.App) *Platform {
 	p := &Platform{app: app, notifier: newNotifier(), edgeNotifier: newNotifier(), shells: newShellHub(), files: newFileHub(),
 		webhookLimits: newTokenBuckets(5, 12*time.Second), webhookFailures: newTokenBuckets(20, 3*time.Second)}
 
+	p.probeRepo = newGitProbe(p)
+
 	p.bindSealedFields() // before anything else that sees a record being written
 	p.bindRevision()
 	p.bindNames()
 	p.bindNamespaces()
 	p.bindCredits()
 	p.bindServices()
+	p.bindBranches()
 	p.bindNetworks()
 	p.bindVolumes()
 	p.bindRuntimes()
@@ -96,6 +103,7 @@ func Register(app core.App) *Platform {
 		p.bindSecretRoutes(se)
 		p.bindWebhookRoutes(se)
 		se.Router.POST("/api/services/{id}/deploy", requireApproved(p.deploy)).Bind(apis.RequireAuth("users"))
+		se.Router.POST("/api/services/{id}/branches", requireApproved(p.createBranch)).Bind(apis.RequireAuth("users"), apis.BodyLimit(1<<20))
 		se.Router.GET("/api/services/{id}/deployed-source", p.deployedSource).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/favicon", p.serviceFavicon).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/releases/{release}/build-log", p.releaseBuildLog).Bind(apis.RequireAuth("users"))

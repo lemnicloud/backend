@@ -19,6 +19,10 @@ enum Capability {
   CAPABILITY_DESIRED_STATE = 1;
   CAPABILITY_FILES = 2;
   CAPABILITY_SHELL = 3;
+  // The runner answers GitProbe.
+  CAPABILITY_GIT_PROBE = 4;
+  // The runner fills a new volume from copy_from_volume_id before reporting it ready.
+  CAPABILITY_VOLUME_COPY = 5;
 }
 
 enum ErrorReason {
@@ -148,6 +152,7 @@ message RunnerToBackend {
     Heartbeat heartbeat = 2;
     StatusReport status_report = 3;
     FileResult file_result = 4;
+    GitProbeResult git_probe_result = 5;
   }
 }
 
@@ -161,6 +166,7 @@ message BackendToRunner {
     OpenShell open_shell = 6;
     CancelOperation cancel = 7;
     Drain drain = 8;
+    GitProbe git_probe = 9;
   }
 }
 
@@ -240,6 +246,10 @@ message ReleaseReport {
   string commit_sha = 3;
   string error = 4;
   bool dataset_gone = 5;
+  // refs_checked says the checkout fetched, so missing_refs is the release's watch_refs that the
+  // repository has as neither a branch nor a tag.
+  bool refs_checked = 6;
+  repeated string missing_refs = 7;
 }
 
 message RuntimeReport {
@@ -350,6 +360,12 @@ message Release {
   string git_username = 18;
   string git_password = 19;
   string git_ssh_key = 20;
+  // The service whose Git object store the checkout fetches into: a branch's parent. Empty
+  // means the release's own service.
+  string git_store_service_id = 21;
+  // Refs whose presence the runner reports after fetching: every branch the store's family
+  // deploys.
+  repeated string watch_refs = 22;
 }
 
 message Cell {
@@ -407,6 +423,9 @@ message Volume {
   string desired_state = 5;
   bool s3 = 6;
   bool public = 7;
+  // A volume made as a copy: the runner fills it with this volume's files, on the same
+  // runner, before reporting it ready.
+  string copy_from_volume_id = 8;
 }
 
 message NamespaceQuota {
@@ -610,4 +629,24 @@ message ShellExit {
 
 message ShellStartError {
   string message = 1;
+}
+
+// GitProbe asks a runner whether a repository can be read with these credentials, and whether
+// ref is one of its branches or tags. The runner keeps none of it.
+message GitProbe {
+  string request_id = 1;
+  string namespace_id = 2;
+  string repo_url = 3;
+  // Empty, or a full commit SHA, checks the repository only.
+  string ref = 4;
+  string git_username = 5;
+  string git_password = 6;
+  string git_ssh_key = 7;
+}
+
+message GitProbeResult {
+  string request_id = 1;
+  bool ok = 2;
+  // Why not, in the words a checkout uses.
+  string message = 3;
 }

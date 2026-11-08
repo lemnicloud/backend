@@ -119,6 +119,9 @@ type Volume struct {
 	// Whether it's served over S3, and whether anyone can read it there. Runners only report these.
 	S3     bool `json:"s3,omitempty"`
 	Public bool `json:"public,omitempty"`
+	// CopyFrom is the volume, on the same runner, whose files a new volume starts with. The
+	// runner copies them before it first reports the volume ready.
+	CopyFrom string `json:"copy_from,omitempty"`
 }
 
 // CellVolume is a volume mounted into a cell, read-write at /srv/<Path>.
@@ -214,6 +217,37 @@ type Release struct {
 	GitUsername string `json:"-"`
 	GitPassword string `json:"-"`
 	GitSSHKey   string `json:"-"`
+	// GitStore is the service whose Git object store this checkout fetches into: a branch's
+	// parent, so a family fetches its repository once per runner. Empty is the release's own.
+	GitStore string `json:"git_store,omitempty"`
+	// WatchRefs are the branches the store's family deploys. After fetching, the runner
+	// reports which of them the repository no longer has.
+	WatchRefs []string `json:"watch_refs,omitempty"`
+}
+
+// GitStoreService is the service whose Git object store a release's checkout uses.
+func (r Release) GitStoreService() string {
+	if r.GitStore != "" {
+		return r.GitStore
+	}
+	return r.ServiceID
+}
+
+// GitProbe asks a runner whether a repository can be read, and whether Ref is one of its
+// branches or tags. An empty Ref, or a full commit SHA, checks the repository only.
+type GitProbe struct {
+	NamespaceID string
+	RepoURL     string
+	Ref         string
+	GitUsername string `json:"-"`
+	GitPassword string `json:"-"`
+	GitSSHKey   string `json:"-"`
+}
+
+// GitProbeResult is a probe's answer. Message says why not, as a checkout would.
+type GitProbeResult struct {
+	OK      bool
+	Message string
 }
 
 // Cell is one cell placed on this runner: the smallest unit of deployment, one jail
@@ -261,4 +295,8 @@ type ReleaseStatus struct {
 	Error     string `json:"error,omitempty"`
 	// DatasetGone means this release's checkout dataset has been destroyed.
 	DatasetGone bool `json:"dataset_gone,omitempty"`
+	// RefsChecked says the checkout fetched, so MissingRefs lists the release's WatchRefs the
+	// repository has as neither a branch nor a tag.
+	RefsChecked bool     `json:"refs_checked,omitempty"`
+	MissingRefs []string `json:"missing_refs,omitempty"`
 }

@@ -26,7 +26,7 @@ var revisionIgnoredFields = map[string][]string{
 	// What a runner reports about a volume.
 	"volumes": {"status", "used_bytes", "last_error"},
 	// The console's icon for a service, fetched from its site.
-	"services": {"favicon", "favicon_fetched_at"},
+	"services": {"favicon", "favicon_fetched_at", "ref_missing_since"},
 }
 
 func (p *Platform) bindRevision() {

@@ -203,6 +203,9 @@ func applyReleaseStatus(ctx context.Context, app core.App, rel *core.Record, s a
 	if !slices.Contains([]string{"checking_out", "building", "ready", "failed"}, s.Status) {
 		return apis.NewBadRequestError("Invalid status.", nil)
 	}
+	if err := noteFamilyRefs(app, rel, s); err != nil {
+		return err
+	}
 	startedBuilding := s.Status == "building" && rel.GetString("status") != "building"
 	rel.Set("status", s.Status)
 	rel.Set("error", s.Error)

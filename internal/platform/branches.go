@@ -1,0 +1,598 @@
+package platform
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
+
+	"angelcloud/backend/api"
+	runnerv1 "angelcloud/backend/api/runner/v1"
+	"angelcloud/backend/internal/platformkey"
+)
+
+// Branches: a service that deploys another Git branch of its parent's repository. A parent and
+// its branches always build from the same repository, with the parent's Git secret, and no two
+// of them deploy the same ref. See docs/branches.md.
+
+const sameRepositoryMessage = "A service and its branches build from the same repository."
+
+func (p *Platform) bindBranches() {
+	// Setting or changing a service's source checks the repository first.
+	p.app.OnRecordCreateRequest("services").BindFunc(func(e *core.RecordRequestEvent) error {
+		if err := p.checkServiceSource(e.Request.Context(), e.App, e.Record, nil); err != nil {
+			return err
+		}
+		return e.Next()
+	})
+	p.app.OnRecordUpdateRequest("services").BindFunc(func(e *core.RecordRequestEvent) error {
+		if err := p.checkServiceSource(e.Request.Context(), e.App, e.Record, e.Record.Original()); err != nil {
+			return err
+		}
+		return e.Next()
+	})
+
+	p.app.OnRecordValidate("services").BindFunc(func(e *core.RecordEvent) error {
+		if err := validateFamily(e.App, e.Record); err != nil {
+			return err
+		}
+		return e.Next()
+	})
+
+	p.app.OnRecordUpdate("services").BindFunc(func(e *core.RecordEvent) error {
+		r, orig := e.Record, e.Record.Original()
+		// Whether a new ref exists is unknown until the next fetch.
+		if r.GetString("ref") != orig.GetString("ref") {
+			r.Set("ref_missing_since", "")
+		}
+		secretChanged := r.GetString("parent") == "" && r.GetString("git_secret") != orig.GetString("git_secret")
+		if err := e.Next(); err != nil {
+			return err
+		}
+		if !secretChanged {
+			return nil
+		}
+		// A branch signs in with its parent's Git secret, so it follows the parent's.
+		branches, err := e.App.FindAllRecords("services", dbx.HashExp{"parent": r.Id})
+		if err != nil {
+			return err
+		}
+		for _, b := range branches {
+			b.Set("git_secret", r.GetString("git_secret"))
+			if err := e.App.Save(b); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	p.app.OnRecordDelete("services").BindFunc(func(e *core.RecordEvent) error {
+		if n, _ := e.App.CountRecords("services", dbx.HashExp{"parent": e.Record.Id}); n > 0 {
+			return apis.NewBadRequestError("Delete this service's branches first.", nil)
+		}
+		return e.Next()
+	})
+}
+
+// validateFamily enforces what ties a branch to its parent, and that names never change.
+func validateFamily(app core.App, r *core.Record) error {
+	if !r.IsNew() {
+		orig := r.Original()
+		if r.GetString("name") != orig.GetString("name") {
+			return validation.Errors{"name": validation.NewError("validation_immutable", "A service's name can't be changed.")}
+		}
+		if r.GetString("parent") != orig.GetString("parent") {
+			return validation.Errors{"parent": validation.NewError("validation_immutable", "A branch's parent can't be changed.")}
+		}
+	}
+	repoURL, err := sealedValue(app, r, "repo_url")
+	if err != nil {
+		return err
+	}
+	if id := r.GetString("parent"); id != "" {
+		parent, err := app.FindRecordById("services", id)
+		if err != nil || parent.GetString("namespace") != r.GetString("namespace") {
+			return validation.Errors{"parent": validation.NewError("validation_parent", "Pick a service in this namespace.")}
+		}
+		if parent.GetString("parent") != "" {
+			return validation.Errors{"parent": validation.NewError("validation_parent", "A branch can't have branches.")}
+		}
+		parentRepo, err := sealedValue(app, parent, "repo_url")
+		if err != nil {
+			return err
+		}
+		if parentRepo == "" {
+			return validation.Errors{"parent": validation.NewError("validation_parent", "Only services built from a repository can have branches.")}
+		}
+		if r.IsNew() {
+			prefix := parent.GetString("name") + "-"
+			if !strings.HasPrefix(r.GetString("name"), prefix) || len(r.GetString("name")) == len(prefix) {
+				return validation.Errors{"name": validation.NewError("validation_branch_name", "A branch's name starts with "+prefix+".")}
+			}
+		}
+		if repoURL != parentRepo {
+			return validation.Errors{"repo_url": validation.NewError("validation_same_repository", sameRepositoryMessage)}
+		}
+		if r.GetString("git_secret") != parent.GetString("git_secret") {
+			return validation.Errors{"git_secret": validation.NewError("validation_same_repository", sameRepositoryMessage)}
+		}
+	} else if !r.IsNew() {
+		origRepo, err := sealedValue(app, r.Original(), "repo_url")
+		if err != nil {
+			return err
+		}
+		if repoURL != origRepo {
+			if n, _ := app.CountRecords("services", dbx.HashExp{"parent": r.Id}); n > 0 {
+				return validation.Errors{"repo_url": validation.NewError("validation_same_repository", sameRepositoryMessage)}
+			}
+		}
+	}
+
+	// No two services in a family deploy the same ref.
+	if repoURL == "" || (!r.IsNew() && r.GetString("ref") == r.Original().GetString("ref")) {
+		return nil
+	}
+	root := cmp.Or(r.GetString("parent"), r.Id)
+	if root == "" {
+		return nil // a new service has no family yet
+	}
+	family, err := familyMembers(app, root)
+	if err != nil {
+		return err
+	}
+	ref := cmp.Or(r.GetString("ref"), "master")
+	for _, m := range family {
+		if m.Id != r.Id && cmp.Or(m.GetString("ref"), "master") == ref {
+			return validation.Errors{"ref": validation.NewError("validation_family_ref", "This Git branch is already deployed by "+m.GetString("name")+".")}
+		}
+	}
+	return nil
+}
+
+// familyMembers is a parent and its branches.
+func familyMembers(app core.App, rootID string) ([]*core.Record, error) {
+	root, err := app.FindRecordById("services", rootID)
+	if err != nil {
+		return nil, nil
+	}
+	branches, err := app.FindAllRecords("services", dbx.HashExp{"parent": rootID})
+	if err != nil {
+		return nil, err
+	}
+	return append([]*core.Record{root}, branches...), nil
+}
+
+// familyRoot is the service whose repository settings a service's checkouts use: its parent
+// for a branch, or itself.
+func familyRoot(app core.App, svc *core.Record) *core.Record {
+	if id := svc.GetString("parent"); id != "" {
+		if parent, err := app.FindRecordById("services", id); err == nil {
+			return parent
+		}
+	}
+	return svc
+}
+
+// watchRefs are the branches a family deploys: what a fetch into its store reports on. A ref
+// that's a commit SHA isn't a branch, so it's left out.
+func watchRefs(family []*core.Record) []string {
+	var refs []string
+	for _, m := range family {
+		if ref := probeRef(cmp.Or(m.GetString("ref"), "master")); ref != "" && !slices.Contains(refs, ref) {
+			refs = append(refs, ref)
+		}
+	}
+	slices.Sort(refs)
+	return refs
+}
+
+// checkServiceSource checks the repository when a Git service is created, or its repository,
+// ref or Git secret changes. Anything the record's own validation refuses is left to it.
+func (p *Platform) checkServiceSource(ctx context.Context, app core.App, r, orig *core.Record) error {
+	if rt, err := app.FindRecordById("runtimes", r.GetString("runtime")); err == nil && rt.GetBool("application") {
+		return nil
+	}
+	repoURL, err := sealedValue(app, r, "repo_url")
+	if err != nil || repoURL == "" || repoURLKind(repoURL) == "" || repoURLCredentials(repoURL) {
+		return nil
+	}
+	if orig != nil {
+		origRepo, err := sealedValue(app, orig, "repo_url")
+		if err == nil && origRepo == repoURL && orig.GetString("ref") == r.GetString("ref") && orig.GetString("git_secret") == r.GetString("git_secret") {
+			return nil
+		}
+	}
+	if gitSecretProblem(app, r, false) != "" {
+		return nil
+	}
+	return p.checkRepository(ctx, app, r, repoURL, probeRef(cmp.Or(r.GetString("ref"), "master")))
+}
+
+// noteFamilyRefs records, after a fetch into a family's store, which of its services' branches
+// the repository has. A missing one is flagged from the first fetch that misses it, and the
+// flag clears when one finds it again.
+func noteFamilyRefs(app core.App, rel *core.Record, s api.ReleaseStatus) error {
+	if !s.RefsChecked {
+		return nil
+	}
+	svc, err := app.FindRecordById("services", rel.GetString("service"))
+	if err != nil {
+		return nil
+	}
+	family, err := familyMembers(app, familyRoot(app, svc).Id)
+	if err != nil {
+		return err
+	}
+	now := types.NowDateTime()
+	for _, m := range family {
+		ref := probeRef(cmp.Or(m.GetString("ref"), "master"))
+		if ref == "" {
+			continue
+		}
+		if err := setRefMissing(app, m, slices.Contains(s.MissingRefs, ref), now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// setRefMissing flags or clears a service's missing Git branch. The flag isn't desired state,
+// so it doesn't wake runners.
+func setRefMissing(app core.App, svc *core.Record, missing bool, now types.DateTime) error {
+	flagged := !svc.GetDateTime("ref_missing_since").IsZero()
+	if missing == flagged {
+		return nil
+	}
+	if missing {
+		svc.Set("ref_missing_since", now)
+	} else {
+		svc.Set("ref_missing_since", "")
+	}
+	return app.SaveNoValidate(svc)
+}
+
+type branchRequest struct {
+	Name        string                  `json:"name"`
+	Ref         string                  `json:"ref"`
+	Env         *[]envVarInput          `json:"env"`
+	Volumes     map[string]branchVolume `json:"volumes"`
+	JoinNetwork bool                    `json:"join_network"`
+}
+
+// branchVolume says how a branch gets its own volume for one of its parent's.
+type branchVolume struct {
+	Data   string `json:"data"` // "empty" (the default) or "copy"
+	SizeMB int    `json:"size_mb"`
+	Name   string `json:"name"`
+}
+
+// Fields a branch takes from its parent when it's created. Everything else starts afresh.
+var branchCopiedFields = []string{"namespace", "type", "git_secret", "root_dir", "runtime", "entrypoint",
+	"build_script", "port", "tier", "edge_configs"}
+
+// createBranch makes a branch of a service, with its own variables and volumes, and deploys it.
+func (p *Platform) createBranch(e *core.RequestEvent) error {
+	parent, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
+	if err != nil {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	ns, err := e.App.FindRecordById("namespaces", parent.GetString("namespace"))
+	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	var req branchRequest
+	if err := e.BindBody(&req); err != nil {
+		return e.BadRequestError("Invalid body.", nil)
+	}
+	if parent.GetString("parent") != "" {
+		return e.BadRequestError("A branch can't have branches.", nil)
+	}
+	repoURL, err := sealedValue(e.App, parent, "repo_url")
+	if err != nil {
+		return err
+	}
+	if repoURL == "" {
+		return e.BadRequestError("Only services built from a repository can have branches.", nil)
+	}
+	prefix := parent.GetString("name") + "-"
+	req.Name = strings.TrimSpace(req.Name)
+	if !strings.HasPrefix(req.Name, prefix) || len(req.Name) == len(prefix) {
+		return e.BadRequestError("A branch's name starts with "+prefix+".", nil)
+	}
+	suffix := strings.TrimPrefix(req.Name, prefix)
+	req.Ref = strings.TrimSpace(req.Ref)
+	if req.Ref == "" {
+		return e.BadRequestError("Enter the Git branch to deploy.", nil)
+	}
+	if req.JoinNetwork && parent.GetString("network") == "" {
+		return e.BadRequestError("This service isn't in a network, so its branch can't join one.", nil)
+	}
+
+	vols, err := branchVolumes(e.App, p, parent, req.Volumes, suffix)
+	if err != nil {
+		return err
+	}
+	vars, immutable, err := branchEnv(e.App, parent, req.Env)
+	if err != nil {
+		return err
+	}
+
+	col, err := e.App.FindCollectionByNameOrId("services")
+	if err != nil {
+		return err
+	}
+	branch := core.NewRecord(col)
+	for _, f := range branchCopiedFields {
+		branch.Set(f, parent.Get(f))
+	}
+	branch.Set("name", req.Name)
+	branch.Set("parent", parent.Id)
+	branch.Set("repo_url", repoURL)
+	branch.Set("ref", req.Ref)
+	branch.Set("desired_state", "running")
+	branch.Set("cell_count", 1)
+	if req.JoinNetwork {
+		branch.Set("network", parent.GetString("network"))
+	}
+	// Refuse a taken name, a ref already deployed in the family and the like before reaching
+	// for a runner.
+	if err := e.App.Validate(branch); err != nil {
+		return e.BadRequestError(validationMessage(err), nil)
+	}
+	if err := p.checkRepository(e.Request.Context(), e.App, branch, repoURL, probeRef(req.Ref)); err != nil {
+		return err
+	}
+
+	err = e.App.RunInTransaction(func(tx core.App) error {
+		if err := tx.Save(branch); err != nil {
+			return err
+		}
+		if msg := unmetRequiredInputs(tx, branch, vars); msg != "" {
+			return apis.NewBadRequestError(msg, nil)
+		}
+		if msg := envSizeProblem(tx, branch, vars); msg != "" {
+			return apis.NewBadRequestError(msg, nil)
+		}
+		if err := seedEnv(tx, branch, vars, immutable); err != nil {
+			return err
+		}
+		volCol, err := tx.FindCollectionByNameOrId("volumes")
+		if err != nil {
+			return err
+		}
+		for _, v := range vols {
+			rec := core.NewRecord(volCol)
+			rec.Set("namespace", branch.GetString("namespace"))
+			rec.Set("pool", v.source.GetString("pool"))
+			rec.Set("runner", v.source.GetString("runner")) // a volume never moves, so the branch runs there
+			rec.Set("name", v.name)
+			rec.Set("size_mb", v.sizeMB)
+			rec.Set("service", branch.Id)
+			rec.Set("mount_path", v.source.GetString("mount_path"))
+			if v.copy {
+				rec.Set("copy_from", v.source.Id)
+			}
+			if err := tx.Save(rec); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	var apiErr *router.ApiError
+	switch {
+	case errors.As(err, &apiErr):
+		return err
+	case err != nil:
+		var verrs validation.Errors
+		if errors.As(err, &verrs) {
+			return e.BadRequestError(validationMessage(err), nil)
+		}
+		return err
+	}
+
+	out := map[string]any{"service": branch}
+	dep, err := startDeploy(e.App, branch, deployOptions{CreatedBy: e.Auth.Id})
+	if err != nil {
+		// The branch exists either way; its page says why it isn't deploying.
+		out["deploy_error"] = deployErrorMessage(err)
+	} else {
+		out["deployment"] = dep
+	}
+	return e.JSON(200, out)
+}
+
+// deployErrorMessage is what the console says when a deploy can't start.
+func deployErrorMessage(err error) string {
+	var unmet *unmetEnvError
+	switch {
+	case errors.As(err, &unmet):
+		return unmet.msg
+	case errors.Is(err, errNoRuntime):
+		return "The service's runtime isn't built for this pool yet."
+	case errors.Is(err, errNoRunnerInPool):
+		return "No runner is available in the tier's pool."
+	}
+	return "The deploy couldn't start. Deploy again from the service's page."
+}
+
+// validationMessage is the first field message in a validation error, or a general one.
+func validationMessage(err error) string {
+	var verrs validation.Errors
+	if errors.As(err, &verrs) {
+		keys := make([]string, 0, len(verrs))
+		for k := range verrs {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			if verrs[k] != nil {
+				return verrs[k].Error()
+			}
+		}
+	}
+	return "Check the branch's settings."
+}
+
+type plannedVolume struct {
+	source *core.Record
+	name   string
+	sizeMB int
+	copy   bool
+}
+
+// branchVolumes plans a branch's own volume for each of its parent's: empty, or a copy of the
+// parent volume's files, at the size asked for.
+func branchVolumes(app core.App, p *Platform, parent *core.Record, specs map[string]branchVolume, suffix string) ([]plannedVolume, error) {
+	sources, err := app.FindAllRecords("volumes", dbx.HashExp{"service": parent.Id, "desired_state": "present"})
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]*core.Record{}
+	for _, v := range sources {
+		byID[v.Id] = v
+	}
+	for id := range specs {
+		if byID[id] == nil {
+			return nil, apis.NewBadRequestError("Choose among "+parent.GetString("name")+"'s volumes.", nil)
+		}
+	}
+	slices.SortFunc(sources, func(a, b *core.Record) int {
+		return strings.Compare(a.GetString("mount_path"), b.GetString("mount_path"))
+	})
+	var out []plannedVolume
+	for _, src := range sources {
+		spec := specs[src.Id]
+		plan := plannedVolume{source: src, name: cmp.Or(strings.TrimSpace(spec.Name), src.GetString("name")+"-"+suffix), sizeMB: cmp.Or(spec.SizeMB, src.GetInt("size_mb"))}
+		switch spec.Data {
+		case "", "empty":
+		case "copy":
+			plan.copy = true
+		default:
+			return nil, apis.NewBadRequestError("Choose empty or copied data for "+src.GetString("name")+".", nil)
+		}
+		if plan.sizeMB < 1 {
+			return nil, apis.NewBadRequestError("Enter a size for the volume "+plan.name+".", nil)
+		}
+		if plan.copy {
+			if src.GetString("status") != "ready" {
+				return nil, apis.NewBadRequestError("The volume "+src.GetString("name")+" isn't ready, so its data can't be copied yet.", nil)
+			}
+			floor := int((src.GetInt("used_bytes")+1<<20-1)>>20) + volumeShrinkMarginMB
+			if plan.sizeMB < floor {
+				return nil, apis.NewBadRequestError(fmt.Sprintf("A copy of %s needs at least %s: it stores %s.",
+					src.GetString("name"), formatMB(floor), formatMB(floor-volumeShrinkMarginMB)), nil)
+			}
+			if !p.runnerCan(src.GetString("runner"), runnerv1.Capability_CAPABILITY_VOLUME_COPY) {
+				return nil, apis.NewApiError(503, "The data in "+src.GetString("name")+" can't be copied right now. Try again shortly.", nil)
+			}
+		}
+		out = append(out, plan)
+	}
+	return out, nil
+}
+
+// branchEnv is the variables a branch starts with: the parent's, as edited. A variable sent
+// without a value keeps the parent's, a secret one included, so its value is never shown. The
+// second result is the keys whose variables are immutable.
+func branchEnv(app core.App, parent *core.Record, edits *[]envVarInput) ([]envVarInput, map[string]bool, error) {
+	rows, values, err := envValues(app, parent)
+	if err != nil {
+		return nil, nil, err
+	}
+	byKey := map[string]*core.Record{}
+	for _, r := range rows {
+		byKey[r.GetString("key")] = r
+	}
+	var vars []envVarInput
+	if edits == nil {
+		for _, r := range rows {
+			value := values[r.GetString("key")]
+			vars = append(vars, envVarInput{Key: r.GetString("key"), Value: &value, Secret: r.GetBool("secret"), Stage: recordEnvStage(r)})
+		}
+	} else {
+		vars = slices.Clone(*edits)
+	}
+	required, msg := serviceRequiredEnvs(app, parent)
+	if msg != "" {
+		return nil, nil, apis.NewBadRequestError(msg, nil)
+	}
+	immutable := map[string]bool{}
+	seen := map[string]bool{}
+	for i, v := range vars {
+		if msg := checkEnvKey(v.Key); msg != "" {
+			return nil, nil, apis.NewBadRequestError(msg, nil)
+		}
+		if seen[v.Key] {
+			return nil, nil, apis.NewBadRequestError(v.Key+" is set twice.", nil)
+		}
+		seen[v.Key] = true
+		if v.Stage != "" && v.Stage != envStageRun && v.Stage != envStageBuild {
+			return nil, nil, apis.NewBadRequestError(v.Key+" must be used at run or at build.", nil)
+		}
+		from := byKey[v.Key]
+		if v.Value == nil {
+			if from == nil {
+				return nil, nil, apis.NewBadRequestError(v.Key+" needs a value.", nil)
+			}
+			value := values[v.Key]
+			vars[i].Value = &value
+		}
+		if len(*vars[i].Value) > maxEnvValueBytes {
+			return nil, nil, apis.NewBadRequestError(fmt.Sprintf("%s can be up to %d KB.", v.Key, maxEnvValueBytes>>10), nil)
+		}
+		vars[i].Stage = inputEnvStage(v, from)
+		if from != nil && envImmutable(from, required) {
+			if *vars[i].Value != values[v.Key] || v.Secret != from.GetBool("secret") || vars[i].Stage != recordEnvStage(from) {
+				return nil, nil, apis.NewBadRequestError(v.Key+" can't be changed after the service is created.", nil)
+			}
+			immutable[v.Key] = true
+		}
+		if required[v.Key].Immutable {
+			immutable[v.Key] = true
+		}
+	}
+	return vars, immutable, nil
+}
+
+// seedEnv saves a new branch's variables. Each is sealed for the branch, so a value copied from
+// the parent is decrypted only here, in the backend.
+func seedEnv(tx core.App, branch *core.Record, vars []envVarInput, immutable map[string]bool) error {
+	if len(vars) == 0 {
+		return nil
+	}
+	aead, err := envCipher(tx, branch.GetString("namespace"))
+	if err != nil {
+		return err
+	}
+	col, err := tx.FindCollectionByNameOrId("env_vars")
+	if err != nil {
+		return err
+	}
+	for _, v := range vars {
+		sealed, err := platformkey.SealEnv(aead, branch.GetString("namespace"), branch.Id, v.Key, *v.Value)
+		if err != nil {
+			return err
+		}
+		r := core.NewRecord(col)
+		r.Set("service", branch.Id)
+		r.Set("namespace", branch.GetString("namespace"))
+		r.Set("key", v.Key)
+		r.Set("secret", v.Secret)
+		r.Set("stage", v.Stage)
+		r.Set("immutable", immutable[v.Key])
+		r.Set("ciphertext", sealed)
+		if err := tx.Save(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}

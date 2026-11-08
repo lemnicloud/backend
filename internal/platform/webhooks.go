@@ -298,6 +298,8 @@ type webhookPush struct {
 	// Why the delivery deploys nothing, when it doesn't.
 	ignored string
 	ping    bool
+	// The service's branch was deleted upstream, or pushed to and so exists.
+	branchDeleted, branchPushed bool
 }
 
 // pushPayload holds the fields of a GitHub, GitLab or Gitea push that a deploy needs.
@@ -493,8 +495,10 @@ func readWebhookPush(kind string, h http.Header, raw []byte, serviceRef string) 
 	}
 	if payload.Deleted || strings.Trim(commit, "0") == "" {
 		push.ignored = "The branch was deleted."
+		push.branchDeleted = true
 		return push, nil
 	}
+	push.branchPushed = true
 	if !commitSHA.MatchString(commit) {
 		return push, errors.New("The pushed commit isn't a full commit hash.")
 	}
@@ -539,6 +543,13 @@ func deliverWebhook(app core.App, hook, svc *core.Record, push webhookPush) (int
 		delivery.Set("branch", push.branch)
 		delivery.Set("commit", push.commit)
 		delivery.Set("deployment", "")
+		// The service shows when its Git branch is gone. The flag is display only, and the next
+		// fetch corrects it either way.
+		if push.branchDeleted || push.branchPushed {
+			if err := setRefMissing(tx, svc, push.branchDeleted, types.NowDateTime()); err != nil {
+				return err
+			}
+		}
 
 		outcome, message := "", ""
 		switch {

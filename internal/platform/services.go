@@ -31,8 +31,11 @@ func (p *Platform) bindServices() {
 		if !hasPort(e.Record.GetString("type")) {
 			e.Record.Set("port", 0)
 		}
-		if err := attachDefaultEdgeConfigs(e.App, e.Record); err != nil {
-			return err
+		// A branch keeps exactly its parent's handlers.
+		if e.Record.GetString("parent") == "" {
+			if err := attachDefaultEdgeConfigs(e.App, e.Record); err != nil {
+				return err
+			}
 		}
 		return e.Next()
 	})
@@ -258,7 +261,9 @@ func hasPort(serviceType string) bool {
 }
 
 // Fields on services that only the backend writes.
-var backendFields = []string{"release", "env_version", "repo_url_sealed", "source_code_sealed"}
+// parent is set only by POST /api/services/{id}/branches, and ref_missing_since by checkouts
+// and webhooks.
+var backendFields = []string{"release", "env_version", "repo_url_sealed", "source_code_sealed", "parent", "ref_missing_since"}
 
 func setDefault(r *core.Record, field, value string) {
 	if r.GetString(field) == "" {
