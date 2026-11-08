@@ -19,6 +19,7 @@ import (
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
@@ -296,6 +297,32 @@ const namespaceOverdrawnMessage = "This namespace is out of credits."
 // zero is not overdrawn. A system namespace is never overdrawn.
 func namespaceOverdrawn(ns *core.Record) bool {
 	return ns != nil && ns.GetString("kind") != "system" && ns.GetFloat("credits") < 0
+}
+
+// allowedWhileOverdrawn reports whether a volume operation still runs in an overdrawn namespace.
+// Storage is billed while the namespace is in debt, so it can still see and remove what it
+// stores, to bring that bill down, but it can't add data, change it, or read it out.
+func allowedWhileOverdrawn(op string) bool {
+	switch op {
+	case "list", "stat", "list-parts", "list-uploads", "delete", "delete-many", "abort":
+		return true
+	}
+	return false
+}
+
+// checkVolumeOverdrawn refuses op on a volume whose namespace is overdrawn.
+func checkVolumeOverdrawn(app core.App, volume *core.Record, op string) error {
+	if allowedWhileOverdrawn(op) {
+		return nil
+	}
+	ns, err := app.FindRecordById("namespaces", volume.GetString("namespace"))
+	if err != nil {
+		return apis.NewNotFoundError("Volume not found.", nil)
+	}
+	if namespaceOverdrawn(ns) {
+		return apis.NewForbiddenError(namespaceOverdrawnMessage, nil)
+	}
+	return nil
 }
 
 // stopOverdrawnNamespaces stops paid cells in every namespace whose balance is below zero.

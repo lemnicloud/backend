@@ -65,9 +65,6 @@ func (p *Platform) fileAccess(volume, user string) (*core.Record, error) {
 	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), user) {
 		return nil, apis.NewNotFoundError("Volume not found.", nil)
 	}
-	if namespaceOverdrawn(ns) {
-		return nil, apis.NewForbiddenError(namespaceOverdrawnMessage, nil)
-	}
 	if v.GetString("status") != "ready" || v.GetString("desired_state") == "deleted" {
 		return nil, apis.NewBadRequestError("This volume isn't ready for file access.", nil)
 	}
@@ -107,7 +104,12 @@ func (p *Platform) volumeFileUpload(e *core.RequestEvent) (result error) {
 }
 
 func (p *Platform) volumeDownloadTicket(e *core.RequestEvent) error {
-	if _, err := p.fileAccess(e.Request.PathValue("id"), e.Auth.Id); err != nil {
+	v, err := p.fileAccess(e.Request.PathValue("id"), e.Auth.Id)
+	if err != nil {
+		return err
+	}
+	// Checked again when the ticket is used; refused here so no ticket is handed out for nothing.
+	if err := checkVolumeOverdrawn(p.app, v, "download"); err != nil {
 		return err
 	}
 	var body struct {
@@ -160,7 +162,12 @@ func (p *Platform) stageFileOp(volume, user string, req api.FileRequest) (*fileO
 	return p.stageVolumeOp(v, user, req)
 }
 
+// Every S3 and file-browser operation is staged here, so this is where an overdrawn namespace
+// is held to listing and deleting.
 func (p *Platform) stageVolumeOp(v *core.Record, actor string, req api.FileRequest) (*fileOperation, error) {
+	if err := checkVolumeOverdrawn(p.app, v, req.Op); err != nil {
+		return nil, err
+	}
 	r := v.GetString("runner")
 	runner, err := p.app.FindRecordById("runners", r)
 	if err != nil || !fresh(runner) {

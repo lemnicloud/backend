@@ -95,9 +95,6 @@ func (p *Platform) serveS3(e *core.RequestEvent) error {
 		if !signed {
 			return s3Error(e, 403, "AccessDenied", "Access Denied.")
 		}
-		if namespaceOverdrawn(ns) {
-			return s3Error(e, 403, "AccessDenied", namespaceOverdrawnMessage)
-		}
 		if e.Request.Method == http.MethodGet {
 			return p.s3ListBuckets(e, ns.Id)
 		}
@@ -110,9 +107,7 @@ func (p *Platform) serveS3(e *core.RequestEvent) error {
 	if !signed && !s3AnonymousRead(e.Request, volume, keyPath) {
 		return s3Error(e, 403, "AccessDenied", "Access Denied.")
 	}
-	if namespaceOverdrawn(ns) {
-		return s3Error(e, 403, "AccessDenied", namespaceOverdrawnMessage)
-	}
+	// An overdrawn namespace is held to listing and deleting where the operation is staged.
 	return p.s3Object(e, volume, keyPath, actor)
 }
 
@@ -751,6 +746,8 @@ func s3FromFile(e *core.RequestEvent, resp api.FileResponse) error {
 	code := "InternalError"
 	status := resp.Status
 	switch status {
+	case 403:
+		code = "AccessDenied"
 	case 404:
 		code = "NoSuchKey"
 	case 409:
@@ -779,6 +776,11 @@ func s3Status(e *core.RequestEvent, err error) error {
 	}
 	if errors.Is(err, errFileShutdown) {
 		return s3Error(e, 503, "ServiceUnavailable", "Server is shutting down.")
+	}
+	// Refused before staging, like an overdrawn namespace's upload.
+	var refused *router.ApiError
+	if errors.As(err, &refused) && refused.Status == http.StatusForbidden {
+		return s3Error(e, 403, "AccessDenied", refused.Message)
 	}
 	return s3Error(e, 503, "ServiceUnavailable", "The volume's runner is unavailable.")
 }

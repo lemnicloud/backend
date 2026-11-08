@@ -479,6 +479,11 @@ func (p *Platform) takeTransfer(runnerID string, attach *runnerv1.TransferAttach
 		deliverFile(op, api.FileResponse{Status: 404, Error: "Operation no longer authorized."})
 		return nil, status.Error(codes.NotFound, "operation not found")
 	}
+	// The balance can go below zero between staging and the runner picking the transfer up.
+	if checkVolumeOverdrawn(p.app, v, op.offer.Request.Op) != nil {
+		deliverFile(op, api.FileResponse{Status: 403, Error: namespaceOverdrawnMessage})
+		return nil, status.Error(codes.PermissionDenied, "namespace is overdrawn")
+	}
 	p.files.mu.Lock()
 	if op.attached || p.files.ops[attach.GetRequestId()] != op {
 		p.files.mu.Unlock()

@@ -79,9 +79,33 @@ func TestS3Overdrawn(t *testing.T) {
 			t.Fatalf("want out of credits, got %d %s", res.status, res.body)
 		}
 	}
-	denied(call("GET", "/", "", true, nil))
+	// Listing and deleting still work, so an overdrawn namespace can bring its storage down. No
+	// runner is connected yet, so they get as far as the runner.
+	allowed := func(res fileHTTPResult) {
+		t.Helper()
+		if bytes.Contains(res.body, []byte(namespaceOverdrawnMessage)) {
+			t.Fatalf("want allowed, got %d %s", res.status, res.body)
+		}
+	}
+	if res := call("GET", "/", "", true, nil); res.status != 200 || !bytes.Contains(res.body, []byte("<Name>files</Name>")) {
+		t.Fatalf("list buckets: %d %s", res.status, res.body)
+	}
+	allowed(call("GET", "/files", "", true, nil))
+	allowed(call("HEAD", "/files/a", "", true, nil))
+	allowed(call("DELETE", "/files/a", "", true, nil))
+	allowed(call("POST", "/files?delete", `<Delete><Object><Key>a</Key></Object></Delete>`, true, nil))
+	allowed(call("DELETE", "/files/a?uploadId=up", "", true, nil))
+	allowed(call("GET", "/files/a?uploadId=up", "", true, nil))
+	allowed(call("GET", "/files?uploads", "", true, nil))
+
 	denied(call("PUT", "/files/a", "hello", true, nil))
 	denied(call("GET", "/files/a", "", false, nil))
+	denied(call("GET", "/files/a", "", true, nil))
+	denied(call("POST", "/files/a?uploads", "", true, nil))
+	denied(call("PUT", "/files/a?uploadId=up&partNumber=1", "hello", true, nil))
+	denied(call("POST", "/files/a?uploadId=up", `<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"e"</ETag></Part></CompleteMultipartUpload>`, true, nil))
+	denied(call("PUT", "/files/b", "", true, func(r *http.Request) { r.Header.Set("X-Amz-Copy-Source", "/files/a") }))
+	denied(call("PUT", "/files/b?uploadId=up&partNumber=1", "", true, func(r *http.Request) { r.Header.Set("X-Amz-Copy-Source", "/files/a") }))
 	if res := call("GET", "/missing/a", "", true, nil); !bytes.Contains(res.body, []byte("NoSuchBucket")) || bytes.Contains(res.body, []byte(namespaceOverdrawnMessage)) {
 		t.Fatalf("missing bucket: %d %s", res.status, res.body)
 	}
@@ -199,4 +223,30 @@ func TestS3Overdrawn(t *testing.T) {
 	if res := <-done; res.status != 200 || string(res.body) != "hello" {
 		t.Fatalf("get at zero: %d %s", res.status, res.body)
 	}
+
+	// Staged at zero, then overdrawn before the runner picks the transfer up.
+	done = async("PUT", "/files/b", "hello")
+	op = next(runnerv1.FileOp_FILE_OP_UPLOAD)
+	ns, err = app.FindRecordById("namespaces", ns.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns.Set("credits", -1)
+	if err = app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	late, err := client.Transfer(runnerCtx(t, auth.GetAccessToken()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := late.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Attach{Attach: &runnerv1.TransferAttach{
+		RequestId: op.GetRequestId(), SessionGeneration: welcome.GetGeneration(),
+		Direction: runnerv1.TransferDirection_TRANSFER_DIRECTION_UPLOAD, Nonce: op.GetNonce(),
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := late.Recv(); err == nil {
+		t.Fatal("transfer attached for an overdrawn namespace")
+	}
+	denied(<-done)
 }

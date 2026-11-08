@@ -71,11 +71,36 @@ func TestFileManagerOverdrawn(t *testing.T) {
 		return fileHTTPResult{resp.StatusCode, b, nil}
 	}
 	base := "/api/volumes/" + volume.Id + "/files"
-	res := request(http.MethodPost, base, token, `{"op":"list"}`)
-	if res.status != http.StatusForbidden || !bytes.Contains(res.body, []byte(namespaceOverdrawnMessage)) {
-		t.Fatalf("overdrawn list: %d %s", res.status, res.body)
+	denied := func(name string, res fileHTTPResult) {
+		t.Helper()
+		if res.status != http.StatusForbidden || !bytes.Contains(res.body, []byte(namespaceOverdrawnMessage)) {
+			t.Fatalf("%s: want out of credits, got %d %s", name, res.status, res.body)
+		}
 	}
-	res = request(http.MethodPost, base, userToken(t, app, "strangerdebt"), `{"op":"list"}`)
+	// Listing and deleting still work, so an overdrawn namespace can bring its storage down. No
+	// runner is connected, so they get as far as the runner.
+	for _, op := range []string{`{"op":"list"}`, `{"op":"delete","path":"note.txt"}`} {
+		if res := request(http.MethodPost, base, token, op); bytes.Contains(res.body, []byte(namespaceOverdrawnMessage)) {
+			t.Fatalf("%s: want allowed, got %d %s", op, res.status, res.body)
+		}
+	}
+	if res := request(http.MethodDelete, base+"/uploads/up?path=big.bin", token, ""); bytes.Contains(res.body, []byte(namespaceOverdrawnMessage)) {
+		t.Fatalf("abort: want allowed, got %d %s", res.status, res.body)
+	}
+	for _, op := range []string{
+		`{"op":"read","path":"note.txt"}`,
+		`{"op":"write","path":"note.txt","content":"hi"}`,
+		`{"op":"mkdir","path":"dir"}`,
+		`{"op":"copy","path":"note.txt","destination":"copy.txt"}`,
+	} {
+		denied(op, request(http.MethodPost, base, token, op))
+	}
+	denied("upload", request(http.MethodPut, base+"/upload?path=a.txt", token, ""))
+	denied("chunked start", request(http.MethodPost, base+"/uploads", token, `{"path":"big.bin","replace":true}`))
+	denied("chunked part", request(http.MethodPut, base+"/uploads/up/parts/1?path=big.bin", token, ""))
+	denied("chunked complete", request(http.MethodPost, base+"/uploads/up/complete", token, `{"path":"big.bin","parts":[{"number":1,"etag":"e"}]}`))
+	denied("ticket", request(http.MethodPost, base+"/download", token, `{"path":"note.txt"}`))
+	res := request(http.MethodPost, base, userToken(t, app, "strangerdebt"), `{"op":"list"}`)
 	if res.status != http.StatusNotFound || bytes.Contains(res.body, []byte(namespaceOverdrawnMessage)) {
 		t.Fatalf("non-writer: %d %s", res.status, res.body)
 	}
