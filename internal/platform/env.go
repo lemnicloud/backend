@@ -293,6 +293,7 @@ func envRelease(app core.App, serviceID, userID string, changed []string) (*core
 			"version":         version + 1,
 			"ref":             current.GetString("ref"),
 			"commit_sha":      current.GetString("commit_sha"),
+			"pinned":          current.GetBool("pinned"),
 			"source_filename": current.GetString("source_filename"),
 			"runtime_version": current.GetString("runtime_version"),
 			"entrypoint":      current.GetString("entrypoint"),

@@ -125,6 +125,7 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				LogAccountID:   account,
 				RepoURL:        repoURL,
 				Ref:            r.GetString("ref"),
+				Commit:         pinnedCommit(r),
 				SourceFilename: r.GetString("source_filename"),
 				SourceCode:     source,
 				Status:         r.GetString("status"),

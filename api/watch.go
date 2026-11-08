@@ -189,6 +189,9 @@ type Release struct {
 	LogAccountID int    `json:"log_account_id,omitempty"`
 	RepoURL      string `json:"repo_url"`
 	Ref          string `json:"ref"`
+	// Commit, when set, is the exact commit to check out: Ref is the same SHA. A runner checks
+	// out this commit or fails, and never resolves it as a branch or tag.
+	Commit string `json:"commit,omitempty"`
 	// SourceFilename and SourceCode describe an editor-backed, single-file release. They are
 	// empty for Git-backed releases.
 	SourceFilename string `json:"source_filename,omitempty"`

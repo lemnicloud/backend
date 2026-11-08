@@ -42,11 +42,16 @@ type Platform struct {
 	monitoringSetup map[string]*grafanaSetup
 
 	favicons favicons
+
+	// Webhook deliveries per webhook, and failed ones (bad secret, unknown webhook) per client IP.
+	webhookLimits   *tokenBuckets
+	webhookFailures *tokenBuckets
 }
 
 // Register binds every hook and route to app.
 func Register(app core.App) *Platform {
-	p := &Platform{app: app, notifier: newNotifier(), edgeNotifier: newNotifier(), shells: newShellHub(), files: newFileHub()}
+	p := &Platform{app: app, notifier: newNotifier(), edgeNotifier: newNotifier(), shells: newShellHub(), files: newFileHub(),
+		webhookLimits: newTokenBuckets(5, 12*time.Second), webhookFailures: newTokenBuckets(20, 3*time.Second)}
 
 	p.bindSealedFields() // before anything else that sees a record being written
 	p.bindRevision()
@@ -69,6 +74,7 @@ func Register(app core.App) *Platform {
 		}
 	})
 	p.bindMonitoring()
+	p.bindWebhooks()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		if err := checkPlatformKey(se.App); err != nil {
@@ -88,6 +94,7 @@ func Register(app core.App) *Platform {
 		})
 		p.bindFileRoutes(se)
 		p.bindSecretRoutes(se)
+		p.bindWebhookRoutes(se)
 		se.Router.POST("/api/services/{id}/deploy", requireApproved(p.deploy)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/deployed-source", p.deployedSource).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/favicon", p.serviceFavicon).Bind(apis.RequireAuth("users"))

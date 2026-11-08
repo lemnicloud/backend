@@ -18,6 +18,7 @@ var sealedFields = map[string][]string{
 	"services": {"repo_url", "source_code"},
 	"releases": {"source_code"},
 	"secrets":  {"password", "private_key", "passphrase", "secret"},
+	"webhooks": {"secret"},
 }
 
 func sealedColumn(field string) string { return field + "_sealed" }

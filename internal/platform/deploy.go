@@ -2,6 +2,7 @@ package platform
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -18,8 +19,7 @@ type deployRequest struct {
 	Ref string `json:"ref"`
 }
 
-// deploy starts a deploy of a service: a release for its runner to check out, and a
-// deployment record that follows it until the service's jail runs the new commit.
+// deploy starts a deploy of a service from the console.
 func (p *Platform) deploy(e *core.RequestEvent) error {
 	svc, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
 	if err != nil {
@@ -29,47 +29,91 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
 		return e.NotFoundError("Service not found.", nil)
 	}
-	if msg := unmetRequiredEnv(e.App, svc); msg != "" {
-		return e.BadRequestError(msg, nil)
-	}
 	var req deployRequest
 	_ = e.BindBody(&req)
-	if req.Ref == "" {
-		req.Ref = svc.GetString("ref")
-	}
-
-	tier, err := e.App.FindRecordById("tiers", svc.GetString("tier"))
-	if err != nil {
+	deployment, err := startDeploy(e.App, svc, deployOptions{Ref: req.Ref, CreatedBy: e.Auth.Id})
+	var unmet *unmetEnvError
+	switch {
+	case errors.As(err, &unmet):
+		return e.BadRequestError(unmet.msg, nil)
+	case errors.Is(err, errNoRuntime):
+		return e.BadRequestError("The service's runtime isn't built for this pool yet.", nil)
+	case errors.Is(err, errNoRunnerInPool):
+		return e.BadRequestError("No runner is available in the tier's pool.", nil)
+	case err != nil:
 		return err
 	}
-	pool := tierPool(e.App, tier)
-	rv, err := latestReadyRuntimeVersion(e.App, svc.GetString("runtime"), pool)
-	if err != nil {
-		return e.BadRequestError("The service's runtime isn't built for this pool yet.", nil)
+	return e.JSON(200, deployment)
+}
+
+// deployOptions say what a deploy checks out and who started it. Ref defaults to the service's
+// branch. A pinned deploy's Ref is a full commit SHA, checked out exactly or not at all.
+type deployOptions struct {
+	Ref       string
+	Pinned    bool
+	CreatedBy string
+	Webhook   string
+	// The deployment's first event, in place of "Checking out <ref>".
+	Message string
+}
+
+// unmetEnvError is a deploy refused because a required variable is unset.
+type unmetEnvError struct{ msg string }
+
+func (e *unmetEnvError) Error() string { return e.msg }
+
+var (
+	errNoRuntime      = errors.New("the runtime isn't built for the pool")
+	errNoRunnerInPool = errors.New("no runner is available in the pool")
+)
+
+// startDeploy starts a deploy of a service: a release for its runner to check out, and a
+// deployment record that follows it until the service's jail runs the new commit.
+func startDeploy(app core.App, svc *core.Record, opts deployOptions) (*core.Record, error) {
+	if msg := unmetRequiredEnv(app, svc); msg != "" {
+		return nil, &unmetEnvError{msg}
 	}
-	runner, err := runnerFor(e.App, svc, pool)
+	ref := opts.Ref
+	if ref == "" {
+		ref = svc.GetString("ref")
+	}
+
+	tier, err := app.FindRecordById("tiers", svc.GetString("tier"))
 	if err != nil {
-		return e.BadRequestError("No runner is available in the tier's pool.", nil)
+		return nil, err
+	}
+	pool := tierPool(app, tier)
+	rv, err := latestReadyRuntimeVersion(app, svc.GetString("runtime"), pool)
+	if err != nil {
+		return nil, errNoRuntime
+	}
+	runner, err := runnerFor(app, svc, pool)
+	if err != nil {
+		return nil, errNoRunnerInPool
 	}
 
 	// An application has nothing to check out: its release is ready at once.
 	appName := ""
-	if rt, err := e.App.FindRecordById("runtimes", svc.GetString("runtime")); err == nil && rt.GetBool("application") {
+	if rt, err := app.FindRecordById("runtimes", svc.GetString("runtime")); err == nil && rt.GetBool("application") {
 		if appName = rt.GetString("display_name"); appName == "" {
 			appName = rt.GetString("name")
 		}
 	}
-	status, depStatus, message := "queued", "checking_out", "Checking out "+req.Ref
+	pinned := opts.Pinned
+	status, depStatus, message := "queued", "checking_out", "Checking out "+ref
 	if filename := svc.GetString("source_filename"); filename != "" {
-		req.Ref = filename
+		ref, pinned = filename, false
 		message = "Preparing " + filename
 	}
 	if appName != "" {
-		status, depStatus, message, req.Ref = "ready", "rolling_out", "Starting "+appName, ""
+		status, depStatus, message, ref, pinned = "ready", "rolling_out", "Starting "+appName, "", false
+	}
+	if opts.Message != "" && depStatus == "checking_out" {
+		message = opts.Message
 	}
 
 	var deployment, release *core.Record
-	err = e.App.RunInTransaction(func(tx core.App) error {
+	err = app.RunInTransaction(func(tx core.App) error {
 		releases, err := tx.FindAllRecords("releases", dbx.HashExp{"service": svc.Id})
 		if err != nil {
 			return err
@@ -90,7 +134,8 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 			"service":         svc.Id,
 			"namespace":       svc.GetString("namespace"),
 			"version":         version + 1,
-			"ref":             req.Ref,
+			"ref":             ref,
+			"pinned":          pinned,
 			"runtime_version": rv.Id,
 			"entrypoint":      svc.GetString("entrypoint"),
 			"build_script":    svc.GetString("build_script"),
@@ -121,25 +166,26 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 			"kind":         "deploy",
 			"status":       depStatus,
 			"events":       []deployEvent{{At: types.NowDateTime().String(), Message: message}},
-			"created_by":   e.Auth.Id,
+			"created_by":   opts.CreatedBy,
+			"webhook":      opts.Webhook,
 		})
 		return err
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := pruneReleases(e.App, svc.Id); err != nil {
-		e.App.Logger().Error("pruning releases", "service", svc.Id, "error", err)
+	if err := pruneReleases(app, svc.Id); err != nil {
+		app.Logger().Error("pruning releases", "service", svc.Id, "error", err)
 	}
 	if appName != "" {
-		if err := setRelease(e.App, svc.Id, release); err != nil {
-			return err
+		if err := setRelease(app, svc.Id, release); err != nil {
+			return nil, err
 		}
-		if err := updateDeployments(e.App, svc.Id); err != nil {
-			e.App.Logger().Error("updating deployments", "error", err)
+		if err := updateDeployments(app, svc.Id); err != nil {
+			app.Logger().Error("updating deployments", "error", err)
 		}
 	}
-	return e.JSON(200, deployment)
+	return deployment, nil
 }
 
 type deployEvent struct {

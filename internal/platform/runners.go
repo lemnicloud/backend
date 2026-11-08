@@ -209,6 +209,12 @@ func applyReleaseStatus(ctx context.Context, app core.App, rel *core.Record, s a
 	if s.CommitSHA != "" {
 		rel.Set("commit_sha", s.CommitSHA)
 	}
+	// A pinned release runs the pushed commit or nothing, whatever the runner checked out.
+	if commit := pinnedCommit(rel); commit != "" && s.Status != "failed" && (s.CommitSHA != "" || s.Status == "ready") && rel.GetString("commit_sha") != commit {
+		rel.Set("status", "failed")
+		rel.Set("error", "The checked-out commit doesn't match the pushed commit.")
+		s.Status = "failed"
+	}
 	if s.Status == "ready" {
 		rel.Set("checked_out_at", types.NowDateTime())
 	}
