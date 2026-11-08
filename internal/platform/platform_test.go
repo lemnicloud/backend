@@ -1104,6 +1104,55 @@ func TestEdgeCaddyApps(t *testing.T) {
 	}); err == nil {
 		t.Fatal("accepted a caddy app named http")
 	}
+	if _, err := create(t, app, "edges", map[string]any{
+		"name": "bad-listen", "admin_url": "http://127.0.0.1:2019",
+		"caddy_apps": map[string]any{"http": map[string]any{"servers": map[string]any{
+			"srv0": map[string]any{"listen": []string{":80"}},
+		}}},
+	}); err == nil {
+		t.Fatal("accepted an http server listen override")
+	}
+
+	cf := mustCreate(t, app, "edges", map[string]any{
+		"name": "cf", "admin_url": "http://127.0.0.1:2019",
+		"caddy_apps": map[string]any{"http": map[string]any{"servers": map[string]any{"srv0": map[string]any{
+			"trusted_proxies":   map[string]any{"source": "cloudflare", "interval": "12h", "timeout": "15s"},
+			"client_ip_headers": []string{"CF-Connecting-IP"},
+		}}}},
+	})
+	raw, err = renderCaddyConfig(app, cf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rendered struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					Routes          []any          `json:"routes"`
+					Listen          []string       `json:"listen"`
+					TrustedProxies  map[string]any `json:"trusted_proxies"`
+					ClientIPHeaders []string       `json:"client_ip_headers"`
+				} `json:"servers"`
+			} `json:"http"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(raw, &rendered); err != nil {
+		t.Fatal(err)
+	}
+	if len(rendered.Apps.HTTP.Servers) == 0 {
+		t.Fatalf("http servers missing: %s", raw)
+	}
+	for name, srv := range rendered.Apps.HTTP.Servers {
+		if srv.TrustedProxies["source"] != "cloudflare" || srv.TrustedProxies["interval"] != "12h" || srv.TrustedProxies["timeout"] != "15s" {
+			t.Errorf("%s trusted_proxies = %v", name, srv.TrustedProxies)
+		}
+		if len(srv.ClientIPHeaders) != 1 || srv.ClientIPHeaders[0] != "CF-Connecting-IP" {
+			t.Errorf("%s client_ip_headers = %v", name, srv.ClientIPHeaders)
+		}
+		if len(srv.Routes) == 0 || len(srv.Listen) == 0 {
+			t.Errorf("%s lost its rendered routes or listener", name)
+		}
+	}
 }
 
 func TestEdgeAdminBlock(t *testing.T) {
@@ -1979,8 +2028,11 @@ func TestEdgeBehindCloudflare(t *testing.T) {
 	edge := mustCreate(t, app, "edges", map[string]any{
 		"name": "edge1", "admin_url": "http://127.0.0.1:2019",
 		"tls_certificate": "/data/certs/apps.crt", "tls_key": "/data/certs/apps.pem",
-		"trusted_proxies": []string{"173.245.48.0/20", "2400:cb00::/32"}, "client_ip_header": "CF-Connecting-IP",
 		"console_upstream": "127.0.0.1:3000",
+		"caddy_apps": map[string]any{"http": map[string]any{"servers": map[string]any{"srv0": map[string]any{
+			"trusted_proxies":   map[string]any{"source": "cloudflare", "interval": "12h", "timeout": "15s"},
+			"client_ip_headers": []string{"CF-Connecting-IP"},
+		}}}},
 	})
 	raw, err := renderCaddyConfig(app, edge)
 	if err != nil {
@@ -2012,7 +2064,7 @@ func TestEdgeBehindCloudflare(t *testing.T) {
 		t.Errorf("tls app = %v", cfg.Apps.TLS)
 	}
 	for name, srv := range cfg.Apps.HTTP.Servers {
-		if srv.TrustedProxies["source"] != "static" || len(srv.ClientIPHeaders) != 1 || srv.ClientIPHeaders[0] != "CF-Connecting-IP" {
+		if srv.TrustedProxies["source"] != "cloudflare" || len(srv.ClientIPHeaders) != 1 || srv.ClientIPHeaders[0] != "CF-Connecting-IP" {
 			t.Errorf("%s server: trusted proxies %v, headers %v", name, srv.TrustedProxies, srv.ClientIPHeaders)
 		}
 		if first := srv.Routes[0]["@id"]; first != name+"-console" {

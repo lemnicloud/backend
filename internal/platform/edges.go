@@ -49,8 +49,8 @@ var (
 	edgePlatformConfigKeys = []string{"services.domain", "console.host", "storage.domain", "edge.tls_ask_url", "edge.tls_issuer"}
 	edgeConfigFields       = map[string][]string{
 		"edges": {
-			"admin_url", "admin_block", "tls_certificate", "tls_key", "trusted_proxies",
-			"client_ip_header", "console_upstream", "tls_dns_provider", "acme_email", "caddy_apps",
+			"admin_url", "admin_block", "tls_certificate", "tls_key",
+			"console_upstream", "tls_dns_provider", "acme_email", "caddy_apps",
 		},
 		"domains":        {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
 		"services":       {"namespace", "name", "type", "port", "edge_configs"},
@@ -66,7 +66,7 @@ func (p *Platform) bindEdges() {
 	// Credentials for the DNS challenge live on the edge host, never in the database: any
 	// secret-looking setting must be an environment placeholder such as {env.CLOUDFLARE_API_TOKEN}.
 	p.app.OnRecordValidate("edges").BindFunc(func(e *core.RecordEvent) error {
-		if _, err := caddyApps(e.Record.GetString("caddy_apps")); err != nil {
+		if _, _, err := caddyApps(e.Record.GetString("caddy_apps")); err != nil {
 			return validation.Errors{"caddy_apps": validation.NewError("validation_caddy_apps", err.Error())}
 		}
 		raw := e.Record.GetString("tls_dns_provider")
@@ -822,26 +822,16 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		servers["https"] = https
 	}
 
-	// Behind a proxy such as Cloudflare, the client is in a header the proxy sets.
-	var trusted []string
-	if raw := edge.GetString("trusted_proxies"); raw != "" && raw != "null" {
-		if err := json.Unmarshal([]byte(raw), &trusted); err != nil {
-			return nil, fmt.Errorf("edge trusted_proxies: %w", err)
-		}
-	}
-	if len(trusted) > 0 {
-		for _, srv := range servers {
-			srv := srv.(map[string]any)
-			srv["trusted_proxies"] = map[string]any{"source": "static", "ranges": trusted}
-			if h := edge.GetString("client_ip_header"); h != "" {
-				srv["client_ip_headers"] = []string{h}
-			}
-		}
-	}
-
-	extra, err := caddyApps(edge.GetString("caddy_apps"))
+	extra, httpServer, err := caddyApps(edge.GetString("caddy_apps"))
 	if err != nil {
 		return nil, fmt.Errorf("edge caddy_apps: %w", err)
+	}
+	// These two fields may come from caddy_apps. Routes and listeners stay rendered.
+	for _, srv := range servers {
+		srv := srv.(map[string]any)
+		for key, value := range httpServer {
+			srv[key] = value
+		}
 	}
 	for name, value := range extra {
 		apps[name] = value
@@ -884,28 +874,95 @@ func platformRoutesWithHSTS(routes []any) []any {
 	})
 }
 
-// caddyApps reads extra Caddy apps from an edge. http and tls stay as rendered.
-func caddyApps(raw string) (map[string]any, error) {
+// caddyApps reads extra Caddy apps from an edge.
+// http may only set trusted_proxies and client_ip_headers on one server. The server
+// name is ignored, and those fields are copied onto every rendered server.
+// tls stays as rendered.
+func caddyApps(raw string) (map[string]any, map[string]any, error) {
 	if raw == "" || raw == "null" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	apps := map[string]any{}
 	if err := json.Unmarshal([]byte(raw), &apps); err != nil || apps == nil {
-		return nil, errors.New("caddy_apps must be a JSON object")
+		return nil, nil, errors.New("caddy_apps must be a JSON object")
 	}
+	var httpServer map[string]any
 	for name, value := range apps {
-		if name == "http" || name == "tls" {
-			return nil, fmt.Errorf("caddy_apps cannot set %s", name)
+		if name == "tls" {
+			return nil, nil, errors.New("caddy_apps cannot set tls")
+		}
+		if name == "http" {
+			server, err := httpServerOverlay(value)
+			if err != nil {
+				return nil, nil, err
+			}
+			httpServer = server
+			delete(apps, name)
+			continue
 		}
 		if value == nil {
 			delete(apps, name)
 			continue
 		}
 		if _, ok := value.(map[string]any); !ok {
-			return nil, fmt.Errorf("caddy app %s must be a JSON object", name)
+			return nil, nil, fmt.Errorf("caddy app %s must be a JSON object", name)
 		}
 	}
-	return apps, nil
+	return apps, httpServer, nil
+}
+
+// httpServerOverlay keeps the two server fields an operator can set under http.
+// Anything else would replace routes, listeners, or the rendered app.
+func httpServerOverlay(value any) (map[string]any, error) {
+	httpApp, ok := value.(map[string]any)
+	if !ok || len(httpApp) == 0 {
+		return nil, errors.New("caddy_apps http cannot replace the rendered app")
+	}
+	for key := range httpApp {
+		if key != "servers" {
+			return nil, fmt.Errorf("caddy_apps http cannot set %s", key)
+		}
+	}
+	servers, ok := httpApp["servers"].(map[string]any)
+	if !ok || len(servers) != 1 {
+		return nil, errors.New("caddy_apps http.servers must contain one server")
+	}
+	var raw any
+	for _, raw = range servers {
+	}
+	srv, ok := raw.(map[string]any)
+	if !ok || len(srv) == 0 {
+		return nil, errors.New("caddy_apps http server must set trusted_proxies or client_ip_headers")
+	}
+	out := map[string]any{}
+	for key, val := range srv {
+		switch key {
+		case "trusted_proxies":
+			src, ok := val.(map[string]any)
+			name, _ := src["source"].(string)
+			if !ok || name == "" {
+				return nil, errors.New("caddy_apps http trusted_proxies needs a source")
+			}
+			out[key] = src
+		case "client_ip_headers":
+			list, ok := val.([]any)
+			if !ok || len(list) == 0 {
+				return nil, errors.New("caddy_apps http client_ip_headers must be a list of header names")
+			}
+			headers := make([]string, len(list))
+			for i, header := range list {
+				name, ok := header.(string)
+				if !ok || name == "" {
+					return nil, errors.New("caddy_apps http client_ip_headers must be a list of header names")
+				}
+				headers[i] = name
+			}
+			out[key] = headers
+		default:
+			return nil, fmt.Errorf("caddy_apps http server cannot set %s", key)
+		}
+	}
+	return out, nil
 }
 
 // tlsDNSNames is the ACME subject list for DNS-01: *.<slug>.<domain> for each namespace
