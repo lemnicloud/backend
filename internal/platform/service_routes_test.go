@@ -17,12 +17,22 @@ func TestNormalizeRoutePath(t *testing.T) {
 	for raw, want := range map[string]string{"/api": "/api", "api": "/api", "/api/": "/api", " /api/v1/ ": "/api/v1", "/a.b_c-d~e": "/a.b_c-d~e",
 		"/.well-known/apple-developer-merchantid-domain-association": "/.well-known/apple-developer-merchantid-domain-association",
 		"/.well-known/angelcloudish":                                 "/.well-known/angelcloudish", "/.well-known/acme-challenges": "/.well-known/acme-challenges"} {
-		if got, err := normalizeRoutePath(raw); err != nil || got != want {
+		if got, err := normalizeRoutePath(raw, false); err != nil || got != want {
 			t.Errorf("%q = %q, %v", raw, got, err)
 		}
 	}
+	// An exact route covers nothing under its path, so it can be /.well-known, but not a
+	// reserved path or one inside it.
+	if got, err := normalizeRoutePath("/.well-known/", true); err != nil || got != "/.well-known" {
+		t.Errorf("exact /.well-known = %q, %v", got, err)
+	}
+	for _, raw := range []string{"/.well-known/angelcloud", "/.well-known/acme-challenge/x", "/"} {
+		if got, err := normalizeRoutePath(raw, true); err == nil {
+			t.Errorf("exact %q accepted as %q", raw, got)
+		}
+	}
 	for _, raw := range []string{"", "/", "//", "/a b", "/api/*", "/a/../b", "/.", "/a//b", "/.well-known", "/.well-known/angelcloud", "/.well-known/angelcloud/domain", "/.WELL-KNOWN/ACME-CHALLENGE/x", "/.well-known/acme-challenge", "/a?b", "/" + strings.Repeat("a", 128)} {
-		if got, err := normalizeRoutePath(raw); err == nil {
+		if got, err := normalizeRoutePath(raw, false); err == nil {
 			t.Errorf("%q accepted as %q", raw, got)
 		}
 	}
@@ -67,13 +77,15 @@ func TestServiceRouteAPI(t *testing.T) {
 	post("a route", token, `{"path": "api/", "target": "`+api.Id+`"}`, 200, `"path":"/api"`)
 	post("a route that strips its path", token, `{"path": "/strip", "target": "`+api.Id+`", "strip_path": true}`, 200, `"strip_path":true`)
 	post("the same path in another case", token, `{"path": "/API", "target": "`+api.Id+`"}`, 400, "already has a route")
+	post("an exact route for the same path", token, `{"path": "/api", "target": "`+api.Id+`", "exact": true}`, 200, `"exact":true`)
+	post("a second exact route", token, `{"path": "/Api", "target": "`+api.Id+`", "exact": true}`, 400, "already has an exact route")
 	post("itself", token, `{"path": "/self", "target": "`+svc.Id+`"}`, 400, "Choose another service")
 	post("a worker", token, `{"path": "/w", "target": "`+worker.Id+`"}`, 400, "Choose a web service")
 	post("another namespace's service", token, `{"path": "/x", "target": "`+otherSvc.Id+`"}`, 400, "in this namespace")
 	post("a reserved path", token, `{"path": "/.well-known/angelcloud/domain", "target": "`+api.Id+`"}`, 400, "reserved")
 	post("the rest of /.well-known", token, `{"path": "/.well-known/apple-app-site-association", "target": "`+api.Id+`"}`, 200, `"path":"/.well-known/apple-app-site-association"`)
 	post("someone outside the namespace", strangerToken, `{"path": "/y", "target": "`+api.Id+`"}`, 404, "Service not found")
-	row, err := app.FindFirstRecordByData("service_routes", "path", "/api")
+	row, err := app.FindFirstRecordByFilter("service_routes", "path = '/api' && exact = false")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,6 +205,28 @@ func TestServiceRoutesInCaddyConfig(t *testing.T) {
 	}
 	if at("http-path-route-"+route.Id) > at("http-svc-"+svc.Id) {
 		t.Fatal("routes must come before the service")
+	}
+
+	// An exact route answers its path alone: no redirect, nothing under it, and ahead of the
+	// other route for the same path, whose redirect would otherwise answer first.
+	exact := mustCreate(t, app, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": "/api", "target": api.Id, "exact": true})
+	exactStripped := mustCreate(t, app, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": "/health", "target": api.Id, "exact": true, "strip_path": true})
+	routes, order, whole = renderedHTTPRoutes(t, app)
+	if _, ok := routes["http-path-route-redirect-"+exact.Id]; ok {
+		t.Fatal("an exact route redirects")
+	}
+	if got := routes["http-path-route-"+exact.Id].Match[0].Path; len(got) != 1 || got[0] != "/api" {
+		t.Fatalf("exact path = %v", got)
+	}
+	if h := routes["http-path-route-"+exact.Id].Handle; strings.Contains(mustJSON(h), `"rewrite"`) {
+		t.Fatalf("an exact route rewrote its path without being asked: %v", h)
+	}
+	if at("http-path-route-"+exact.Id) > at("http-path-route-redirect-"+route.Id) {
+		t.Fatal("an exact route must come before the redirect for its path")
+	}
+	es := routes["http-path-route-"+exactStripped.Id].Handle
+	if h := es[len(es)-2]; h["handler"] != "rewrite" || h["uri"] != "/" {
+		t.Fatalf("stripped exact route rewrites with %v", h)
 	}
 	if out := os.Getenv("SERVICE_ROUTES_DUMP"); out != "" {
 		b, _ := json.Marshal(whole)

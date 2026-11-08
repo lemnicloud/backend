@@ -58,7 +58,7 @@ var (
 		"cells":          {"service", "desired_state", "actual_state", "ip", "ready_at"},
 		"namespaces":     {"slug", "logs_account_id"},
 		"volumes":        {"namespace", "name", "s3"},
-		"service_routes": {"service", "namespace", "path", "target", "strip_path"},
+		"service_routes": {"service", "namespace", "path", "target", "strip_path", "exact"},
 	}
 )
 
@@ -484,10 +484,17 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A longer path comes first, so /api/v2 isn't hidden by /api.
+	// A longer path comes first, so /api/v2 isn't hidden by /api, and an exact route before
+	// the other route for its path, so it isn't hidden by that route's redirect.
 	slices.SortFunc(serviceRoutes, func(a, b *core.Record) int {
 		if n := len(b.GetString("path")) - len(a.GetString("path")); n != 0 {
 			return n
+		}
+		if a.GetBool("exact") != b.GetBool("exact") {
+			if a.GetBool("exact") {
+				return -1
+			}
+			return 1
 		}
 		return strings.Compare(a.GetString("path"), b.GetString("path"))
 	})
@@ -607,6 +614,20 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			targetChain, err := serviceChain(target, ns.logsAccount)
 			if err != nil {
 				return nil, err
+			}
+			if r.GetBool("exact") {
+				if r.GetBool("strip_path") {
+					// The path alone, stripped, is the root. The query stays.
+					at := len(targetChain) - 1
+					targetChain = slices.Insert(targetChain, at, any(map[string]any{"handler": "rewrite", "uri": "/"}))
+				}
+				routes = append(routes, map[string]any{
+					"@id":      "path-route-" + r.Id,
+					"match":    []any{map[string]any{"host": hosts, "path": []string{path}}},
+					"handle":   targetChain,
+					"terminal": true,
+				})
+				continue
 			}
 			if r.GetBool("strip_path") {
 				// Just before the proxy, so the target's edge configs still see the full path.

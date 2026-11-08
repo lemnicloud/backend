@@ -12,6 +12,8 @@ import (
 
 // Routes apply on all of a service's addresses, ahead of the service itself. A path is kept as it
 // is, so the target sees /api/users, unless the route strips it, and the target sees /users.
+// A route covers its path and everything under it, and sends its path without a slash to the
+// one with it; an exact route answers its path alone, as it is, and nothing under it.
 const maxServiceRoutes = 20
 
 var routePathRe = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
@@ -20,8 +22,9 @@ var routePathRe = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
 // rest of /.well-known is the services', for files like Apple Pay's domain association.
 var reservedRoutePaths = []string{"/.well-known/angelcloud", "/.well-known/acme-challenge"}
 
-// normalizeRoutePath accepts api, /api and /api/, and returns /api.
-func normalizeRoutePath(raw string) (string, error) {
+// normalizeRoutePath accepts api, /api and /api/, and returns /api. exact says the route is for
+// that path alone.
+func normalizeRoutePath(raw string, exact bool) (string, error) {
 	path := "/" + strings.Trim(strings.TrimSpace(raw), "/")
 	if path == "/" {
 		return "", errors.New("Enter a path, like /api.")
@@ -38,10 +41,11 @@ func normalizeRoutePath(raw string) (string, error) {
 		}
 	}
 	// Paths match without regard to case, and a route covers everything under it, so neither
-	// a reserved path nor one that contains it, like /.well-known, can be a route.
+	// a reserved path nor one that contains it, like /.well-known, can be a route. An exact
+	// route contains nothing, so it can be /.well-known.
 	lower := strings.ToLower(path)
 	for _, reserved := range reservedRoutePaths {
-		if lower == reserved || strings.HasPrefix(lower, reserved+"/") || strings.HasPrefix(reserved, lower+"/") {
+		if lower == reserved || strings.HasPrefix(lower, reserved+"/") || !exact && strings.HasPrefix(reserved, lower+"/") {
 			return "", errors.New(reserved + " is reserved for the platform.")
 		}
 	}
@@ -60,11 +64,12 @@ func (p *Platform) createServiceRoute(e *core.RequestEvent) error {
 		Path   string `json:"path"`
 		Target string `json:"target"`
 		Strip  bool   `json:"strip_path"`
+		Exact  bool   `json:"exact"`
 	}
 	if err := e.BindBody(&body); err != nil {
 		return e.BadRequestError("Enter a path and choose a service.", err)
 	}
-	path, err := normalizeRoutePath(body.Path)
+	path, err := normalizeRoutePath(body.Path, body.Exact)
 	if err != nil {
 		return e.BadRequestError(err.Error(), nil)
 	}
@@ -89,11 +94,15 @@ func (p *Platform) createServiceRoute(e *core.RequestEvent) error {
 		}
 		for _, r := range existing {
 			// Paths match without regard to case at the edge, so /API and /api are one route.
-			if strings.EqualFold(r.GetString("path"), path) {
+			// A path can have an exact route and one for everything under it.
+			if strings.EqualFold(r.GetString("path"), path) && r.GetBool("exact") == body.Exact {
+				if body.Exact {
+					return e.BadRequestError(r.GetString("path")+" already has an exact route.", nil)
+				}
 				return e.BadRequestError(r.GetString("path")+" already has a route.", nil)
 			}
 		}
-		created, err = newRecord(tx, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": path, "target": target.Id, "strip_path": body.Strip})
+		created, err = newRecord(tx, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": path, "target": target.Id, "strip_path": body.Strip, "exact": body.Exact})
 		return err
 	})
 	if err != nil {
