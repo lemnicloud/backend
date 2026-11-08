@@ -474,3 +474,45 @@ func TestWebhookFlagsDeletedBranch(t *testing.T) {
 		t.Fatal("pushed branch still flagged")
 	}
 }
+
+func TestServiceNameLimits(t *testing.T) {
+	f := newBranchFixture(t)
+	named := func(name string) error {
+		return f.app.Save(func() *core.Record {
+			col, _ := f.app.FindCollectionByNameOrId("services")
+			r := core.NewRecord(col)
+			for _, k := range []string{"namespace", "type", "runtime", "tier", "entrypoint"} {
+				r.Set(k, f.parent.Get(k))
+			}
+			r.Set("repo_url", "https://git.example.com/long.git")
+			r.Set("name", name)
+			return r
+		}())
+	}
+	if err := named(strings.Repeat("a", 51)); err == nil || !strings.Contains(err.Error(), "at most 50") {
+		t.Fatalf("51 characters: %v", err)
+	}
+	long := strings.Repeat("b", 50)
+	if err := named(long); err != nil {
+		t.Fatalf("50 characters: %v", err)
+	}
+	parent, err := f.app.FindFirstRecordByData("services", "name", long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := func(suffix string) fileHTTPResult {
+		return jsonRequest(t, f.base, "POST", "/api/services/"+parent.Id+"/branches", f.token, `{"name":"`+long+"-"+suffix+`","ref":"`+suffix+`"}`)
+	}
+	// A branch can take the whole 63-character label: 50, a hyphen, and 12 more.
+	if res := branch(strings.Repeat("c", 13)); res.status != 400 {
+		t.Fatalf("64 characters: %d %s", res.status, res.body)
+	}
+	b := branchFromResult(t, f.app, branch(strings.Repeat("c", 12)))
+	if len(b.GetString("name")) != 63 {
+		t.Fatalf("branch name = %q", b.GetString("name"))
+	}
+	// A 63-character name is still a service hostname.
+	if name, slug, ok := serviceNames(b.GetString("name")+".erin.apps.example.com", "apps.example.com"); !ok || name != b.GetString("name") || slug != "erin" {
+		t.Fatalf("hostname: %q %q %v", name, slug, ok)
+	}
+}

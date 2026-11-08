@@ -1939,11 +1939,11 @@ func TestServiceHost(t *testing.T) {
 	if _, err := create(t, app, "services", fields); err == nil {
 		t.Error("two services in one namespace got the same name")
 	}
-	fields["name"] = strings.Repeat("a", 38)
+	fields["name"] = strings.Repeat("a", 51)
 	if _, err := create(t, app, "services", fields); err == nil {
-		t.Error("a 38-character service name was accepted")
+		t.Error("a 51-character service name was accepted")
 	}
-	fields["name"] = strings.Repeat("a", 37)
+	fields["name"] = strings.Repeat("a", 50)
 	mustCreate(t, app, "services", fields)
 	if _, err := create(t, app, "namespaces", map[string]any{"slug": strings.Repeat("n", 25), "kind": "shared"}); err == nil {
 		t.Error("a 25-character slug was accepted")

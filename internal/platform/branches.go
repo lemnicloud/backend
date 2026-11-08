@@ -17,6 +17,7 @@ import (
 
 	"angelcloud/backend/api"
 	runnerv1 "angelcloud/backend/api/runner/v1"
+	"angelcloud/backend/internal/migrations"
 	"angelcloud/backend/internal/platformkey"
 )
 
@@ -93,6 +94,10 @@ func validateFamily(app core.App, r *core.Record) error {
 		if r.GetString("parent") != orig.GetString("parent") {
 			return validation.Errors{"parent": validation.NewError("validation_immutable", "A branch's parent can't be changed.")}
 		}
+	}
+	// A service's name leaves room for its branches' names; a branch's can take the whole label.
+	if r.IsNew() && r.GetString("parent") == "" && len(r.GetString("name")) > migrations.ServiceNameMax {
+		return validation.Errors{"name": validation.NewError("validation_max_text_constraint", fmt.Sprintf("Use at most %d characters.", migrations.ServiceNameMax))}
 	}
 	repoURL, err := sealedValue(app, r, "repo_url")
 	if err != nil {

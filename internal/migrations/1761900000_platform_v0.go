@@ -14,11 +14,15 @@ const DNSLabel = `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`
 
 var DNSLabelRe = regexp.MustCompile(DNSLabel)
 
-// ServiceName is a DNS label of 3 to 37 characters. The public hostname is
-// <name>.<namespace slug>.<services domain>, so the name is its own label.
-// The length limits are unchanged from the earlier one-label hostname.
-// Migrations write out the pattern they set rather than using this.
-const ServiceName = `^[a-z0-9][a-z0-9-]{1,35}[a-z0-9]$`
+// ServiceName is a DNS label of 3 to 63 characters. The public hostname is
+// <name>.<namespace slug>.<services domain>, so the name is its own label. A service is named
+// with at most ServiceNameMax characters, which leaves room for its branches' names, up to
+// the label's 63. Migrations write out the pattern they set rather than using this.
+const ServiceName = `^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`
+
+// ServiceNameMax is the longest name a service other than a branch can have. A branch's name,
+// its parent's and a suffix, can take the whole label.
+const ServiceNameMax = 50
 
 var ServiceNameRe = regexp.MustCompile(ServiceName)
 
