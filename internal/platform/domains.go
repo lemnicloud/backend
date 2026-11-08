@@ -32,19 +32,27 @@ const maxNamespaceDomains = 100
 func normalizeCustomHostname(raw string) (string, error) {
 	host, err := idna.Lookup.ToASCII(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), "."))
 	if err != nil || len(host) > 253 || net.ParseIP(host) != nil {
-		return "", errors.New("Enter a subdomain such as app.example.com, without a URL, port, or wildcard.")
+		return "", errors.New("Enter a domain such as example.com or app.example.com, without a URL, port, or wildcard.")
 	}
 	for _, label := range strings.Split(host, ".") {
 		if !migrations.DNSLabelRe.MatchString(label) {
 			return "", errors.New("Enter a valid DNS hostname without a URL, port, or wildcard.")
 		}
 	}
-	base, err := publicsuffix.EffectiveTLDPlusOne(host)
+	// A registrable domain or a name under one. A public suffix like co.uk is no one's.
+	_, err = publicsuffix.EffectiveTLDPlusOne(host)
 	suffix, icann := publicsuffix.PublicSuffix(host)
-	if err != nil || !icann || suffix == host || base == host {
-		return "", errors.New("Use a subdomain such as app.example.com. Apex and wildcard domains are not supported.")
+	if err != nil || !icann || suffix == host {
+		return "", errors.New("Use a domain you registered, such as example.com or app.example.com.")
 	}
 	return host, nil
+}
+
+// isApexHostname says whether host is a root domain, like example.com, rather than a name
+// under one. A root can't hold a CNAME, so it's verified with TXT.
+func isApexHostname(host string) bool {
+	base, err := publicsuffix.EffectiveTLDPlusOne(host)
+	return err == nil && base == host
 }
 
 func customHostnameAllowed(app core.App, host string) bool {
@@ -226,6 +234,13 @@ func (p *Platform) createDomain(e *core.RequestEvent) error {
 	if !customHostnameAllowed(e.App, host) {
 		return e.BadRequestError("This hostname is reserved for the platform.", nil)
 	}
+	// A root domain points here through CNAME flattening, which hides the CNAME, so its
+	// ownership is proved with TXT.
+	apex := isApexHostname(host)
+	method := "cname"
+	if apex {
+		method = "txt"
+	}
 	var result *core.Record
 	err = e.App.RunInTransaction(func(tx core.App) error {
 		current, err := tx.FindRecordById("services", svc.Id)
@@ -274,7 +289,7 @@ func (p *Platform) createDomain(e *core.RequestEvent) error {
 		if inNamespace >= maxNamespaceDomains {
 			return e.BadRequestError(fmt.Sprintf("A namespace can have up to %d custom domains.", maxNamespaceDomains), nil)
 		}
-		result, err = newRecord(tx, "domains", map[string]any{"namespace": svc.GetString("namespace"), "service": svc.Id, "hostname": host, "status": "pending", "verification_method": "cname", "verification_token": rand.Text(), "certificate_mode": "automatic", "expires_at": types.NowDateTime().Add(7 * 24 * time.Hour)})
+		result, err = newRecord(tx, "domains", map[string]any{"namespace": svc.GetString("namespace"), "service": svc.Id, "hostname": host, "apex": apex, "status": "pending", "verification_method": method, "verification_token": rand.Text(), "certificate_mode": "automatic", "expires_at": types.NowDateTime().Add(7 * 24 * time.Hour)})
 		return err
 	})
 	if err != nil {

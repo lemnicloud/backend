@@ -201,6 +201,9 @@ func (p *Platform) setDomainVerification(e *core.RequestEvent) error {
 	if err := e.BindBody(&body); err != nil || (body.Method != "cname" && body.Method != "txt") {
 		return e.BadRequestError("Choose CNAME or TXT verification.", nil)
 	}
+	if body.Method == "cname" && d.GetBool("apex") {
+		return e.BadRequestError("A root domain is verified with a TXT record: its CNAME is flattened, so DNS doesn't show it.", nil)
+	}
 	return updateDomain(e, d.Id, func(tx core.App, d *core.Record) {
 		if d.GetString("verification_method") == body.Method {
 			return

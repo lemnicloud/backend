@@ -32,14 +32,19 @@ func domainFixture(t testing.TB) (*tests.TestApp, *core.Record, *core.Record) {
 }
 
 func TestCustomHostnameValidation(t *testing.T) {
-	for _, host := range []string{"https://app.example.com", "app.example.com:443", "*.example.com", "127.0.0.1", "localhost", "example.com", "co.uk", "foo.local", "app..example.com", "-app.example.com"} {
+	for _, host := range []string{"https://app.example.com", "app.example.com:443", "*.example.com", "127.0.0.1", "localhost", "co.uk", "github.io", "foo.local", "app..example.com", "-app.example.com"} {
 		if got, err := normalizeCustomHostname(host); err == nil {
 			t.Errorf("accepted %q as %q", host, got)
 		}
 	}
-	for raw, want := range map[string]string{" App.Example.COM. ": "app.example.com", "shop.example.co.uk": "shop.example.co.uk", "bücher.example.com": "xn--bcher-kva.example.com"} {
+	for raw, want := range map[string]string{" App.Example.COM. ": "app.example.com", "shop.example.co.uk": "shop.example.co.uk", "bücher.example.com": "xn--bcher-kva.example.com", "Example.com": "example.com", "example.co.uk": "example.co.uk"} {
 		if got, err := normalizeCustomHostname(raw); err != nil || got != want {
 			t.Errorf("%s = %s, %v", raw, got, err)
+		}
+	}
+	for host, want := range map[string]bool{"example.com": true, "example.co.uk": true, "app.example.com": false, "shop.example.co.uk": false} {
+		if isApexHostname(host) != want {
+			t.Errorf("isApexHostname(%s) = %v", host, !want)
 		}
 	}
 }
@@ -229,7 +234,19 @@ func TestDomainAPI(t *testing.T) {
 	request("GET", "/api/collections/domains/records/"+d.Id, "outsider", "", 404)
 	request("GET", "/api/collections/domains/records/"+d.Id, "viewer", "", 200)
 	request("PATCH", "/api/collections/domains/records/"+d.Id, "erin", `{"status":"ready","verified_at":"2026-01-01 00:00:00.000Z"}`, 403)
-	request("POST", base, "erin", `{"hostname":"example.com"}`, 400)
+	request("POST", base, "erin", `{"hostname":"co.uk"}`, 400)
+	// A root domain is accepted, verified with TXT, and can't switch to a CNAME.
+	var apex struct {
+		ID     string
+		Apex   bool   `json:"apex"`
+		Method string `json:"verification_method"`
+	}
+	_ = json.Unmarshal([]byte(request("POST", base, "erin", `{"hostname":"Customer.com"}`, 201)), &apex)
+	if !apex.Apex || apex.Method != "txt" {
+		t.Fatalf("root domain = %+v", apex)
+	}
+	request("PUT", base+"/"+apex.ID+"/verification", "erin", `{"method":"cname"}`, 400)
+	request("PUT", base+"/"+apex.ID+"/verification", "erin", `{"method":"txt"}`, 200)
 	request("POST", base, "erin", `{"hostname":"foo.apps.example.com"}`, 400)
 	request("POST", base, "erin", `{"hostname":"app.customer.com"}`, 400)
 	var created struct{ ID string }
