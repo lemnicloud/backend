@@ -25,9 +25,9 @@ type serviceCellSeries struct {
 	tier        string
 }
 
-// serviceCellsMetric serves the instance gauge. The HTTP port is not open to the
+// platformMetrics serves backend metrics. The HTTP port is not open to the
 // internet. vmagent on the host scrapes it.
-func (p *Platform) serviceCellsMetric(e *core.RequestEvent) error {
+func (p *Platform) platformMetrics(e *core.RequestEvent) error {
 	counts, err := serviceCellCounts(e.App)
 	if err != nil {
 		e.App.Logger().Error("service cell metrics", "error", err)
@@ -48,6 +48,9 @@ func (p *Platform) serviceCellsMetric(e *core.RequestEvent) error {
 		fmt.Fprintf(&body, "angelcloud_service_cells{namespace_id=%q,service_id=%q,service=%q,tier=%q} %d\n",
 			k.namespaceID, k.serviceID, k.service, k.tier, counts[k])
 	}
+	// Snapshot after the database read. Formatting stays outside the metrics lock.
+	receive, transmit := p.s3Transfers.snapshot()
+	writeS3TransferMetrics(&body, receive, transmit)
 	return e.Blob(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", body.Bytes())
 }
 

@@ -25,6 +25,9 @@ type Platform struct {
 	cellSeriesMu   sync.Mutex
 	cellSeriesSeen map[serviceCellSeries]time.Time
 
+	// Decoded S3 object bytes. Process-local, reset on restart, scraped from /metrics.
+	s3Transfers s3TransferMetrics
+
 	grpcCfg   GRPCConfig
 	grpcOnce  sync.Once
 	runnerSrv *runnerServer
@@ -98,7 +101,7 @@ func Register(app core.App) *Platform {
 		se.Router.DELETE("/api/services/{id}/domains/{domain}", requireApproved(p.deleteDomain)).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/routes", requireApproved(p.createServiceRoute)).Bind(apis.RequireAuth("users"))
 		se.Router.DELETE("/api/services/{id}/routes/{route}", requireApproved(p.deleteServiceRoute)).Bind(apis.RequireAuth("users"))
-		se.Router.GET("/metrics", p.serviceCellsMetric)
+		se.Router.GET("/metrics", p.platformMetrics)
 		se.Router.GET("/api/platform/info", p.info).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/platform/models", p.models).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/env", p.getEnv).Bind(apis.RequireAuth("users"))

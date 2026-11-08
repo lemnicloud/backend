@@ -270,7 +270,7 @@ func (p *Platform) pipeUpload(e *core.RequestEvent, op *fileOperation, control *
 	body := &fileHTTPReader{ctx: ctx, body: e.Request.Body, control: control}
 	sent := make(chan error, 1)
 	go func() {
-		sent <- copyUpload(ctx, op, body)
+		sent <- copyUpload(ctx, op, body, nil)
 	}()
 	var resp api.FileResponse
 	select {
@@ -292,7 +292,7 @@ func (p *Platform) pipeUpload(e *core.RequestEvent, op *fileOperation, control *
 	return writeFileResult(e, control, resp, outcome)
 }
 
-func copyUpload(ctx context.Context, op *fileOperation, body io.Reader) error {
+func copyUpload(ctx context.Context, op *fileOperation, body io.Reader, observe func(int)) error {
 	buf := make([]byte, api.FileChunk)
 	var off uint64
 	for {
@@ -301,6 +301,9 @@ func copyUpload(ctx context.Context, op *fileOperation, body io.Reader) error {
 			chunk := append([]byte(nil), buf[:n]...)
 			if sendErr := sendToRunner(ctx, op, &runnerv1.TransferBackend{Body: &runnerv1.TransferBackend_Chunk{Chunk: &runnerv1.TransferChunk{Offset: off, Data: chunk}}}); sendErr != nil {
 				return sendErr
+			}
+			if observe != nil {
+				observe(n)
 			}
 			off += uint64(n)
 		}

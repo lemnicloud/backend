@@ -596,7 +596,7 @@ func (p *Platform) callVolume(ctx context.Context, volume *core.Record, actor st
 		if !ready {
 			return resp, nil
 		}
-		if err := copyUpload(ctx, op, body); err != nil {
+		if err := copyUpload(ctx, op, body, func(n int) { p.s3Transfers.addReceive(volume, n) }); err != nil {
 			p.cancelFile(op)
 			return api.FileResponse{}, err
 		}
@@ -677,7 +677,9 @@ func (p *Platform) s3Download(e *core.RequestEvent, volume *core.Record, actor s
 		}
 		if chunk := msg.GetChunk(); chunk != nil {
 			_ = control.SetWriteDeadline(time.Now().Add(api.FileIdle))
-			if _, err := e.Response.Write(chunk.GetData()); err != nil {
+			n, err := e.Response.Write(chunk.GetData())
+			p.s3Transfers.addTransmit(volume, n)
+			if err != nil {
 				return err
 			}
 			continue
