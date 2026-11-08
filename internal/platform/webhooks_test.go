@@ -195,9 +195,23 @@ func (f *webhookFixture) call(t *testing.T, method, url string, headers map[stri
 	return rec.Code, out, rec.Header()
 }
 
+// list makes a GET that returns an array.
+func (f *webhookFixture) list(t *testing.T, url string, headers map[string]string) (int, []map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest("GET", url, nil)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	f.mux.ServeHTTP(rec, req)
+	var out []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
 func (f *webhookFixture) createHook(t *testing.T, kind string) (id, secret string) {
 	t.Helper()
-	status, out, _ := f.call(t, "PUT", "/api/services/"+f.svc.Id+"/webhook", map[string]string{"Authorization": userToken(t, f.app, "erin")}, `{"kind":"`+kind+`"}`)
+	status, out, _ := f.call(t, "POST", "/api/services/"+f.svc.Id+"/webhooks", map[string]string{"Authorization": userToken(t, f.app, "erin")}, `{"kind":"`+kind+`"}`)
 	if status != 200 || out["secret"] == nil {
 		t.Fatalf("creating a %s webhook: %d %v", kind, status, out)
 	}
@@ -335,9 +349,9 @@ func TestWebhookDeploysThePushedCommit(t *testing.T) {
 		t.Fatalf("malformed: %d", status)
 	}
 
-	status, list, _ := f.call(t, "GET", "/api/services/"+f.svc.Id+"/webhook", map[string]string{"Authorization": userToken(t, f.app, "erin")}, "")
-	if status != 200 || list["secret"] != nil || !strings.HasSuffix(list["url"].(string), "/api/webhooks/"+id) {
-		t.Fatalf("get: %d %v", status, list)
+	status, list := f.list(t, "/api/services/"+f.svc.Id+"/webhooks", map[string]string{"Authorization": userToken(t, f.app, "erin")})
+	if status != 200 || len(list) != 1 || list[0]["secret"] != nil || !strings.HasSuffix(list[0]["url"].(string), "/api/webhooks/"+id) {
+		t.Fatalf("list: %d %v", status, list)
 	}
 }
 
@@ -383,7 +397,7 @@ func TestWebhookResponses(t *testing.T) {
 	}
 
 	// Rotating: the old secret stops working, and the new one is shown once.
-	status, out, _ = f.call(t, "POST", "/api/services/"+f.svc.Id+"/webhook/rotate", erin, "")
+	status, out, _ = f.call(t, "POST", "/api/services/"+f.svc.Id+"/webhooks/"+id+"/rotate", erin, "")
 	if status != 200 || out["secret"] == nil || out["secret"] == secret {
 		t.Fatalf("rotate: %d %v", status, out)
 	}
@@ -395,8 +409,8 @@ func TestWebhookResponses(t *testing.T) {
 		t.Fatalf("new secret: %d", status)
 	}
 	// Changing the kind keeps the secret, and doesn't show it.
-	status, changed, _ := f.call(t, "PUT", "/api/services/"+f.svc.Id+"/webhook", erin, `{"kind":"gitlab"}`)
-	if status != 200 || changed["secret"] != nil || changed["kind"] != "gitlab" || changed["id"] != id {
+	status, changed, _ := f.call(t, "PATCH", "/api/services/"+f.svc.Id+"/webhooks/"+id, erin, `{"kind":"gitlab","name":" Mirror "}`)
+	if status != 200 || changed["secret"] != nil || changed["kind"] != "gitlab" || changed["id"] != id || changed["name"] != "Mirror" {
 		t.Fatalf("change kind: %d %v", status, changed)
 	}
 
@@ -417,11 +431,18 @@ func TestWebhookResponses(t *testing.T) {
 func TestWebhookConsoleAccess(t *testing.T) {
 	f := newWebhookFixture(t)
 	erin := map[string]string{"Authorization": userToken(t, f.app, "erin")}
-	if status, _, _ := f.call(t, "GET", "/api/services/"+f.svc.Id+"/webhook", erin, ""); status != 404 {
-		t.Fatalf("no webhook yet: %d", status)
+	base := "/api/services/" + f.svc.Id + "/webhooks"
+	if status, list := f.list(t, base, erin); status != 200 || len(list) != 0 {
+		t.Fatalf("no webhooks yet: %d %v", status, list)
 	}
-	if status, _, _ := f.call(t, "PUT", "/api/services/"+f.svc.Id+"/webhook", erin, `{"kind":"svn"}`); status != 400 {
+	if status, _, _ := f.call(t, "POST", base, erin, `{"kind":"svn"}`); status != 400 {
 		t.Fatalf("unknown kind: %d", status)
+	}
+	if status, _, _ := f.call(t, "POST", base, erin, `{}`); status != 400 {
+		t.Fatalf("no kind: %d", status)
+	}
+	if status, _, _ := f.call(t, "POST", base, erin, `{"kind":"github","name":"`+strings.Repeat("n", 65)+`"}`); status != 400 {
+		t.Fatalf("long name: %d", status)
 	}
 	id, _ := f.createHook(t, webhookGitea)
 
@@ -432,40 +453,93 @@ func TestWebhookConsoleAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	rita := map[string]string{"Authorization": userToken(t, f.app, "rita")}
-	if status, _, _ := f.call(t, "GET", "/api/services/"+f.svc.Id+"/webhook", rita, ""); status != 200 {
-		t.Fatalf("reader get: %d", status)
+	if status, list := f.list(t, base, rita); status != 200 || len(list) != 1 {
+		t.Fatalf("reader list: %d %v", status, list)
 	}
-	if status, _, _ := f.call(t, "GET", "/api/services/"+f.svc.Id+"/webhook/deliveries", rita, ""); status != 200 {
+	if status, _ := f.list(t, base+"/"+id+"/deliveries", rita); status != 200 {
 		t.Fatalf("reader deliveries: %d", status)
 	}
-	for _, c := range []struct{ method, path string }{{"PUT", ""}, {"POST", "/rotate"}, {"DELETE", ""}} {
-		if status, _, _ := f.call(t, c.method, "/api/services/"+f.svc.Id+"/webhook"+c.path, rita, `{"kind":"github"}`); status != 404 {
+	for _, c := range []struct{ method, path string }{{"POST", ""}, {"PATCH", "/" + id}, {"POST", "/" + id + "/rotate"}, {"DELETE", "/" + id}} {
+		if status, _, _ := f.call(t, c.method, base+c.path, rita, `{"kind":"github"}`); status != 404 {
 			t.Errorf("reader %s %s: %d", c.method, c.path, status)
 		}
 	}
 	newUser(t, f.app, "mallory")
-	if status, _, _ := f.call(t, "GET", "/api/services/"+f.svc.Id+"/webhook", map[string]string{"Authorization": userToken(t, f.app, "mallory")}, ""); status != 404 {
+	if status, _ := f.list(t, base, map[string]string{"Authorization": userToken(t, f.app, "mallory")}); status != 404 {
 		t.Fatalf("outsider: %d", status)
 	}
 	if status, _, _ := f.call(t, "GET", "/api/collections/webhooks/records", erin, ""); status == 200 {
 		t.Fatal("the records API lists webhooks")
 	}
 
-	if status, _, _ := f.call(t, "DELETE", "/api/services/"+f.svc.Id+"/webhook", erin, ""); status != 204 {
+	// Another service's webhook isn't reachable through this service.
+	other := mustCreate(t, f.app, "services", map[string]any{"namespace": f.svc.GetString("namespace"), "name": "other", "type": "web",
+		"repo_url": "https://git.example.com/other.git", "runtime": f.svc.GetString("runtime"), "entrypoint": "./x", "tier": f.svc.GetString("tier"), "cell_count": 1})
+	for _, c := range []struct{ method, path string }{{"PATCH", ""}, {"POST", "/rotate"}, {"DELETE", ""}, {"GET", "/deliveries"}} {
+		if status, _, _ := f.call(t, c.method, "/api/services/"+other.Id+"/webhooks/"+id+c.path, erin, `{"kind":"github"}`); status != 404 {
+			t.Errorf("through another service %s %s: %d", c.method, c.path, status)
+		}
+	}
+
+	if status, _, _ := f.call(t, "DELETE", base+"/"+id, erin, ""); status != 204 {
 		t.Fatalf("delete: %d", status)
 	}
 	if _, err := f.app.FindRecordById("webhooks", id); err == nil {
 		t.Fatal("not deleted")
 	}
 
-	// A service deleted takes its webhook with it.
-	id, _ = f.createHook(t, webhookGitHub)
+	// A service deleted takes its webhooks with it.
+	a, _ := f.createHook(t, webhookGitHub)
+	b, _ := f.createHook(t, webhookGitLab)
 	svc, _ := f.app.FindRecordById("services", f.svc.Id)
 	if err := f.app.Delete(svc); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.app.FindRecordById("webhooks", id); err == nil {
-		t.Fatal("the webhook outlived its service")
+	for _, id := range []string{a, b} {
+		if _, err := f.app.FindRecordById("webhooks", id); err == nil {
+			t.Fatal("a webhook outlived its service")
+		}
+	}
+}
+
+// Several webhooks on one service each deploy, and a commit one of them already deployed isn't
+// deployed again when another sends it, as when a repository is mirrored.
+func TestSeveralWebhooks(t *testing.T) {
+	f := newWebhookFixture(t)
+	gh, ghSecret := f.createHook(t, webhookGitHub)
+	mirror, mirrorSecret := f.createHook(t, webhookGitea)
+	generic, genericSecret := f.createHook(t, webhookGeneric)
+	if gh == mirror || mirror == generic {
+		t.Fatal("ids repeat")
+	}
+	if status, list := f.list(t, "/api/services/"+f.svc.Id+"/webhooks", map[string]string{"Authorization": userToken(t, f.app, "erin")}); status != 200 || len(list) != 3 {
+		t.Fatalf("list: %d %v", status, list)
+	}
+	if status, out := f.push(t, gh, ghSecret, "d1", shaA); status != 202 {
+		t.Fatalf("github: %d %v", status, out)
+	}
+	// One webhook's secret doesn't open another.
+	if status, _ := f.push(t, mirror, ghSecret, "d1", shaB); status != 401 {
+		t.Fatalf("crossed secret: %d", status)
+	}
+	body := `{"ref":"refs/heads/main","after":"` + shaA + `"}`
+	status, out, _ := f.call(t, "POST", "/api/webhooks/"+mirror, map[string]string{"X-Gitea-Event": "push", "X-Gitea-Delivery": "d1", "X-Hub-Signature-256": sign(mirrorSecret, []byte(body))}, body)
+	if status != 200 || out["ignored"] != "This commit is already deployed." {
+		t.Fatalf("mirror of the same commit: %d %v", status, out)
+	}
+	body = `{"ref":"refs/heads/main","after":"` + shaB + `"}`
+	if status, out, _ := f.call(t, "POST", "/api/webhooks/"+mirror, map[string]string{"X-Gitea-Event": "push", "X-Gitea-Delivery": "d2", "X-Hub-Signature-256": sign(mirrorSecret, []byte(body))}, body); status != 202 {
+		t.Fatalf("mirror of a new commit: %d %v", status, out)
+	}
+	if status, _, _ := f.call(t, "POST", "/api/webhooks/"+generic, map[string]string{"Authorization": "Bearer " + genericSecret}, ""); status != 202 {
+		t.Fatalf("generic: %d", status)
+	}
+	// Each webhook keeps its own deliveries.
+	erin := map[string]string{"Authorization": userToken(t, f.app, "erin")}
+	for id, want := range map[string]int{gh: 1, mirror: 2, generic: 1} {
+		if status, list := f.list(t, "/api/services/"+f.svc.Id+"/webhooks/"+id+"/deliveries", erin); status != 200 || len(list) != want {
+			t.Errorf("deliveries of %s: %d, %d, want %d", id, status, len(list), want)
+		}
 	}
 }
 
@@ -478,7 +552,7 @@ func TestWebhookNeedsAGitService(t *testing.T) {
 	if err := f.app.Save(svc); err != nil {
 		t.Fatal(err)
 	}
-	status, out, _ := f.call(t, "PUT", "/api/services/"+f.svc.Id+"/webhook", map[string]string{"Authorization": userToken(t, f.app, "erin")}, `{"kind":"github"}`)
+	status, out, _ := f.call(t, "POST", "/api/services/"+f.svc.Id+"/webhooks", map[string]string{"Authorization": userToken(t, f.app, "erin")}, `{"kind":"github"}`)
 	if status != 400 || !strings.Contains(out["message"].(string), "Git repository") {
 		t.Fatalf("editor service: %d %v", status, out)
 	}

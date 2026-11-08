@@ -27,7 +27,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
-// A service can have one webhook that redeploys it when its branch is pushed. GitHub, GitLab and
+// A service can have webhooks that redeploy it when its branch is pushed. GitHub, GitLab and
 // Gitea webhooks deploy exactly the pushed commit, never the branch's tip. A generic webhook,
 // authorized by its secret alone, deploys the tip of the service's branch, like the Deploy
 // button. See docs/webhooks.md.
@@ -44,6 +44,7 @@ const (
 	keepWebhookDeliveries   = 100
 	webhookDeliveryLifetime = 30 * 24 * time.Hour
 	listWebhookDeliveries   = 50
+	maxWebhookName          = 64
 )
 
 var webhookKinds = []string{webhookGitHub, webhookGitLab, webhookGitea, webhookGeneric}
@@ -53,11 +54,12 @@ var commitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func (p *Platform) bindWebhookRoutes(se *core.ServeEvent) {
 	se.Router.POST("/api/webhooks/{id}", p.receiveWebhook).Bind(apis.BodyLimit(maxWebhookBody))
-	se.Router.GET("/api/services/{id}/webhook", p.getWebhook).Bind(apis.RequireAuth("users"))
-	se.Router.PUT("/api/services/{id}/webhook", requireApproved(p.putWebhook)).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/services/{id}/webhook/rotate", requireApproved(p.rotateWebhook)).Bind(apis.RequireAuth("users"))
-	se.Router.DELETE("/api/services/{id}/webhook", requireApproved(p.deleteWebhook)).Bind(apis.RequireAuth("users"))
-	se.Router.GET("/api/services/{id}/webhook/deliveries", p.listWebhookDeliveries).Bind(apis.RequireAuth("users"))
+	se.Router.GET("/api/services/{id}/webhooks", p.listWebhooks).Bind(apis.RequireAuth("users"))
+	se.Router.POST("/api/services/{id}/webhooks", requireApproved(p.createWebhook)).Bind(apis.RequireAuth("users"))
+	se.Router.PATCH("/api/services/{id}/webhooks/{webhook}", requireApproved(p.updateWebhook)).Bind(apis.RequireAuth("users"))
+	se.Router.POST("/api/services/{id}/webhooks/{webhook}/rotate", requireApproved(p.rotateWebhook)).Bind(apis.RequireAuth("users"))
+	se.Router.DELETE("/api/services/{id}/webhooks/{webhook}", requireApproved(p.deleteWebhook)).Bind(apis.RequireAuth("users"))
+	se.Router.GET("/api/services/{id}/webhooks/{webhook}/deliveries", p.listWebhookDeliveries).Bind(apis.RequireAuth("users"))
 }
 
 func (p *Platform) bindWebhooks() {
@@ -83,8 +85,13 @@ func webhookService(e *core.RequestEvent, role string) (*core.Record, error) {
 	return svc, nil
 }
 
-func serviceWebhook(app core.App, serviceID string) (*core.Record, error) {
-	return app.FindFirstRecordByFilter("webhooks", "service = {:s}", dbx.Params{"s": serviceID})
+// pathWebhook is the webhook in the path, when it belongs to svc.
+func pathWebhook(e *core.RequestEvent, svc *core.Record) (*core.Record, error) {
+	hook, err := e.App.FindRecordById("webhooks", e.Request.PathValue("webhook"))
+	if err != nil || hook.GetString("service") != svc.Id {
+		return nil, apis.NewNotFoundError("Webhook not found.", nil)
+	}
+	return hook, nil
 }
 
 // webhookURL is where a Git host sends deliveries: this API's own origin, as the console reached it.
@@ -101,7 +108,7 @@ func webhookURL(e *core.RequestEvent, id string) string {
 // webhookView is a webhook as the API shows it: never its secret.
 func webhookView(e *core.RequestEvent, r *core.Record) map[string]any {
 	return map[string]any{
-		"id": r.Id, "kind": r.GetString("kind"), "url": webhookURL(e, r.Id), "path": "/api/webhooks/" + r.Id,
+		"id": r.Id, "name": r.GetString("name"), "kind": r.GetString("kind"), "url": webhookURL(e, r.Id), "path": "/api/webhooks/" + r.Id,
 		"created_by": r.GetString("created_by"), "created": r.GetDateTime("created"), "updated": r.GetDateTime("updated"),
 		"last_delivery_at": r.GetDateTime("last_delivery_at"),
 	}
@@ -122,31 +129,54 @@ func gitBacked(app core.App, svc *core.Record) (bool, error) {
 	return repoURL != "", nil
 }
 
-func (p *Platform) getWebhook(e *core.RequestEvent) error {
+func (p *Platform) listWebhooks(e *core.RequestEvent) error {
 	svc, err := webhookService(e, "readers")
 	if err != nil {
 		return err
 	}
-	hook, err := serviceWebhook(e.App, svc.Id)
+	hooks, err := e.App.FindRecordsByFilter("webhooks", "service = {:s}", "created", 0, 0, dbx.Params{"s": svc.Id})
 	if err != nil {
-		return e.NotFoundError("This service has no webhook.", nil)
+		return err
 	}
-	return e.JSON(200, webhookView(e, hook))
+	out := make([]map[string]any, 0, len(hooks))
+	for _, h := range hooks {
+		out = append(out, webhookView(e, h))
+	}
+	return e.JSON(200, out)
 }
 
 type webhookBody struct {
-	Kind string `json:"kind"`
+	Kind *string `json:"kind"`
+	Name *string `json:"name"`
 }
 
-// putWebhook creates the service's webhook, returning its secret this once, or changes its kind
-// and keeps its secret.
-func (p *Platform) putWebhook(e *core.RequestEvent) error {
+// applyWebhookBody sets a webhook's kind and name from body. A field left out stays.
+func applyWebhookBody(hook *core.Record, body webhookBody) error {
+	if body.Kind != nil {
+		if !slices.Contains(webhookKinds, *body.Kind) {
+			return errors.New("Choose GitHub, GitLab, Gitea or generic.")
+		}
+		hook.Set("kind", *body.Kind)
+	}
+	if body.Name != nil {
+		name := strings.TrimSpace(*body.Name)
+		if len(name) > maxWebhookName || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			return errors.New("A name can be up to 64 characters, without control characters.")
+		}
+		hook.Set("name", name)
+	}
+	return nil
+}
+
+// createWebhook adds a webhook to the service, returning its secret this once. A service can
+// have several: one per repository host, or per mirror.
+func (p *Platform) createWebhook(e *core.RequestEvent) error {
 	svc, err := webhookService(e, "writers")
 	if err != nil {
 		return err
 	}
 	var body webhookBody
-	if err := e.BindBody(&body); err != nil || !slices.Contains(webhookKinds, body.Kind) {
+	if err := e.BindBody(&body); err != nil || body.Kind == nil {
 		return e.BadRequestError("Choose GitHub, GitLab, Gitea or generic.", nil)
 	}
 	if ok, err := gitBacked(e.App, svc); err != nil {
@@ -154,35 +184,49 @@ func (p *Platform) putWebhook(e *core.RequestEvent) error {
 	} else if !ok {
 		return e.BadRequestError("Webhooks deploy services that build from a Git repository.", nil)
 	}
-	var hook *core.Record
-	secret := ""
-	err = e.App.RunInTransaction(func(tx core.App) error {
-		if hook, err = serviceWebhook(tx, svc.Id); err == nil {
-			hook.Set("kind", body.Kind)
-			return tx.Save(hook)
-		}
-		col, err := tx.FindCollectionByNameOrId("webhooks")
-		if err != nil {
-			return err
-		}
-		hook = core.NewRecord(col)
-		hook.Set("id", core.GenerateDefaultRandomId())
-		hook.Set("service", svc.Id)
-		hook.Set("namespace", svc.GetString("namespace"))
-		hook.Set("kind", body.Kind)
-		hook.Set("created_by", e.Auth.Id)
-		secret = randomHex(32)
-		hook.Set("secret", secret)
-		return tx.Save(hook)
-	})
+	col, err := e.App.FindCollectionByNameOrId("webhooks")
 	if err != nil {
 		return err
 	}
-	out := webhookView(e, hook)
-	if secret != "" {
-		out["secret"] = secret // the one time it's shown
+	hook := core.NewRecord(col)
+	hook.Set("id", core.GenerateDefaultRandomId())
+	hook.Set("service", svc.Id)
+	hook.Set("namespace", svc.GetString("namespace"))
+	hook.Set("created_by", e.Auth.Id)
+	if err := applyWebhookBody(hook, body); err != nil {
+		return e.BadRequestError(err.Error(), nil)
 	}
+	secret := randomHex(32)
+	hook.Set("secret", secret)
+	if err := e.App.Save(hook); err != nil {
+		return err
+	}
+	out := webhookView(e, hook)
+	out["secret"] = secret // the one time it's shown
 	return e.JSON(200, out)
+}
+
+// updateWebhook changes a webhook's kind or name. Its secret stays.
+func (p *Platform) updateWebhook(e *core.RequestEvent) error {
+	svc, err := webhookService(e, "writers")
+	if err != nil {
+		return err
+	}
+	hook, err := pathWebhook(e, svc)
+	if err != nil {
+		return err
+	}
+	var body webhookBody
+	if err := e.BindBody(&body); err != nil {
+		return e.BadRequestError("Invalid body.", nil)
+	}
+	if err := applyWebhookBody(hook, body); err != nil {
+		return e.BadRequestError(err.Error(), nil)
+	}
+	if err := e.App.Save(hook); err != nil {
+		return err
+	}
+	return e.JSON(200, webhookView(e, hook))
 }
 
 // rotateWebhook replaces the secret. The old one stops working at once: a Git host holds one secret.
@@ -191,9 +235,9 @@ func (p *Platform) rotateWebhook(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
-	hook, err := serviceWebhook(e.App, svc.Id)
+	hook, err := pathWebhook(e, svc)
 	if err != nil {
-		return e.NotFoundError("This service has no webhook.", nil)
+		return err
 	}
 	secret := randomHex(32)
 	hook.Set("secret", secret)
@@ -210,9 +254,9 @@ func (p *Platform) deleteWebhook(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
-	hook, err := serviceWebhook(e.App, svc.Id)
+	hook, err := pathWebhook(e, svc)
 	if err != nil {
-		return e.NotFoundError("This service has no webhook.", nil)
+		return err
 	}
 	if err := e.App.Delete(hook); err != nil {
 		return err
@@ -226,9 +270,9 @@ func (p *Platform) listWebhookDeliveries(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
-	hook, err := serviceWebhook(e.App, svc.Id)
+	hook, err := pathWebhook(e, svc)
 	if err != nil {
-		return e.NotFoundError("This service has no webhook.", nil)
+		return err
 	}
 	rows, err := e.App.FindRecordsByFilter("webhook_deliveries", "webhook = {:w}", "-created", listWebhookDeliveries, 0, dbx.Params{"w": hook.Id})
 	if err != nil {
