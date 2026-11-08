@@ -95,6 +95,9 @@ func (p *Platform) serveS3(e *core.RequestEvent) error {
 		if !signed {
 			return s3Error(e, 403, "AccessDenied", "Access Denied.")
 		}
+		if namespaceOverdrawn(ns) {
+			return s3Error(e, 403, "AccessDenied", namespaceOverdrawnMessage)
+		}
 		if e.Request.Method == http.MethodGet {
 			return p.s3ListBuckets(e, ns.Id)
 		}
@@ -106,6 +109,9 @@ func (p *Platform) serveS3(e *core.RequestEvent) error {
 	}
 	if !signed && !s3AnonymousRead(e.Request, volume, keyPath) {
 		return s3Error(e, 403, "AccessDenied", "Access Denied.")
+	}
+	if namespaceOverdrawn(ns) {
+		return s3Error(e, 403, "AccessDenied", namespaceOverdrawnMessage)
 	}
 	return p.s3Object(e, volume, keyPath, actor)
 }

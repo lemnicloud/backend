@@ -65,6 +65,9 @@ func (p *Platform) fileAccess(volume, user string) (*core.Record, error) {
 	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), user) {
 		return nil, apis.NewNotFoundError("Volume not found.", nil)
 	}
+	if namespaceOverdrawn(ns) {
+		return nil, apis.NewForbiddenError(namespaceOverdrawnMessage, nil)
+	}
 	if v.GetString("status") != "ready" || v.GetString("desired_state") == "deleted" {
 		return nil, apis.NewBadRequestError("This volume isn't ready for file access.", nil)
 	}

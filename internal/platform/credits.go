@@ -290,6 +290,14 @@ func serviceHourlyCredits(app core.App, tierID string, cells int, desired string
 	return rate * float64(cells)
 }
 
+const namespaceOverdrawnMessage = "This namespace is out of credits."
+
+// namespaceOverdrawn is the debt rule for HTTP volume access. A balance of exactly
+// zero is not overdrawn. A system namespace is never overdrawn.
+func namespaceOverdrawn(ns *core.Record) bool {
+	return ns != nil && ns.GetString("kind") != "system" && ns.GetFloat("credits") < 0
+}
+
 // stopOverdrawnNamespaces stops paid cells in every namespace whose balance is below zero.
 // A balance of exactly zero is left running. The saved cell count is not changed.
 func stopOverdrawnNamespaces(app core.App) error {
