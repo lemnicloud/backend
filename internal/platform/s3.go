@@ -489,7 +489,8 @@ func (p *Platform) s3Complete(e *core.RequestEvent, volume *core.Record, actor, 
 	for _, part := range body.Parts {
 		parts = append(parts, api.FilePart{Number: part.Number, ETag: strings.Trim(part.ETag, `"`)})
 	}
-	return p.s3Call(e, volume, actor, api.FileRequest{Op: "complete", Path: key, UploadID: uploadID, Parts: parts}, func(resp api.FileResponse) error {
+	// S3 replaces an existing object.
+	return p.s3Call(e, volume, actor, api.FileRequest{Op: "complete", Path: key, UploadID: uploadID, Parts: parts, Replace: true}, func(resp api.FileResponse) error {
 		return writeXML(e, struct {
 			XMLName xml.Name `xml:"CompleteMultipartUploadResult"`
 			Bucket  string   `xml:"Bucket"`

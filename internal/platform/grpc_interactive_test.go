@@ -153,6 +153,103 @@ func TestRunnerGRPCFilesAndShell(t *testing.T) {
 		}
 	})
 
+	t.Run("chunked upload", func(t *testing.T) {
+		reply := func(op *runnerv1.FileOperation, result *runnerv1.FileResult) {
+			t.Helper()
+			result.RequestId, result.SessionGeneration, result.Completed = op.GetRequestId(), welcome.GetGeneration(), true
+			if err := stream.Send(&runnerv1.RunnerToBackend{Body: &runnerv1.RunnerToBackend_FileResult{FileResult: result}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		nextOp := func(want runnerv1.FileOp) *runnerv1.FileOperation {
+			t.Helper()
+			return recvControl(t, ctx, stream, func(msg *runnerv1.BackendToRunner) bool { return msg.GetFileOperation().GetOp() == want }).GetFileOperation()
+		}
+
+		// A file already there, without replace: 409 before anything is created.
+		done := make(chan fileHTTPResult, 1)
+		go func() { done <- call(http.MethodPost, base+"/uploads", token, strings.NewReader(`{"path":"big.zip"}`)) }()
+		reply(nextOp(runnerv1.FileOp_FILE_OP_STAT), &runnerv1.FileResult{HttpStatus: 200, Content: "file", Size: 9})
+		if res := <-done; res.status != 409 {
+			t.Fatalf("existing file: %+v", res)
+		}
+
+		// Start: a stat that finds nothing, then the upload is created.
+		go func() { done <- call(http.MethodPost, base+"/uploads", token, strings.NewReader(`{"path":"big.zip"}`)) }()
+		reply(nextOp(runnerv1.FileOp_FILE_OP_STAT), &runnerv1.FileResult{HttpStatus: 404, Error: "missing"})
+		create := nextOp(runnerv1.FileOp_FILE_OP_MULTIPART_CREATE)
+		if create.GetPath() != "big.zip" {
+			t.Fatalf("create %+v", create)
+		}
+		reply(create, &runnerv1.FileResult{HttpStatus: 200, UploadId: "up1"})
+		if res := <-done; res.status != 200 || !bytes.Contains(res.body, []byte(`"upload_id":"up1"`)) {
+			t.Fatalf("start: %+v %s", res, res.body)
+		}
+
+		// A part streams over Transfer like an upload.
+		go func() { done <- call(http.MethodPut, base+"/uploads/up1/parts/1?path=big.zip", token, strings.NewReader("part-one")) }()
+		part := nextOp(runnerv1.FileOp_FILE_OP_PART)
+		if part.GetUploadId() != "up1" || part.GetPartNumber() != 1 || part.GetDestination() != "" {
+			t.Fatalf("part %+v", part)
+		}
+		up, err := client.Transfer(runnerCtx(t, auth.GetAccessToken()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := up.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Attach{Attach: &runnerv1.TransferAttach{
+			RequestId: part.GetRequestId(), SessionGeneration: welcome.GetGeneration(),
+			Direction: runnerv1.TransferDirection_TRANSFER_DIRECTION_UPLOAD, Nonce: part.GetNonce(),
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := up.Recv(); err != nil {
+			t.Fatal(err)
+		}
+		var got []byte
+		for {
+			msg, err := up.Recv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, msg.GetChunk().GetData()...)
+			if msg.GetEnd() != nil {
+				break
+			}
+		}
+		if string(got) != "part-one" {
+			t.Fatalf("part bytes %q", got)
+		}
+		if err := up.Send(&runnerv1.TransferRunner{Body: &runnerv1.TransferRunner_Result{Result: &runnerv1.TransferResult{RequestId: part.GetRequestId(), Ok: true, Etag: "e1", Size: 8}}}); err != nil {
+			t.Fatal(err)
+		}
+		if res := <-done; res.status != 200 || !bytes.Contains(res.body, []byte(`"etag":"e1"`)) {
+			t.Fatalf("part: %+v %s", res, res.body)
+		}
+		if res := call(http.MethodPut, base+"/uploads/up1/parts/0?path=big.zip", token, strings.NewReader("x")); res.status != 400 {
+			t.Fatalf("part 0: %+v", res)
+		}
+
+		// Complete passes the parts and replace through.
+		go func() {
+			done <- call(http.MethodPost, base+"/uploads/up1/complete", token, strings.NewReader(`{"path":"big.zip","replace":true,"parts":[{"number":1,"etag":"e1"}]}`))
+		}()
+		complete := nextOp(runnerv1.FileOp_FILE_OP_COMPLETE)
+		if complete.GetUploadId() != "up1" || !complete.GetReplace() || len(complete.GetParts()) != 1 || complete.GetParts()[0].GetEtag() != "e1" {
+			t.Fatalf("complete %+v", complete)
+		}
+		reply(complete, &runnerv1.FileResult{HttpStatus: 200, Etag: "e1-1"})
+		if res := <-done; res.status != 200 {
+			t.Fatalf("complete: %+v", res)
+		}
+
+		// Abort.
+		go func() { done <- call(http.MethodDelete, base+"/uploads/up1?path=big.zip", token, nil) }()
+		reply(nextOp(runnerv1.FileOp_FILE_OP_ABORT), &runnerv1.FileResult{HttpStatus: 200})
+		if res := <-done; res.status != 200 {
+			t.Fatalf("abort: %+v", res)
+		}
+	})
+
 	t.Run("upload and download", func(t *testing.T) {
 		done := make(chan fileHTTPResult, 1)
 		go func() {

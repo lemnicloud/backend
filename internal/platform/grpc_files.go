@@ -159,10 +159,17 @@ func (s *runnerServer) acceptFileResult(runnerID string, res *runnerv1.FileResul
 	if op == nil || op.runner != runnerID || !op.grpc {
 		return
 	}
-	if op.offer.Request.Op == "upload" || op.offer.Request.Op == "download" {
+	if streamsBody(op.offer.Request.Op) || op.offer.Request.Op == "download" {
 		return
 	}
 	deliverFileIf(op, res.GetSessionGeneration(), fileResponseFromProto(res))
+}
+
+// streamsBody reports whether an operation carries a request body to the runner over Transfer:
+// a whole-file upload, or one part of a multipart upload (S3, or the file browser's chunks).
+// A part copied from another file ("part-copy") has no body.
+func streamsBody(op string) bool {
+	return op == "upload" || op == "part"
 }
 
 func deliverFile(op *fileOperation, resp api.FileResponse) {
@@ -192,7 +199,7 @@ func deliverFileIf(op *fileOperation, generation uint64, resp api.FileResponse) 
 }
 
 func (p *Platform) finishFileGRPC(e *core.RequestEvent, op *fileOperation, req api.FileRequest, control *http.ResponseController, outcome *string) error {
-	if req.Op == "upload" || req.Op == "download" {
+	if streamsBody(req.Op) || req.Op == "download" {
 		return p.finishTransfer(e, op, req, control, outcome)
 	}
 	resp, err := p.waitFileResult(e.Request.Context(), op)
@@ -233,7 +240,7 @@ func (p *Platform) finishTransfer(e *core.RequestEvent, op *fileOperation, req a
 	if !ready {
 		return writeFileResult(e, control, resp, outcome)
 	}
-	if req.Op == "upload" {
+	if streamsBody(req.Op) {
 		return p.pipeUpload(e, op, control, outcome)
 	}
 	return p.pipeDownload(e, op, req, control, outcome)
@@ -444,7 +451,7 @@ func (p *Platform) takeTransfer(runnerID string, attach *runnerv1.TransferAttach
 	}
 	want := runnerv1.TransferDirection_TRANSFER_DIRECTION_UPLOAD
 	switch op.offer.Request.Op {
-	case "upload":
+	case "upload", "part":
 	case "download":
 		want = runnerv1.TransferDirection_TRANSFER_DIRECTION_DOWNLOAD
 	default:

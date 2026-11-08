@@ -53,6 +53,7 @@ func (p *Platform) bindFileRoutes(se *core.ServeEvent) {
 	se.Router.POST("/api/volumes/{id}/files", p.volumeFiles).Bind(apis.RequireAuth("users"), apis.BodyLimit(16<<20))
 	se.Router.PUT("/api/volumes/{id}/files/upload", requireApproved(p.volumeFileUpload)).Bind(apis.RequireAuth("users"), apis.BodyLimit(0))
 	se.Router.POST("/api/volumes/{id}/files/download", p.volumeDownloadTicket).Bind(apis.RequireAuth("users"))
+	p.bindVolumeUploads(se)
 	se.Router.GET("/api/volume-files/download/{ticket}", p.volumeFileDownload)
 }
 func (p *Platform) fileAccess(volume, user string) (*core.Record, error) {
@@ -195,7 +196,7 @@ func (p *Platform) runVolumeFile(e *core.RequestEvent, volume, user string, req 
 	responseControl := http.NewResponseController(e.Response)
 	_ = responseControl.SetWriteDeadline(time.Time{})
 	_ = responseControl.SetReadDeadline(time.Time{})
-	if req.Op == "upload" {
+	if streamsBody(req.Op) {
 		_ = responseControl.EnableFullDuplex()
 	}
 	op, err := p.stageFileOp(volume, user, req)

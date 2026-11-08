@@ -182,10 +182,11 @@ func fieldsChanged(r *core.Record, fields ...string) bool {
 // info gives the console what it needs to show service URLs.
 func (p *Platform) info(e *core.RequestEvent) error {
 	return e.JSON(200, map[string]any{
-		"services_domain":    configString(e.App, "services.domain"),
-		"storage_domain":     configString(e.App, "storage.domain"),
-		"namespace_creation": userMayCreateNamespaces(e.App, e.Auth),
-		"monitoring_url":     configString(e.App, "monitoring.public_url"),
+		"services_domain":      configString(e.App, "services.domain"),
+		"storage_domain":       configString(e.App, "storage.domain"),
+		"namespace_creation":   userMayCreateNamespaces(e.App, e.Auth),
+		"monitoring_url":       configString(e.App, "monitoring.public_url"),
+		"file_upload_chunk_mb": fileUploadChunkMB(e.App),
 	})
 }
 
