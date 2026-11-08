@@ -230,7 +230,7 @@ func TestS3TransferBytes(t *testing.T) {
 		}
 	}
 
-	key := s3TransferSeries{volume.GetString("namespace"), volume.Id, volume.GetString("name")}
+	key := s3TransferSeries{volume.GetString("namespace"), volume.Id}
 	if key.namespaceID != ns.Id {
 		t.Fatalf("namespace label %q", key.namespaceID)
 	}
@@ -239,11 +239,11 @@ func TestS3TransferBytes(t *testing.T) {
 		t.Helper()
 		wantRecv += addRecv
 		wantTx += addTx
-		recv, tx := p.s3Transfers.snapshot()
+		recv, tx, _ := p.s3Transfers.snapshot()
 		if recv[key] != wantRecv || tx[key] != wantTx {
 			t.Fatalf("receive %d want %d, transmit %d want %d", recv[key], wantRecv, tx[key], wantTx)
 		}
-		if _, ok := recv[s3TransferSeries{other.GetString("namespace"), other.Id, other.GetString("name")}]; ok {
+		if _, ok := recv[s3TransferSeries{other.GetString("namespace"), other.Id}]; ok {
 			t.Fatal("other volume was counted")
 		}
 	}
@@ -432,7 +432,7 @@ func TestS3TransferBytes(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		recv, tx := p.s3Transfers.snapshot()
+		recv, tx, _ := p.s3Transfers.snapshot()
 		if recv[key] == wantRecv+5 && tx[key] == wantTx {
 			break
 		}

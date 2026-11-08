@@ -49,8 +49,10 @@ func (p *Platform) platformMetrics(e *core.RequestEvent) error {
 			k.namespaceID, k.serviceID, k.service, k.tier, counts[k])
 	}
 	// Snapshot after the database read. Formatting stays outside the metrics lock.
-	receive, transmit := p.s3Transfers.snapshot()
-	writeS3TransferMetrics(&body, receive, transmit)
+	receive, transmit, names := p.s3Transfers.snapshot()
+	deleted := currentS3VolumeNames(e.App, names)
+	writeS3TransferMetrics(&body, receive, transmit, names)
+	p.s3Transfers.settle(names, deleted)
 	return e.Blob(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", body.Bytes())
 }
 
