@@ -268,6 +268,7 @@ func setRefMissing(app core.App, svc *core.Record, missing bool, now types.DateT
 type branchRequest struct {
 	Name        string                  `json:"name"`
 	Ref         string                  `json:"ref"`
+	Tier        string                  `json:"tier"`
 	Env         *[]envVarInput          `json:"env"`
 	Volumes     map[string]branchVolume `json:"volumes"`
 	JoinNetwork bool                    `json:"join_network"`
@@ -445,6 +446,12 @@ func (p *Platform) createBranch(e *core.RequestEvent) error {
 	branch.Set("ref", req.Ref)
 	branch.Set("desired_state", "running")
 	branch.Set("cell_count", 1)
+	if tier := strings.TrimSpace(req.Tier); tier != "" {
+		branch.Set("tier", tier)
+	}
+	if err := branchVolumeTier(e.App, parent, branch); err != nil {
+		return err
+	}
 	if req.JoinNetwork {
 		branch.Set("network", parent.GetString("network"))
 	}
@@ -552,6 +559,30 @@ type plannedVolume struct {
 	name   string
 	sizeMB int
 	copy   bool
+}
+
+// branchVolumeTier refuses a tier on other machines when the parent has volumes. Those
+// volumes are created on the parent's runner, so the branch has to run there.
+func branchVolumeTier(app core.App, parent, branch *core.Record) error {
+	if branch.GetString("tier") == parent.GetString("tier") {
+		return nil
+	}
+	n, err := app.CountRecords("volumes", dbx.HashExp{"service": parent.Id, "desired_state": "present"})
+	if err != nil || n == 0 {
+		return err
+	}
+	chosen, err := app.FindRecordById("tiers", branch.GetString("tier"))
+	if err != nil {
+		return nil
+	}
+	current, err := app.FindRecordById("tiers", parent.GetString("tier"))
+	if err != nil {
+		return nil
+	}
+	if tierPool(app, chosen) != tierPool(app, current) {
+		return apis.NewBadRequestError("The branch's volumes are created on the same machines as its parent's. Pick a tier in a group on those machines.", nil)
+	}
+	return nil
 }
 
 // branchVolumes plans a branch's own volume for each of its parent's: empty, or a copy of the

@@ -154,6 +154,23 @@ func TestCreateBranch(t *testing.T) {
 	if len(vols) != 1 || vols[0].GetString("name") != "uploads-qa" || vols[0].GetInt("size_mb") != 1024 {
 		t.Fatalf("default volume = %+v", vols)
 	}
+
+	parentTier, err := f.app.FindRecordById("tiers", f.parent.GetString("tier"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := tierPool(f.app, parentTier)
+	bigger := mustCreate(t, f.app, "tiers", map[string]any{"name": "ax2", "pool": pool, "cpu": 1, "memory_mb": 1024, "enabled": true, "public": true})
+	chosen := branchFromResult(t, f.app, f.create(t, `{"name":"hello-big","ref":"big","tier":"`+bigger.Id+`"}`))
+	if chosen.GetString("tier") != bigger.Id {
+		t.Fatalf("tier = %s", chosen.GetString("tier"))
+	}
+	otherPool := mustCreate(t, f.app, "runner_pools", map[string]any{"name": "elsewhere", "cpu_overcommit": 1, "memory_overcommit": 1})
+	elsewhere := mustCreate(t, f.app, "tiers", map[string]any{"name": "o1", "pool": otherPool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
+	moved := f.create(t, `{"name":"hello-moved","ref":"moved","tier":"`+elsewhere.Id+`"}`)
+	if moved.status != 400 || !strings.Contains(string(moved.body), "same machines") {
+		t.Fatalf("other pool: %d %s", moved.status, moved.body)
+	}
 }
 
 func TestCreateBranchRefusals(t *testing.T) {
