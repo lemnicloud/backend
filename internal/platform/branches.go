@@ -304,17 +304,22 @@ func (p *Platform) resetRepository(e *core.RequestEvent) error {
 		return e.BadRequestError("Only a service built from a repository can be reset.", nil)
 	}
 	root.Set("git_generation", root.GetInt("git_generation")+1)
-	if err := e.App.Save(root); err != nil {
+	root.Set("git_reset_error", "")
+	if err := e.App.SaveNoValidate(root); err != nil {
 		return err
 	}
 	return e.NoContent(204)
 }
 
-// applyGitGeneration records the generation a runner has fetched for a family's Git store.
-// A generation the service did not ask for is ignored.
-func applyGitGeneration(app core.App, runnerID, serviceID string, generation int64) error {
-	if generation <= 0 {
+// applyGitGeneration records the generation one runner has fetched for a family's Git store.
+// A generation the service did not ask for is ignored. An error leaves that runner uncounted
+// and keeps the reason for the service's owner. Other runners are untouched.
+func applyGitGeneration(app core.App, runnerID, serviceID string, generation int64, resetErr string) error {
+	if generation <= 0 || runnerID == "" {
 		return nil
+	}
+	if len(resetErr) > 300 {
+		resetErr = resetErr[:300]
 	}
 	root, err := app.FindRecordById("services", serviceID)
 	if err != nil {
@@ -339,11 +344,25 @@ func applyGitGeneration(app core.App, runnerID, serviceID string, generation int
 	if !held {
 		return apis.NewNotFoundError("Not found.", nil)
 	}
-	if generation > int64(root.GetInt("git_generation")) || generation <= int64(root.GetInt("git_cloned_generation")) {
+	if generation > int64(root.GetInt("git_generation")) {
 		return nil
 	}
-	root.Set("git_cloned_generation", generation)
-	return app.Save(root)
+	if resetErr != "" {
+		if root.GetString("git_reset_error") == resetErr {
+			return nil
+		}
+		root.Set("git_reset_error", resetErr)
+		return app.SaveNoValidate(root)
+	}
+	gens := map[string]int64{}
+	_ = root.UnmarshalJSONField("git_runner_generations", &gens)
+	if gens[runnerID] >= generation && root.GetString("git_reset_error") == "" {
+		return nil
+	}
+	gens[runnerID] = generation
+	root.Set("git_runner_generations", gens)
+	root.Set("git_reset_error", "")
+	return app.SaveNoValidate(root)
 }
 
 // clearBuildCache increments the family parent's cache generation. The next build
@@ -359,7 +378,7 @@ func (p *Platform) clearBuildCache(e *core.RequestEvent) error {
 	}
 	root := familyRoot(e.App, svc)
 	root.Set("build_cache_generation", root.GetInt("build_cache_generation")+1)
-	if err := e.App.Save(root); err != nil {
+	if err := e.App.SaveNoValidate(root); err != nil {
 		return err
 	}
 	return e.NoContent(204)

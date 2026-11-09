@@ -275,6 +275,8 @@ message GitReport {
   // service_id is the service whose Git store was replaced, the parent for a family.
   string service_id = 1;
   int64 generation = 2;
+  // error is set when this runner could not fetch that generation. The store is unchanged.
+  string error = 3;
 }
 
 message VolumeReport {
@@ -481,6 +483,9 @@ message Repo {
   // fetch_refs are the branches and tags the family deploys. The reset downloads one commit
   // of each.
   repeated string fetch_refs = 11;
+  // build_cache_generation is the family parent's cache generation. The runner replaces
+  // the cache when its dataset is behind this, without waiting for a build.
+  int64 build_cache_generation = 12;
 }
 
 message RepoDrop {

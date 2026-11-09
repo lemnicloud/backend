@@ -30,6 +30,29 @@ func TestClearBuildCache(t *testing.T) {
 	if b, _ := f.app.FindRecordById("services", b.Id); b.GetInt("build_cache_generation") != 0 {
 		t.Fatal("a branch stored its own generation")
 	}
+	tier, err := f.app.FindRecordById("tiers", parent.GetString("tier"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier.Set("enabled", false)
+	if err := f.app.SaveNoValidate(tier); err != nil {
+		t.Fatal(err)
+	}
+	again := jsonRequest(t, f.base, "POST", "/api/services/"+f.parent.Id+"/build-cache/clear", f.token, "")
+	if again.status != 204 {
+		t.Fatalf("clear with the tier disabled: %d %s", again.status, again.body)
+	}
+	parent, _ = f.app.FindRecordById("services", f.parent.Id)
+	if parent.GetInt("build_cache_generation") != 2 {
+		t.Fatalf("generation = %d", parent.GetInt("build_cache_generation"))
+	}
+	repo := api.Repo{NamespaceID: parent.GetString("namespace"), ServiceID: parent.Id}
+	if err := attachGitReset(f.app, &repo, f.runner.Id); err != nil {
+		t.Fatal(err)
+	}
+	if repo.BuildCacheGeneration != 2 {
+		t.Fatalf("snapshot generation = %d", repo.BuildCacheGeneration)
+	}
 }
 
 func TestBuildCacheUsage(t *testing.T) {

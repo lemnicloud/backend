@@ -538,26 +538,75 @@ func TestResetRepository(t *testing.T) {
 	if b, _ := f.app.FindRecordById("services", b.Id); b.GetInt("git_generation") != 0 {
 		t.Fatal("a branch stored its own generation")
 	}
-	if err := applyGitGeneration(f.app, f.runner.Id, f.parent.Id, 9); err != nil {
+	if err := applyGitGeneration(f.app, f.runner.Id, f.parent.Id, 9, ""); err != nil {
 		t.Fatal(err)
 	}
 	parent, _ = f.app.FindRecordById("services", f.parent.Id)
-	if parent.GetInt("git_cloned_generation") != 0 {
-		t.Fatalf("a generation the service did not ask for was stored: %d", parent.GetInt("git_cloned_generation"))
+	if gens := runnerGenerations(parent); gens[f.runner.Id] != 0 {
+		t.Fatalf("a generation the service did not ask for was stored: %v", gens)
 	}
-	if err := applyGitGeneration(f.app, f.runner.Id, f.parent.Id, 1); err != nil {
+	if err := applyGitGeneration(f.app, f.runner.Id, f.parent.Id, 1, "Authentication failed."); err != nil {
 		t.Fatal(err)
 	}
 	parent, _ = f.app.FindRecordById("services", f.parent.Id)
-	if parent.GetInt("git_cloned_generation") != 1 {
-		t.Fatalf("cloned = %d", parent.GetInt("git_cloned_generation"))
+	if parent.GetString("git_reset_error") != "Authentication failed." {
+		t.Fatalf("error = %q", parent.GetString("git_reset_error"))
 	}
-	patched := jsonRequest(t, f.base, "PATCH", "/api/collections/services/records/"+f.parent.Id, f.token, `{"git_generation":4,"git_cloned_generation":4}`)
+	if gens := runnerGenerations(parent); gens[f.runner.Id] != 0 {
+		t.Fatalf("a failed fetch was counted: %v", gens)
+	}
+	waiting := api.Repo{NamespaceID: parent.GetString("namespace"), ServiceID: parent.Id}
+	if err := attachGitReset(f.app, &waiting, f.runner.Id); err != nil {
+		t.Fatal(err)
+	}
+	if waiting.RepoURL == "" {
+		t.Fatal("a failed fetch stopped the URL")
+	}
+	if err := applyGitGeneration(f.app, f.runner.Id, f.parent.Id, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	parent, _ = f.app.FindRecordById("services", f.parent.Id)
+	if gens := runnerGenerations(parent); gens[f.runner.Id] != 1 || parent.GetString("git_reset_error") != "" {
+		t.Fatalf("cloned = %v, error = %q", gens, parent.GetString("git_reset_error"))
+	}
+	done := api.Repo{NamespaceID: parent.GetString("namespace"), ServiceID: parent.Id}
+	if err := attachGitReset(f.app, &done, f.runner.Id); err != nil {
+		t.Fatal(err)
+	}
+	if done.RepoURL != "" {
+		t.Fatal("the runner that fetched still receives the repository URL")
+	}
+	other := api.Repo{NamespaceID: parent.GetString("namespace"), ServiceID: parent.Id}
+	if err := attachGitReset(f.app, &other, "otherrunner00001"); err != nil {
+		t.Fatal(err)
+	}
+	if other.RepoURL == "" || other.GitGeneration != 1 {
+		t.Fatalf("another runner was told the reset was done: %+v", other)
+	}
+	patched := jsonRequest(t, f.base, "PATCH", "/api/collections/services/records/"+f.parent.Id, f.token, `{"git_generation":4,"git_cloned_generation":4,"git_runner_generations":{"x":9},"git_reset_error":"no"}`)
 	if patched.status != 200 {
 		t.Fatalf("update: %d %s", patched.status, patched.body)
 	}
 	parent, _ = f.app.FindRecordById("services", f.parent.Id)
-	if parent.GetInt("git_generation") != 1 || parent.GetInt("git_cloned_generation") != 1 {
-		t.Fatalf("update stored generation %d cloned %d", parent.GetInt("git_generation"), parent.GetInt("git_cloned_generation"))
+	if parent.GetInt("git_generation") != 1 || runnerGenerations(parent)[f.runner.Id] != 1 || parent.GetString("git_reset_error") != "" {
+		t.Fatalf("update stored generation %d cloned %v error %q", parent.GetInt("git_generation"), runnerGenerations(parent), parent.GetString("git_reset_error"))
 	}
+	tier, err := f.app.FindRecordById("tiers", parent.GetString("tier"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier.Set("enabled", false)
+	if err := f.app.SaveNoValidate(tier); err != nil {
+		t.Fatal(err)
+	}
+	again := jsonRequest(t, f.base, "POST", "/api/services/"+f.parent.Id+"/repo/reset", f.token, "")
+	if again.status != 204 {
+		t.Fatalf("reset with the tier disabled: %d %s", again.status, again.body)
+	}
+}
+
+func runnerGenerations(root *core.Record) map[string]int64 {
+	gens := map[string]int64{}
+	_ = root.UnmarshalJSONField("git_runner_generations", &gens)
+	return gens
 }

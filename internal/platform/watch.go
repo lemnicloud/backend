@@ -386,7 +386,7 @@ func fillRepoState(tx core.App, s *api.WatchResponse, runnerID string) error {
 		if rec, err := tx.FindRecordById("services", id); err == nil && rec.GetString("parent") != "" {
 			repo.GitStore = rec.GetString("parent")
 		}
-		if err := attachGitReset(tx, &repo); err != nil {
+		if err := attachGitReset(tx, &repo, runnerID); err != nil {
 			return err
 		}
 		s.Repos = append(s.Repos, repo)
@@ -403,9 +403,10 @@ func fillRepoState(tx core.App, s *api.WatchResponse, runnerID string) error {
 	return nil
 }
 
-// attachGitReset tells the runner which generation the family's Git store should be at.
-// The URL and secret travel only until a runner reports that generation fetched.
-func attachGitReset(tx core.App, repo *api.Repo) error {
+// attachGitReset tells this runner which generation the family's Git store should be at,
+// and the family's build cache generation. The URL and secret travel only until this
+// runner reports that generation fetched. Another runner keeps receiving them until it does.
+func attachGitReset(tx core.App, repo *api.Repo, runnerID string) error {
 	if repo.Application {
 		return nil
 	}
@@ -414,6 +415,7 @@ func attachGitReset(tx core.App, repo *api.Repo) error {
 		return nil
 	}
 	root := familyRoot(tx, rec)
+	repo.BuildCacheGeneration = int64(root.GetInt("build_cache_generation"))
 	url, err := sealedValue(tx, root, "repo_url")
 	if err != nil {
 		return err
@@ -422,7 +424,7 @@ func attachGitReset(tx core.App, repo *api.Repo) error {
 		return nil
 	}
 	repo.GitGeneration = int64(root.GetInt("git_generation"))
-	if repo.GitGeneration <= int64(root.GetInt("git_cloned_generation")) {
+	if repo.GitGeneration <= 0 || repo.GitGeneration <= runnerGitGeneration(root, runnerID) {
 		return nil
 	}
 	repo.RepoURL = url
@@ -437,6 +439,16 @@ func attachGitReset(tx core.App, repo *api.Repo) error {
 	}
 	repo.FetchRefs = watchRefs(family)
 	return nil
+}
+
+// runnerGitGeneration is the generation this runner has reported fetched. A missing
+// entry means it has not fetched any reset.
+func runnerGitGeneration(root *core.Record, runnerID string) int64 {
+	gens := map[string]int64{}
+	if err := root.UnmarshalJSONField("git_runner_generations", &gens); err != nil {
+		return 0
+	}
+	return gens[runnerID]
 }
 
 func cellNetwork(app core.App, cell *core.Record) (*core.Record, netip.Prefix, bool) {

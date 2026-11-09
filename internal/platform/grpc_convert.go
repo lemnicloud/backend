@@ -76,7 +76,7 @@ func snapshotProto(s *api.WatchResponse) (*runnerv1.Snapshot, error) {
 			NamespaceId: r.NamespaceID, ServiceId: r.ServiceID, TreeId: r.TreeID, Application: r.Application,
 			GitStoreServiceId: r.GitStore, GitGeneration: r.GitGeneration, RepoUrl: r.RepoURL,
 			GitUsername: r.GitUsername, GitPassword: r.GitPassword, GitSshKey: r.GitSSHKey,
-			FetchRefs: append([]string(nil), r.FetchRefs...),
+			FetchRefs: append([]string(nil), r.FetchRefs...), BuildCacheGeneration: r.BuildCacheGeneration,
 		})
 	}
 	for _, d := range s.Drops {

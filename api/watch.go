@@ -112,6 +112,9 @@ type Repo struct {
 	GitPassword string   `json:"git_password,omitempty"`
 	GitSSHKey   string   `json:"git_ssh_key,omitempty"`
 	FetchRefs   []string `json:"fetch_refs,omitempty"`
+	// BuildCacheGeneration is the family parent's cache generation. The runner replaces
+	// the cache when its dataset is behind this, without waiting for a build.
+	BuildCacheGeneration int64 `json:"build_cache_generation,omitempty"`
 }
 
 // GitStoreService is the service whose Git object store this repo uses.
@@ -338,7 +341,9 @@ type ReleaseStatus struct {
 	MissingRefs []string `json:"missing_refs,omitempty"`
 }
 
-// GitStatus is a runner reporting that it has replaced a service's Git store.
+// GitStatus is a runner reporting that it has replaced a service's Git store,
+// or that the fetch failed and the store was left as it was.
 type GitStatus struct {
-	Generation int64 `json:"generation"`
+	Generation int64  `json:"generation"`
+	Error      string `json:"error,omitempty"`
 }

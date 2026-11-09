@@ -2086,8 +2086,10 @@ func (x *RuntimeReport) GetTotalBytes() int64 {
 type GitReport struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// service_id is the service whose Git store was replaced, the parent for a family.
-	ServiceId     string `protobuf:"bytes,1,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
-	Generation    int64  `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	ServiceId  string `protobuf:"bytes,1,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
+	Generation int64  `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	// error is set when this runner could not fetch that generation. The store is unchanged.
+	Error         string `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2134,6 +2136,13 @@ func (x *GitReport) GetGeneration() int64 {
 		return x.Generation
 	}
 	return 0
+}
+
+func (x *GitReport) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
 }
 
 type VolumeReport struct {
@@ -3625,9 +3634,12 @@ type Repo struct {
 	GitSshKey   string `protobuf:"bytes,10,opt,name=git_ssh_key,json=gitSshKey,proto3" json:"git_ssh_key,omitempty"`
 	// fetch_refs are the branches and tags the family deploys. The reset downloads one commit
 	// of each.
-	FetchRefs     []string `protobuf:"bytes,11,rep,name=fetch_refs,json=fetchRefs,proto3" json:"fetch_refs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	FetchRefs []string `protobuf:"bytes,11,rep,name=fetch_refs,json=fetchRefs,proto3" json:"fetch_refs,omitempty"`
+	// build_cache_generation is the family parent's cache generation. The runner replaces
+	// the cache when its dataset is behind this, without waiting for a build.
+	BuildCacheGeneration int64 `protobuf:"varint,12,opt,name=build_cache_generation,json=buildCacheGeneration,proto3" json:"build_cache_generation,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *Repo) Reset() {
@@ -3735,6 +3747,13 @@ func (x *Repo) GetFetchRefs() []string {
 		return x.FetchRefs
 	}
 	return nil
+}
+
+func (x *Repo) GetBuildCacheGeneration() int64 {
+	if x != nil {
+		return x.BuildCacheGeneration
+	}
+	return 0
 }
 
 type RepoDrop struct {
@@ -5928,13 +5947,14 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x0eparent_version\x18\t \x01(\tR\rparentVersion\x12\x1f\n" +
 	"\vtotal_bytes\x18\n" +
 	" \x01(\x03R\n" +
-	"totalBytes\"J\n" +
+	"totalBytes\"`\n" +
 	"\tGitReport\x12\x1d\n" +
 	"\n" +
 	"service_id\x18\x01 \x01(\tR\tserviceId\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x02 \x01(\x03R\n" +
-	"generation\"\xb9\x01\n" +
+	"generation\x12\x14\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\"\xb9\x01\n" +
 	"\fVolumeReport\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x129\n" +
 	"\x06status\x18\x02 \x01(\x0e2!.angelcloud.runner.v1.VolumeStateR\x06status\x12\x1d\n" +
@@ -6098,7 +6118,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x0eNamespaceQuota\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12\x19\n" +
 	"\x05bytes\x18\x02 \x01(\x03H\x00R\x05bytes\x88\x01\x01B\b\n" +
-	"\x06_bytes\"\xfb\x02\n" +
+	"\x06_bytes\"\xb1\x03\n" +
 	"\x04Repo\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12\x1d\n" +
 	"\n" +
@@ -6113,7 +6133,8 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\vgit_ssh_key\x18\n" +
 	" \x01(\tR\tgitSshKey\x12\x1d\n" +
 	"\n" +
-	"fetch_refs\x18\v \x03(\tR\tfetchRefs\"\\\n" +
+	"fetch_refs\x18\v \x03(\tR\tfetchRefs\x124\n" +
+	"\x16build_cache_generation\x18\f \x01(\x03R\x14buildCacheGeneration\"\\\n" +
 	"\bRepoDrop\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fnamespace_id\x18\x02 \x01(\tR\vnamespaceId\x12\x1d\n" +
