@@ -70,16 +70,8 @@ func TestRepoSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sweep(start)
-	if d := repoDrops(t, app, runner.Id); len(d) != 0 {
-		t.Fatalf("dropped before the grace period: %+v", d)
-	}
-	sweep(start.Add(repoSweepGrace - time.Minute))
-	if d := repoDrops(t, app, runner.Id); len(d) != 0 {
-		t.Fatalf("dropped just before the grace period: %+v", d)
-	}
 	revBefore := revision(t, app)
-	sweep(start.Add(repoSweepGrace))
+	sweep(start)
 	d := repoDrops(t, app, runner.Id)
 	if len(d) != 1 || d[0].NamespaceID != ns || d[0].ServiceID != orphan {
 		t.Fatalf("drops = %+v", d)
@@ -89,7 +81,7 @@ func TestRepoSweep(t *testing.T) {
 	}
 
 	// Gone from the runner's report: the entry clears.
-	at := start.Add(repoSweepGrace + time.Hour)
+	at := start.Add(time.Hour)
 	report(map[string][]string{ns: {svc.Id}}, at)
 	if err := sweepRepoDatasets(app, at); err != nil {
 		t.Fatal(err)
@@ -154,7 +146,6 @@ func TestRepoSweepCanBeTurnedOff(t *testing.T) {
 		}
 	}
 	sweep(start)
-	sweep(start.Add(repoSweepGrace))
 	if len(repoDrops(t, app, runner.Id)) != 1 {
 		t.Fatal("not dropped")
 	}
@@ -163,7 +154,7 @@ func TestRepoSweepCanBeTurnedOff(t *testing.T) {
 	if d := repoDrops(t, app, runner.Id); len(d) != 0 {
 		t.Fatalf("drops while off = %+v", d)
 	}
-	sweep(start.Add(repoSweepGrace + time.Hour))
+	sweep(start.Add(time.Hour))
 	r, _ := app.FindRecordById("runners", runner.Id)
 	if got := r.GetString("repo_drops"); got != "null" && got != "[]" && got != "" {
 		t.Fatalf("drops stored while off = %s", got)
@@ -172,7 +163,7 @@ func TestRepoSweepCanBeTurnedOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Back on, the same dataset is dropped again: it's still been orphaned all along.
-	sweep(start.Add(repoSweepGrace + 2*time.Hour))
+	sweep(start.Add(2 * time.Hour))
 	if len(repoDrops(t, app, runner.Id)) != 1 {
 		t.Fatal("not dropped once back on")
 	}
@@ -186,11 +177,9 @@ func TestRepoSweepLimitsDrops(t *testing.T) {
 		many = append(many, fmt.Sprintf("orphan%09d", i))
 	}
 	start := time.Now()
-	for _, at := range []time.Time{start, start.Add(repoSweepGrace)} {
-		report(map[string][]string{ns: many}, at)
-		if err := sweepRepoDatasets(app, at); err != nil {
-			t.Fatal(err)
-		}
+	report(map[string][]string{ns: many}, start)
+	if err := sweepRepoDatasets(app, start); err != nil {
+		t.Fatal(err)
 	}
 	if d := repoDrops(t, app, runner.Id); len(d) != repoSweepMaxDrops {
 		t.Fatalf("drops = %d", len(d))
@@ -227,15 +216,12 @@ func TestRepoSweepDeletedNamespaceRoot(t *testing.T) {
 		}
 		return s
 	}
-	if s := sweep(start, []string{child}); len(s.NamespaceDrops)+len(s.ServiceDrops) != 0 {
-		t.Fatalf("dropped before the grace period: %+v", s)
-	}
-	// Past the grace period the child goes first, and the root waits for it.
-	s := sweep(start.Add(repoSweepGrace), []string{child})
+	// The child goes on the sweep that first sees it. The root waits until none are left.
+	s := sweep(start, []string{child})
 	if len(s.ServiceDrops) != 1 || len(s.NamespaceDrops) != 0 {
 		t.Fatalf("with a child: %+v %+v", s.ServiceDrops, s.NamespaceDrops)
 	}
-	s = sweep(start.Add(repoSweepGrace+time.Hour), nil)
+	s = sweep(start.Add(time.Hour), nil)
 	if len(s.ServiceDrops) != 0 || len(s.NamespaceDrops) != 1 || s.NamespaceDrops[0] != gone {
 		t.Fatalf("empty: %+v %+v", s.ServiceDrops, s.NamespaceDrops)
 	}

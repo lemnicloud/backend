@@ -14,15 +14,13 @@ import (
 
 // Deleting a service deletes its records, but its repository datasets are on a runner that may
 // not even be reachable. So every hour the backend compares what each runner reports holding
-// with what it knows, and tells the runner to destroy what has had no service for a whole grace
-// period. The same goes for a deleted namespace's roots, once they're empty. Volumes are never
-// swept: they hold the only copy of someone's data.
+// with what it knows, and tells the runner to destroy what has no service. The same goes for a
+// deleted namespace's roots, once they're empty. Volumes are never swept: they hold the only
+// copy of someone's data.
 const (
 	// Set to false, globally, to stop the sweep, as when restoring an older database, which
 	// wouldn't know about services created since. Nothing new is dropped while it's off.
 	repoSweepKey = "repos.sweep_enabled"
-	// Long enough to notice a restored database and turn the sweep off.
-	repoSweepGrace = 24 * time.Hour
 	// A runner's report older than this may not reflect what it holds.
 	repoSweepFreshness = 5 * time.Minute
 	// Per runner, per sweep: if something's wrong, it goes slowly enough to be stopped.
@@ -116,7 +114,7 @@ func sweepRunner(app core.App, runnerID string, now time.Time, enabled bool) err
 				if !strings.Contains(key, "/") && len(usage[key].Datasets) > 0 {
 					continue
 				}
-				if now.Sub(orphans[key]) >= repoSweepGrace && len(drops) < repoSweepMaxDrops {
+				if len(drops) < repoSweepMaxDrops {
 					drops = append(drops, key)
 				}
 			}
