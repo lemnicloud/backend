@@ -84,6 +84,9 @@ func (p *Platform) bindServices() {
 		if !r.IsNew() && r.Original().GetString("namespace") != r.GetString("namespace") {
 			return validation.Errors{"namespace": validation.NewError("validation_immutable", "A service can't change namespace yet.")}
 		}
+		if !r.IsNew() && r.Original().GetString("runtime") != r.GetString("runtime") {
+			return validation.Errors{"runtime": validation.NewError("validation_immutable", "A service can't change runtime.")}
+		}
 		if len(r.GetString("repo_url")) > 2048 {
 			return validation.Errors{"repo_url": validation.NewError("validation_max_text_constraint", "Must be at most 2048 characters.")}
 		}
@@ -146,7 +149,7 @@ func (p *Platform) bindServices() {
 			return validation.Errors{"tier": validation.NewError("validation_unavailable", "This tier isn't available.")}
 		}
 		runtime, err = e.App.FindRecordById("runtimes", r.GetString("runtime"))
-		if err != nil || !runtime.GetBool("enabled") {
+		if err != nil || !runtime.GetBool("enabled") || runtime.GetBool("base") {
 			return validation.Errors{"runtime": validation.NewError("validation_unavailable", "This runtime isn't available.")}
 		}
 		// The runtime must be built for the pool the tier runs on.

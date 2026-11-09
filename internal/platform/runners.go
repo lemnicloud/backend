@@ -253,12 +253,16 @@ func applyReleaseStatus(ctx context.Context, app core.App, rel *core.Record, s a
 
 // RuntimeVersionStatus is what the building runner reports about a runtime version.
 type RuntimeVersionStatus struct {
-	Status         string         `json:"status"`
-	FreeBSDVersion string         `json:"freebsd_version"`
-	OSVersion      int            `json:"osversion"`
-	Packages       []string       `json:"packages"`
-	SizeBytes      int64          `json:"size_bytes"`
-	Audit          map[string]any `json:"audit"`
+	Status         string   `json:"status"`
+	FreeBSDVersion string   `json:"freebsd_version"`
+	OSVersion      int      `json:"osversion"`
+	Packages       []string `json:"packages"`
+	SizeBytes      int64    `json:"size_bytes"`
+	// TotalBytes is the template's referenced size, including the parent it clones.
+	TotalBytes int64 `json:"total_bytes"`
+	// ParentVersion is the runtime version this build cloned.
+	ParentVersion string         `json:"parent_version"`
+	Audit         map[string]any `json:"audit"`
 	// Set once the runner has destroyed a retired version's dataset.
 	Destroyed bool `json:"destroyed"`
 }
@@ -294,11 +298,19 @@ func applyRuntimeVersionStatus(ctx context.Context, app core.App, runnerID strin
 	}
 	v.Set("built_by", runnerID)
 	v.Set("status", s.Status)
+	if s.ParentVersion != "" && s.ParentVersion != v.GetString("parent_version") {
+		parent, err := app.FindRecordById("runtime_versions", s.ParentVersion)
+		if err != nil || parent.GetString("pool") != v.GetString("pool") {
+			return apis.NewBadRequestError("Unknown parent version.", nil)
+		}
+		v.Set("parent_version", s.ParentVersion)
+	}
 	if s.Status == "ready" {
 		v.Set("freebsd_version", s.FreeBSDVersion)
 		v.Set("osversion", s.OSVersion)
 		v.Set("packages", s.Packages)
 		v.Set("size_bytes", s.SizeBytes)
+		v.Set("total_bytes", s.TotalBytes)
 		v.Set("audit", s.Audit)
 		v.Set("built_at", types.NowDateTime())
 	}

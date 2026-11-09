@@ -164,6 +164,9 @@ func ListModels(app core.App) ([]Model, error) {
 			}
 		}
 		for _, r := range runtimes {
+			if r.GetBool("base") {
+				continue
+			}
 			if slices.Contains(r.GetStringSlice("pools"), pool) {
 				m.Runtimes = append(m.Runtimes, modelRuntime(r))
 			}

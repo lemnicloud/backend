@@ -12,6 +12,66 @@ import (
 	"angelcloud/backend/api"
 )
 
+// runtimeVersionView is one runtime version as the runner builds or keeps it.
+// A child whose parent has no ready version on this pool is sent with HasParent
+// and an empty parent snapshot, and the runner leaves it queued.
+func runtimeVersionView(tx core.App, poolID string, v, rt *core.Record) (api.RuntimeVersion, error) {
+	out := api.RuntimeVersion{
+		ID:             v.Id,
+		Runtime:        rt.GetString("name"),
+		Version:        v.GetInt("version"),
+		Status:         v.GetString("status"),
+		DefinitionHash: v.GetString("definition_hash"),
+		Snapshot:       v.GetString("snapshot"),
+		BasePackages:   rawJSON(rt, "base_packages"),
+		Packages:       rawJSON(rt, "packages"),
+		Files:          rawJSON(rt, "files"),
+		SetupCommands:  rawJSON(rt, "setup_commands"),
+		SmokeTests:     rawJSON(rt, "smoke_tests"),
+		BuiltBy:        v.GetString("built_by"),
+		FreeBSDRelease: rt.GetString("freebsd_release"),
+		ServiceUser:    rt.GetString("service_user"),
+	}
+	parentID := rt.GetString("parent")
+	if parentID == "" {
+		return out, nil
+	}
+	out.HasParent = true
+	parent, err := tx.FindRecordById("runtimes", parentID)
+	if err != nil {
+		return api.RuntimeVersion{}, err
+	}
+	out.FreeBSDRelease = parent.GetString("freebsd_release")
+	if id := v.GetString("parent_version"); id != "" {
+		pv, err := tx.FindRecordById("runtime_versions", id)
+		if err != nil {
+			return api.RuntimeVersion{}, err
+		}
+		out.ParentVersion = pv.Id
+		out.ParentSnapshot = pv.GetString("snapshot")
+		return out, nil
+	}
+	status := v.GetString("status")
+	if status != "queued" && status != "building" {
+		return out, nil
+	}
+	ready, err := tx.FindAllRecords("runtime_versions", dbx.HashExp{"runtime": parent.Id, "pool": poolID, "status": "ready"})
+	if err != nil {
+		return api.RuntimeVersion{}, err
+	}
+	var newest *core.Record
+	for _, candidate := range ready {
+		if newest == nil || candidate.GetInt("version") > newest.GetInt("version") {
+			newest = candidate
+		}
+	}
+	if newest != nil {
+		out.ParentVersion = newest.Id
+		out.ParentSnapshot = newest.GetString("snapshot")
+	}
+	return out, nil
+}
+
 // snapshot builds a runner's complete desired state, read in one transaction
 // so the revision and the records it returns belong together.
 func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
@@ -70,20 +130,11 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 			if err != nil {
 				return err
 			}
-			s.Runtimes = append(s.Runtimes, api.RuntimeVersion{
-				ID:             v.Id,
-				Runtime:        rt.GetString("name"),
-				Version:        v.GetInt("version"),
-				Status:         v.GetString("status"),
-				DefinitionHash: v.GetString("definition_hash"),
-				Snapshot:       v.GetString("snapshot"),
-				BasePackages:   rawJSON(rt, "base_packages"),
-				Packages:       rawJSON(rt, "packages"),
-				Files:          rawJSON(rt, "files"),
-				SetupCommands:  rawJSON(rt, "setup_commands"),
-				SmokeTests:     rawJSON(rt, "smoke_tests"),
-				BuiltBy:        v.GetString("built_by"),
-			})
+			view, err := runtimeVersionView(tx, pool.Id, v, rt)
+			if err != nil {
+				return err
+			}
+			s.Runtimes = append(s.Runtimes, view)
 		}
 
 		// Checkouts assigned to this runner.

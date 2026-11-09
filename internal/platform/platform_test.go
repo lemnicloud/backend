@@ -1365,20 +1365,25 @@ func TestRuntimeMinimum(t *testing.T) {
 	}
 }
 
-func TestWeeklyRuntimeRebuild(t *testing.T) {
+func TestDailyRuntimeRetirement(t *testing.T) {
 	app := newApp(t)
 	var job interface{ Run() }
 	for _, j := range app.Cron().Jobs() {
-		if j.Id() != "rebuildRuntimes" {
+		if j.Id() != "retireRuntimeVersions" {
 			continue
 		}
-		if j.Expression() != "0 0 * * 0" {
-			t.Fatalf("rebuild schedule = %s, want Sunday 00:00 UTC", j.Expression())
+		if j.Expression() != "0 0 * * *" {
+			t.Fatalf("retire schedule = %s, want daily at 00:00 UTC", j.Expression())
 		}
 		job = j
 	}
 	if job == nil {
-		t.Fatal("rebuildRuntimes cron was not registered")
+		t.Fatal("retireRuntimeVersions cron was not registered")
+	}
+	for _, j := range app.Cron().Jobs() {
+		if j.Id() == "rebuildRuntimes" {
+			t.Fatal("weekly rebuild is still registered")
+		}
 	}
 
 	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
@@ -1396,46 +1401,27 @@ func TestWeeklyRuntimeRebuild(t *testing.T) {
 	if len(versions()) != 1 {
 		t.Fatalf("create queued %d versions, want 1", len(versions()))
 	}
+	runner := mustCreate(t, app, "runners", map[string]any{"name": "vm1", "pool": pool.Id, "status": "ready", "password": "0123456789abcdef", "passwordConfirm": "0123456789abcdef"})
 	ready := versions()[0]
-	hash := ready.GetString("definition_hash")
 	ready.Set("status", "ready")
+	ready.Set("built_by", runner.Id)
 	if err := app.Save(ready); err != nil {
 		t.Fatal(err)
 	}
-
-	job.Run()
-	vs := versions()
-	if len(vs) != 2 {
-		t.Fatalf("weekly run queued %d versions, want a second one of the same definition", len(vs))
-	}
-	var queued *core.Record
-	for _, v := range vs {
-		if v.GetString("status") == "queued" {
-			queued = v
-		}
-	}
-	if queued == nil || queued.GetInt("version") != 2 || queued.GetString("definition_hash") != hash {
-		t.Fatalf("queued rebuild = %+v", queued)
-	}
+	newest := mustCreate(t, app, "runtime_versions", map[string]any{
+		"runtime": rt.Id, "pool": pool.Id, "version": 2, "status": "ready", "definition_hash": "old",
+		"snapshot": "templates/" + rt.Id + "/v2@ready", "built_by": runner.Id,
+	})
 
 	job.Run()
 	if len(versions()) != 2 {
-		t.Fatal("a second weekly run queued another version while one was already queued")
+		t.Fatal("the daily retire queued a build")
 	}
-
-	rt.Set("enabled", false)
-	if err := app.Save(rt); err != nil {
-		t.Fatal(err)
+	if kept, _ := app.FindRecordById("runtime_versions", newest.Id); kept.GetString("status") != "ready" {
+		t.Fatal("retired the newest ready version")
 	}
-	queued.Set("status", "ready")
-	if err := app.Save(queued); err != nil {
-		t.Fatal(err)
-	}
-	job.Run()
-	for _, v := range versions() {
-		if v.GetInt("version") > 2 {
-			t.Fatal("a disabled runtime was rebuilt")
-		}
+	if older, _ := app.FindRecordById("runtime_versions", ready.Id); older.GetString("status") != "retired" {
+		t.Fatalf("older version status = %s", older.GetString("status"))
 	}
 }
 

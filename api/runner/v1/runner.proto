@@ -262,6 +262,10 @@ message RuntimeReport {
   // audit_json is the build audit object as JSON.
   bytes audit_json = 7;
   bool destroyed = 8;
+  // parent_version is the runtime version this build cloned.
+  string parent_version = 9;
+  // total_bytes is zfs referenced, the whole userland including a parent.
+  int64 total_bytes = 10;
 }
 
 message VolumeReport {
@@ -336,6 +340,18 @@ message RuntimeVersion {
   bytes setup_commands_json = 10;
   bytes smoke_tests_json = 11;
   string built_by = 12;
+  // freebsd_release is the base release, or the parent's for a child.
+  // Empty means the building host's own release.
+  string freebsd_release = 13;
+  // has_parent tells a waiting child from a base. Both can have a release
+  // and no parent snapshot.
+  bool has_parent = 14;
+  // parent_version is the runtime version to clone. Empty when it is not ready.
+  string parent_version = 15;
+  // parent_snapshot is that version's snapshot, without the runner's ZFS prefix.
+  string parent_snapshot = 16;
+  // service_user is the login for UID 1000. Empty means svc.
+  string service_user = 17;
 }
 
 message Release {

@@ -101,6 +101,8 @@ func runtimeProto(rt api.RuntimeVersion) (*runnerv1.RuntimeVersion, error) {
 	return &runnerv1.RuntimeVersion{
 		Id: rt.ID, Runtime: rt.Runtime, Version: version, Status: status,
 		DefinitionHash: rt.DefinitionHash, Snapshot: rt.Snapshot, BuiltBy: rt.BuiltBy,
+		FreebsdRelease: rt.FreeBSDRelease, HasParent: rt.HasParent, ParentVersion: rt.ParentVersion,
+		ParentSnapshot: rt.ParentSnapshot, ServiceUser: rt.ServiceUser,
 		BasePackagesJson:  append([]byte(nil), rt.BasePackages...),
 		PackagesJson:      append([]byte(nil), rt.Packages...),
 		FilesJson:         append([]byte(nil), rt.Files...),
@@ -216,7 +218,8 @@ func releaseReportFromProto(r *runnerv1.ReleaseReport) (api.ReleaseStatus, error
 func runtimeReportFromProto(r *runnerv1.RuntimeReport) (RuntimeVersionStatus, error) {
 	out := RuntimeVersionStatus{
 		FreeBSDVersion: r.GetFreebsdVersion(), OSVersion: int(r.GetOsVersion()),
-		Packages: append([]string(nil), r.GetPackages()...), SizeBytes: r.GetSizeBytes(), Destroyed: r.GetDestroyed(),
+		Packages: append([]string(nil), r.GetPackages()...), SizeBytes: r.GetSizeBytes(), TotalBytes: r.GetTotalBytes(),
+		ParentVersion: r.GetParentVersion(), Destroyed: r.GetDestroyed(),
 	}
 	if len(r.GetAuditJson()) > 0 {
 		var audit map[string]any

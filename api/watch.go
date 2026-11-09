@@ -179,6 +179,18 @@ type RuntimeVersion struct {
 	SmokeTests     json.RawMessage `json:"smoke_tests"`
 	// The runner that built it. Only that runner reports the dataset destroyed.
 	BuiltBy string `json:"built_by,omitempty"`
+	// FreeBSDRelease is the base release this version installs, or its parent's.
+	// Empty means the building host's own release.
+	FreeBSDRelease string `json:"freebsd_release,omitempty"`
+	// HasParent is set when this version clones another runtime's template.
+	// A base also has a release and no parent snapshot, so this bit tells them apart.
+	HasParent bool `json:"has_parent,omitempty"`
+	// ParentVersion is the runtime version to clone. Empty when the parent is not ready yet.
+	ParentVersion string `json:"parent_version,omitempty"`
+	// ParentSnapshot is that version's snapshot, without the runner's ZFS prefix.
+	ParentSnapshot string `json:"parent_snapshot,omitempty"`
+	// ServiceUser is the login for UID 1000. Empty means svc.
+	ServiceUser string `json:"service_user,omitempty"`
 }
 
 // Release is a deploy assigned to this runner to check out.
