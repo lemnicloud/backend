@@ -56,6 +56,40 @@ func repoDrops(t *testing.T, app core.App, runnerID string) []api.ServiceDrop {
 	return s.ServiceDrops
 }
 
+func TestSnapshotDropsUnusedCheckouts(t *testing.T) {
+	app := newApp(t)
+	svc, current, runner := deployFixture(t, app, 1)
+	if err := setRelease(app, svc.Id, current); err != nil {
+		t.Fatal(err)
+	}
+	current.Set("dataset", "keep")
+	current.Set("tree", current.Id)
+	if err := app.Save(current); err != nil {
+		t.Fatal(err)
+	}
+	old := mustCreate(t, app, "releases", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "version": 2, "status": "ready", "runner": runner.Id, "dataset": "keep"})
+	old.Set("tree", old.Id)
+	if err := app.Save(old); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := snapshot(app, runner.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, d := range snap.Drops {
+		if d.ID == old.Id {
+			found = true
+		}
+		if d.ID == current.Id {
+			t.Fatal("the running checkout was dropped")
+		}
+	}
+	if !found {
+		t.Fatalf("old checkout not dropped: %+v", snap.Drops)
+	}
+}
+
 func TestRepoSweep(t *testing.T) {
 	svc, runner, report, app := sweepFixture(t)
 	ns := svc.GetString("namespace")

@@ -209,6 +209,26 @@ func releaseTree(rel *core.Record) string {
 	return rel.Id
 }
 
+// retireRunnerCheckouts marks this runner's finished checkouts that nothing mounts.
+func retireRunnerCheckouts(app core.App, runnerID string) error {
+	rels, err := app.FindRecordsByFilter("releases", "runner = {:r} && dataset = 'keep' && status = 'ready'", "", 0, 0, dbx.Params{"r": runnerID})
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, rel := range rels {
+		id := rel.GetString("service")
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if err := retireReleaseDatasets(app, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // retireReleaseDatasets marks checkouts nothing mounts any more for destruction.
 // The current tree, a cell's tree, and a checkout still being prepared stay.
 func retireReleaseDatasets(app core.App, serviceID string) error {

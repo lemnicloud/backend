@@ -323,6 +323,11 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 // fillRepoState tells the runner which repository datasets it holds, which caps to set,
 // and which release datasets to destroy.
 func fillRepoState(tx core.App, s *api.WatchResponse, runnerID string) error {
+	// A checkout nothing mounts is destroyed once it is no longer the current release.
+	// Doing it here retries a retirement that was missed when its cell was removed.
+	if err := retireRunnerCheckouts(tx, runnerID); err != nil {
+		return err
+	}
 	type info struct {
 		ns   string
 		tree string
