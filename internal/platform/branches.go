@@ -284,6 +284,68 @@ type branchVolume struct {
 var branchCopiedFields = []string{"namespace", "type", "git_secret", "root_dir", "runtime", "entrypoint",
 	"build_script", "port", "tier", "edge_configs"}
 
+// resetRepository empties the family's Git store. The runner downloads the current
+// branches again. A branch resets the same store as its parent. Running cells are left alone.
+func (p *Platform) resetRepository(e *core.RequestEvent) error {
+	svc, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
+	if err != nil {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	root := familyRoot(e.App, svc)
+	url, err := sealedValue(e.App, root, "repo_url")
+	if err != nil {
+		return err
+	}
+	if url == "" {
+		return e.BadRequestError("Only a service built from a repository can be reset.", nil)
+	}
+	root.Set("git_generation", root.GetInt("git_generation")+1)
+	if err := e.App.Save(root); err != nil {
+		return err
+	}
+	return e.NoContent(204)
+}
+
+// applyGitGeneration records the generation a runner has fetched for a family's Git store.
+// A generation the service did not ask for is ignored.
+func applyGitGeneration(app core.App, runnerID, serviceID string, generation int64) error {
+	if generation <= 0 {
+		return nil
+	}
+	root, err := app.FindRecordById("services", serviceID)
+	if err != nil {
+		return apis.NewNotFoundError("Not found.", nil)
+	}
+	root = familyRoot(app, root)
+	members, err := familyMembers(app, root.Id)
+	if err != nil {
+		return err
+	}
+	held := false
+	for _, m := range members {
+		rels, err := app.FindRecordsByFilter("releases", "runner = {:r} && service = {:s}", "", 1, 0, dbx.Params{"r": runnerID, "s": m.Id})
+		if err != nil {
+			return err
+		}
+		if len(rels) > 0 {
+			held = true
+			break
+		}
+	}
+	if !held {
+		return apis.NewNotFoundError("Not found.", nil)
+	}
+	if generation > int64(root.GetInt("git_generation")) || generation <= int64(root.GetInt("git_cloned_generation")) {
+		return nil
+	}
+	root.Set("git_cloned_generation", generation)
+	return app.Save(root)
+}
+
 // clearBuildCache increments the family parent's cache generation. The next build
 // recreates the cache. A branch clears the same cache as its parent.
 func (p *Platform) clearBuildCache(e *core.RequestEvent) error {

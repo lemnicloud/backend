@@ -103,6 +103,23 @@ type Repo struct {
 	// GitStore is the service whose Git store and build cache this service uses.
 	// Empty when that's the service itself.
 	GitStore string `json:"git_store,omitempty"`
+	// GitGeneration is the generation the family's Git store should be at.
+	// 0 means it has never been reset.
+	GitGeneration int64 `json:"git_generation,omitempty"`
+	// RepoURL and the Git secret are set only while this generation still needs a fetch.
+	RepoURL     string   `json:"repo_url,omitempty"`
+	GitUsername string   `json:"git_username,omitempty"`
+	GitPassword string   `json:"git_password,omitempty"`
+	GitSSHKey   string   `json:"git_ssh_key,omitempty"`
+	FetchRefs   []string `json:"fetch_refs,omitempty"`
+}
+
+// GitStoreService is the service whose Git object store this repo uses.
+func (r Repo) GitStoreService() string {
+	if r.GitStore != "" {
+		return r.GitStore
+	}
+	return r.ServiceID
 }
 
 // RepoDrop is a release dataset the runner should destroy, then report gone.
@@ -319,4 +336,9 @@ type ReleaseStatus struct {
 	// repository has as neither a branch nor a tag.
 	RefsChecked bool     `json:"refs_checked,omitempty"`
 	MissingRefs []string `json:"missing_refs,omitempty"`
+}
+
+// GitStatus is a runner reporting that it has replaced a service's Git store.
+type GitStatus struct {
+	Generation int64 `json:"generation"`
 }

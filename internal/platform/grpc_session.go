@@ -387,6 +387,9 @@ func (s *runnerServer) applyReport(ctx context.Context, runner *core.Record, rep
 		}
 		return applyRuntimeVersionStatus(ctx, s.p.app, runner.Id, rec, body)
 	}
+	if git := rep.GetGit(); git != nil {
+		return applyGitGeneration(s.p.app, runner.Id, git.GetServiceId(), git.GetGeneration())
+	}
 	if vol := rep.GetVolume(); vol != nil {
 		rec, err := recordOwnedBy(s.p.app, runner.Id, "volumes", vol.GetVolumeId(), "runner")
 		if err != nil {

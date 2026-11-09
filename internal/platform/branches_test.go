@@ -516,3 +516,48 @@ func TestServiceNameLimits(t *testing.T) {
 		t.Fatalf("hostname: %q %q %v", name, slug, ok)
 	}
 }
+
+func TestResetRepository(t *testing.T) {
+	f := newBranchFixture(t)
+	b := branchFromResult(t, f.app, f.create(t, `{"name":"hello-staging","ref":"staging"}`))
+	if _, err := newUser(t, f.app, "outsider"); err != nil {
+		t.Fatal(err)
+	}
+	out := jsonRequest(t, f.base, "POST", "/api/services/"+f.parent.Id+"/repo/reset", userToken(t, f.app, "outsider"), "")
+	if out.status != 404 {
+		t.Fatalf("outsider: %d %s", out.status, out.body)
+	}
+	reset := jsonRequest(t, f.base, "POST", "/api/services/"+b.Id+"/repo/reset", f.token, "")
+	if reset.status != 204 {
+		t.Fatalf("reset from a branch: %d %s", reset.status, reset.body)
+	}
+	parent, _ := f.app.FindRecordById("services", f.parent.Id)
+	if parent.GetInt("git_generation") != 1 || parent.GetInt("git_cloned_generation") != 0 {
+		t.Fatalf("generation = %d, cloned = %d", parent.GetInt("git_generation"), parent.GetInt("git_cloned_generation"))
+	}
+	if b, _ := f.app.FindRecordById("services", b.Id); b.GetInt("git_generation") != 0 {
+		t.Fatal("a branch stored its own generation")
+	}
+	if err := applyGitGeneration(f.app, f.runner.Id, f.parent.Id, 9); err != nil {
+		t.Fatal(err)
+	}
+	parent, _ = f.app.FindRecordById("services", f.parent.Id)
+	if parent.GetInt("git_cloned_generation") != 0 {
+		t.Fatalf("a generation the service did not ask for was stored: %d", parent.GetInt("git_cloned_generation"))
+	}
+	if err := applyGitGeneration(f.app, f.runner.Id, f.parent.Id, 1); err != nil {
+		t.Fatal(err)
+	}
+	parent, _ = f.app.FindRecordById("services", f.parent.Id)
+	if parent.GetInt("git_cloned_generation") != 1 {
+		t.Fatalf("cloned = %d", parent.GetInt("git_cloned_generation"))
+	}
+	patched := jsonRequest(t, f.base, "PATCH", "/api/collections/services/records/"+f.parent.Id, f.token, `{"git_generation":4,"git_cloned_generation":4}`)
+	if patched.status != 200 {
+		t.Fatalf("update: %d %s", patched.status, patched.body)
+	}
+	parent, _ = f.app.FindRecordById("services", f.parent.Id)
+	if parent.GetInt("git_generation") != 1 || parent.GetInt("git_cloned_generation") != 1 {
+		t.Fatalf("update stored generation %d cloned %d", parent.GetInt("git_generation"), parent.GetInt("git_cloned_generation"))
+	}
+}

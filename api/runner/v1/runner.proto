@@ -223,6 +223,7 @@ message StatusReport {
     ReleaseReport release = 4;
     RuntimeReport runtime = 5;
     VolumeReport volume = 6;
+    GitReport git = 7;
   }
 }
 
@@ -268,6 +269,12 @@ message RuntimeReport {
   string parent_version = 9;
   // total_bytes is zfs referenced, the whole userland including a parent.
   int64 total_bytes = 10;
+}
+
+message GitReport {
+  // service_id is the service whose Git store was replaced, the parent for a family.
+  string service_id = 1;
+  int64 generation = 2;
 }
 
 message VolumeReport {
@@ -463,6 +470,17 @@ message Repo {
   // git_store_service_id is the service whose Git store and build cache this service uses.
   // Empty when that's the service itself.
   string git_store_service_id = 5;
+  // git_generation is the family's desired store generation. 0 means it has never been reset.
+  int64 git_generation = 6;
+  // Set only while a reset still needs to be fetched. Absent once the runner has reported
+  // this generation.
+  string repo_url = 7;
+  string git_username = 8;
+  string git_password = 9;
+  string git_ssh_key = 10;
+  // fetch_refs are the branches and tags the family deploys. The reset downloads one commit
+  // of each.
+  repeated string fetch_refs = 11;
 }
 
 message RepoDrop {

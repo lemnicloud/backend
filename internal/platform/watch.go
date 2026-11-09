@@ -386,6 +386,9 @@ func fillRepoState(tx core.App, s *api.WatchResponse, runnerID string) error {
 		if rec, err := tx.FindRecordById("services", id); err == nil && rec.GetString("parent") != "" {
 			repo.GitStore = rec.GetString("parent")
 		}
+		if err := attachGitReset(tx, &repo); err != nil {
+			return err
+		}
 		s.Repos = append(s.Repos, repo)
 		if svc.ns == "" || seen[svc.ns] {
 			continue
@@ -397,6 +400,42 @@ func fillRepoState(tx core.App, s *api.WatchResponse, runnerID string) error {
 		}
 		s.Quotas = append(s.Quotas, api.NamespaceQuota{NamespaceID: ns.Id, Bytes: repoQuotaBytes(namespaceLimits(tx, ns).RepoQuotaMB)})
 	}
+	return nil
+}
+
+// attachGitReset tells the runner which generation the family's Git store should be at.
+// The URL and secret travel only until a runner reports that generation fetched.
+func attachGitReset(tx core.App, repo *api.Repo) error {
+	if repo.Application {
+		return nil
+	}
+	rec, err := tx.FindRecordById("services", repo.ServiceID)
+	if err != nil {
+		return nil
+	}
+	root := familyRoot(tx, rec)
+	url, err := sealedValue(tx, root, "repo_url")
+	if err != nil {
+		return err
+	}
+	if url == "" {
+		return nil
+	}
+	repo.GitGeneration = int64(root.GetInt("git_generation"))
+	if repo.GitGeneration <= int64(root.GetInt("git_cloned_generation")) {
+		return nil
+	}
+	repo.RepoURL = url
+	var release api.Release
+	if err := gitCredentials(tx, root, &release); err != nil {
+		return err
+	}
+	repo.GitUsername, repo.GitPassword, repo.GitSSHKey = release.GitUsername, release.GitPassword, release.GitSSHKey
+	family, err := familyMembers(tx, root.Id)
+	if err != nil {
+		return err
+	}
+	repo.FetchRefs = watchRefs(family)
 	return nil
 }
 
