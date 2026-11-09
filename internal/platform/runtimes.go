@@ -172,7 +172,7 @@ func validateRuntime(app core.App, r *core.Record) error {
 }
 
 // validateRuntimeKind checks bases, children, and the service account name.
-// A base is FreeBSD, its files, and an optional login for UID 1000. A child clones a base.
+// A base is FreeBSD, its ports packages, its files, and an optional login for UID 1000. A child clones a base.
 func validateRuntimeKind(app core.App, r *core.Record) error {
 	if !r.IsNew() && r.GetBool("base") != r.Original().GetBool("base") {
 		return validation.Errors{"base": validation.NewError("validation_immutable", "A runtime is a base from the start, or not at all.")}
@@ -247,7 +247,7 @@ func validateRuntimeKind(app core.App, r *core.Record) error {
 // baseExtraField is the first field a base is not allowed to set.
 func baseExtraField(r *core.Record) string {
 	for _, f := range []string{
-		"packages", "setup_commands", "smoke_tests", "envs", "required_envs",
+		"setup_commands", "smoke_tests", "envs", "required_envs",
 	} {
 		if !fieldBlank(r, f) {
 			return f

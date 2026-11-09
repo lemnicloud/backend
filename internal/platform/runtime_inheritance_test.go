@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
@@ -57,9 +58,26 @@ func TestRuntimeInheritance(t *testing.T) {
 	}
 
 	base, _ = app.FindRecordById("runtimes", base.Id)
+	baseHash := base.GetString("definition_hash")
 	base.Set("packages", []string{"node24"})
+	if err := app.Save(base); err != nil {
+		t.Fatal(err)
+	}
+	base, _ = app.FindRecordById("runtimes", base.Id)
+	if base.GetString("definition_hash") == baseHash {
+		t.Fatal("ports packages on a base did not change the definition hash")
+	}
+	extra, _ := app.FindAllRecords("runtime_versions", dbx.HashExp{"runtime": base.Id})
+	for _, v := range extra {
+		if v.GetInt("version") > 1 {
+			if err := app.Delete(v); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	base.Set("setup_commands", []string{"true"})
 	if err := app.Save(base); err == nil || !strings.Contains(err.Error(), "Leave this empty") {
-		t.Fatalf("base accepted ports packages: %v", err)
+		t.Fatalf("base accepted setup commands: %v", err)
 	}
 	mustCreate(t, app, "runtimes", map[string]any{
 		"name": "basefiles", "base": true, "freebsd_release": "15.1",
