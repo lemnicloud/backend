@@ -1500,7 +1500,9 @@ type RepoDisk struct {
 	// Every service dataset the runner holds in this namespace, whatever the snapshot lists.
 	Datasets []string `protobuf:"bytes,3,rep,name=datasets,proto3" json:"datasets,omitempty"`
 	// The runner holds volumes/<namespace>, even with nothing in it.
-	VolumeRoot    bool `protobuf:"varint,4,opt,name=volume_root,json=volumeRoot,proto3" json:"volume_root,omitempty"`
+	VolumeRoot bool `protobuf:"varint,4,opt,name=volume_root,json=volumeRoot,proto3" json:"volume_root,omitempty"`
+	// caches is zfs used of each family's cache dataset, keyed by the service that holds it.
+	Caches        map[string]int64 `protobuf:"bytes,5,rep,name=caches,proto3" json:"caches,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1561,6 +1563,13 @@ func (x *RepoDisk) GetVolumeRoot() bool {
 		return x.VolumeRoot
 	}
 	return false
+}
+
+func (x *RepoDisk) GetCaches() map[string]int64 {
+	if x != nil {
+		return x.Caches
+	}
+	return nil
 }
 
 type StatusReport struct {
@@ -2746,9 +2755,12 @@ type Release struct {
 	GitStoreServiceId string `protobuf:"bytes,21,opt,name=git_store_service_id,json=gitStoreServiceId,proto3" json:"git_store_service_id,omitempty"`
 	// Refs whose presence the runner reports after fetching: every branch the store's family
 	// deploys.
-	WatchRefs     []string `protobuf:"bytes,22,rep,name=watch_refs,json=watchRefs,proto3" json:"watch_refs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	WatchRefs []string `protobuf:"bytes,22,rep,name=watch_refs,json=watchRefs,proto3" json:"watch_refs,omitempty"`
+	// build_cache_generation is the family parent's generation when this release was created.
+	// A missing value means 0.
+	BuildCacheGeneration int64 `protobuf:"varint,23,opt,name=build_cache_generation,json=buildCacheGeneration,proto3" json:"build_cache_generation,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *Release) Reset() {
@@ -2933,6 +2945,13 @@ func (x *Release) GetWatchRefs() []string {
 		return x.WatchRefs
 	}
 	return nil
+}
+
+func (x *Release) GetBuildCacheGeneration() int64 {
+	if x != nil {
+		return x.BuildCacheGeneration
+	}
+	return 0
 }
 
 type Cell struct {
@@ -3519,13 +3538,16 @@ func (x *NamespaceQuota) GetBytes() int64 {
 }
 
 type Repo struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	NamespaceId   string                 `protobuf:"bytes,1,opt,name=namespace_id,json=namespaceId,proto3" json:"namespace_id,omitempty"`
-	ServiceId     string                 `protobuf:"bytes,2,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
-	TreeId        string                 `protobuf:"bytes,3,opt,name=tree_id,json=treeId,proto3" json:"tree_id,omitempty"`
-	Application   bool                   `protobuf:"varint,4,opt,name=application,proto3" json:"application,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	NamespaceId string                 `protobuf:"bytes,1,opt,name=namespace_id,json=namespaceId,proto3" json:"namespace_id,omitempty"`
+	ServiceId   string                 `protobuf:"bytes,2,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
+	TreeId      string                 `protobuf:"bytes,3,opt,name=tree_id,json=treeId,proto3" json:"tree_id,omitempty"`
+	Application bool                   `protobuf:"varint,4,opt,name=application,proto3" json:"application,omitempty"`
+	// git_store_service_id is the service whose Git store and build cache this service uses.
+	// Empty when that's the service itself.
+	GitStoreServiceId string `protobuf:"bytes,5,opt,name=git_store_service_id,json=gitStoreServiceId,proto3" json:"git_store_service_id,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Repo) Reset() {
@@ -3584,6 +3606,13 @@ func (x *Repo) GetApplication() bool {
 		return x.Application
 	}
 	return false
+}
+
+func (x *Repo) GetGitStoreServiceId() string {
+	if x != nil {
+		return x.GitStoreServiceId
+	}
+	return ""
 }
 
 type RepoDrop struct {
@@ -5716,14 +5745,18 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\fby_namespace\x18\x01 \x03(\v20.angelcloud.runner.v1.RepoUsage.ByNamespaceEntryR\vbyNamespace\x1a^\n" +
 	"\x10ByNamespaceEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x124\n" +
-	"\x05value\x18\x02 \x01(\v2\x1e.angelcloud.runner.v1.RepoDiskR\x05value:\x028\x01\"\xe2\x01\n" +
+	"\x05value\x18\x02 \x01(\v2\x1e.angelcloud.runner.v1.RepoDiskR\x05value:\x028\x01\"\xe1\x02\n" +
 	"\bRepoDisk\x12\x12\n" +
 	"\x04used\x18\x01 \x01(\x03R\x04used\x12H\n" +
 	"\bservices\x18\x02 \x03(\v2,.angelcloud.runner.v1.RepoDisk.ServicesEntryR\bservices\x12\x1a\n" +
 	"\bdatasets\x18\x03 \x03(\tR\bdatasets\x12\x1f\n" +
 	"\vvolume_root\x18\x04 \x01(\bR\n" +
-	"volumeRoot\x1a;\n" +
+	"volumeRoot\x12B\n" +
+	"\x06caches\x18\x05 \x03(\v2*.angelcloud.runner.v1.RepoDisk.CachesEntryR\x06caches\x1a;\n" +
 	"\rServicesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1a9\n" +
+	"\vCachesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xda\x02\n" +
 	"\fStatusReport\x12\x1b\n" +
@@ -5839,7 +5872,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"has_parent\x18\x0e \x01(\bR\thasParent\x12%\n" +
 	"\x0eparent_version\x18\x0f \x01(\tR\rparentVersion\x12'\n" +
 	"\x0fparent_snapshot\x18\x10 \x01(\tR\x0eparentSnapshot\x12!\n" +
-	"\fservice_user\x18\x11 \x01(\tR\vserviceUser\"\xf0\x06\n" +
+	"\fservice_user\x18\x11 \x01(\tR\vserviceUser\"\xa6\a\n" +
 	"\aRelease\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -5868,7 +5901,8 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\vgit_ssh_key\x18\x14 \x01(\tR\tgitSshKey\x12/\n" +
 	"\x14git_store_service_id\x18\x15 \x01(\tR\x11gitStoreServiceId\x12\x1d\n" +
 	"\n" +
-	"watch_refs\x18\x16 \x03(\tR\twatchRefs\x1a;\n" +
+	"watch_refs\x18\x16 \x03(\tR\twatchRefs\x124\n" +
+	"\x16build_cache_generation\x18\x17 \x01(\x03R\x14buildCacheGeneration\x1a;\n" +
 	"\rBuildEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x93\x06\n" +
@@ -5935,13 +5969,14 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x0eNamespaceQuota\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12\x19\n" +
 	"\x05bytes\x18\x02 \x01(\x03H\x00R\x05bytes\x88\x01\x01B\b\n" +
-	"\x06_bytes\"\x83\x01\n" +
+	"\x06_bytes\"\xb4\x01\n" +
 	"\x04Repo\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12\x1d\n" +
 	"\n" +
 	"service_id\x18\x02 \x01(\tR\tserviceId\x12\x17\n" +
 	"\atree_id\x18\x03 \x01(\tR\x06treeId\x12 \n" +
-	"\vapplication\x18\x04 \x01(\bR\vapplication\"\\\n" +
+	"\vapplication\x18\x04 \x01(\bR\vapplication\x12/\n" +
+	"\x14git_store_service_id\x18\x05 \x01(\tR\x11gitStoreServiceId\"\\\n" +
 	"\bRepoDrop\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
 	"\fnamespace_id\x18\x02 \x01(\tR\vnamespaceId\x12\x1d\n" +
@@ -6206,7 +6241,7 @@ func file_api_runner_v1_runner_proto_rawDescGZIP() []byte {
 }
 
 var file_api_runner_v1_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_api_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 65)
+var file_api_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 66)
 var file_api_runner_v1_runner_proto_goTypes = []any{
 	(ProtocolVersion)(0),         // 0: angelcloud.runner.v1.ProtocolVersion
 	(Capability)(0),              // 1: angelcloud.runner.v1.Capability
@@ -6278,10 +6313,11 @@ var file_api_runner_v1_runner_proto_goTypes = []any{
 	(*GitProbeResult)(nil),       // 67: angelcloud.runner.v1.GitProbeResult
 	nil,                          // 68: angelcloud.runner.v1.RepoUsage.ByNamespaceEntry
 	nil,                          // 69: angelcloud.runner.v1.RepoDisk.ServicesEntry
-	nil,                          // 70: angelcloud.runner.v1.Snapshot.ConfigEntry
-	nil,                          // 71: angelcloud.runner.v1.Release.BuildEnvEntry
-	nil,                          // 72: angelcloud.runner.v1.Cell.EnvEntry
-	nil,                          // 73: angelcloud.runner.v1.NetworkDNS.RecordsEntry
+	nil,                          // 70: angelcloud.runner.v1.RepoDisk.CachesEntry
+	nil,                          // 71: angelcloud.runner.v1.Snapshot.ConfigEntry
+	nil,                          // 72: angelcloud.runner.v1.Release.BuildEnvEntry
+	nil,                          // 73: angelcloud.runner.v1.Cell.EnvEntry
+	nil,                          // 74: angelcloud.runner.v1.NetworkDNS.RecordsEntry
 }
 var file_api_runner_v1_runner_proto_depIdxs = []int32{
 	15, // 0: angelcloud.runner.v1.RunnerToBackend.hello:type_name -> angelcloud.runner.v1.Hello
@@ -6303,75 +6339,76 @@ var file_api_runner_v1_runner_proto_depIdxs = []int32{
 	19, // 16: angelcloud.runner.v1.Heartbeat.repo_usage:type_name -> angelcloud.runner.v1.RepoUsage
 	68, // 17: angelcloud.runner.v1.RepoUsage.by_namespace:type_name -> angelcloud.runner.v1.RepoUsage.ByNamespaceEntry
 	69, // 18: angelcloud.runner.v1.RepoDisk.services:type_name -> angelcloud.runner.v1.RepoDisk.ServicesEntry
-	23, // 19: angelcloud.runner.v1.StatusReport.cell:type_name -> angelcloud.runner.v1.CellReport
-	24, // 20: angelcloud.runner.v1.StatusReport.release:type_name -> angelcloud.runner.v1.ReleaseReport
-	25, // 21: angelcloud.runner.v1.StatusReport.runtime:type_name -> angelcloud.runner.v1.RuntimeReport
-	26, // 22: angelcloud.runner.v1.StatusReport.volume:type_name -> angelcloud.runner.v1.VolumeReport
-	2,  // 23: angelcloud.runner.v1.ReportAck.reason:type_name -> angelcloud.runner.v1.ErrorReason
-	3,  // 24: angelcloud.runner.v1.CellReport.actual_state:type_name -> angelcloud.runner.v1.CellState
-	4,  // 25: angelcloud.runner.v1.ReleaseReport.status:type_name -> angelcloud.runner.v1.ReleaseState
-	5,  // 26: angelcloud.runner.v1.RuntimeReport.status:type_name -> angelcloud.runner.v1.RuntimeState
-	6,  // 27: angelcloud.runner.v1.VolumeReport.status:type_name -> angelcloud.runner.v1.VolumeState
-	31, // 28: angelcloud.runner.v1.Snapshot.runner:type_name -> angelcloud.runner.v1.RunnerIdentity
-	70, // 29: angelcloud.runner.v1.Snapshot.config:type_name -> angelcloud.runner.v1.Snapshot.ConfigEntry
-	32, // 30: angelcloud.runner.v1.Snapshot.runtimes:type_name -> angelcloud.runner.v1.RuntimeVersion
-	33, // 31: angelcloud.runner.v1.Snapshot.releases:type_name -> angelcloud.runner.v1.Release
-	34, // 32: angelcloud.runner.v1.Snapshot.cells:type_name -> angelcloud.runner.v1.Cell
-	37, // 33: angelcloud.runner.v1.Snapshot.networks:type_name -> angelcloud.runner.v1.NetworkDNS
-	39, // 34: angelcloud.runner.v1.Snapshot.volumes:type_name -> angelcloud.runner.v1.Volume
-	40, // 35: angelcloud.runner.v1.Snapshot.quotas:type_name -> angelcloud.runner.v1.NamespaceQuota
-	41, // 36: angelcloud.runner.v1.Snapshot.repos:type_name -> angelcloud.runner.v1.Repo
-	42, // 37: angelcloud.runner.v1.Snapshot.drops:type_name -> angelcloud.runner.v1.RepoDrop
-	29, // 38: angelcloud.runner.v1.Snapshot.namespace_keys:type_name -> angelcloud.runner.v1.NamespaceKey
-	28, // 39: angelcloud.runner.v1.Snapshot.service_drops:type_name -> angelcloud.runner.v1.ServiceDrop
-	5,  // 40: angelcloud.runner.v1.RuntimeVersion.status:type_name -> angelcloud.runner.v1.RuntimeState
-	4,  // 41: angelcloud.runner.v1.Release.status:type_name -> angelcloud.runner.v1.ReleaseState
-	71, // 42: angelcloud.runner.v1.Release.build_env:type_name -> angelcloud.runner.v1.Release.BuildEnvEntry
-	3,  // 43: angelcloud.runner.v1.Cell.desired_state:type_name -> angelcloud.runner.v1.CellState
-	35, // 44: angelcloud.runner.v1.Cell.network:type_name -> angelcloud.runner.v1.CellNetwork
-	36, // 45: angelcloud.runner.v1.Cell.volumes:type_name -> angelcloud.runner.v1.CellVolume
-	72, // 46: angelcloud.runner.v1.Cell.env:type_name -> angelcloud.runner.v1.Cell.EnvEntry
-	73, // 47: angelcloud.runner.v1.NetworkDNS.records:type_name -> angelcloud.runner.v1.NetworkDNS.RecordsEntry
-	7,  // 48: angelcloud.runner.v1.FileOperation.op:type_name -> angelcloud.runner.v1.FileOp
-	44, // 49: angelcloud.runner.v1.FileOperation.parts:type_name -> angelcloud.runner.v1.FilePart
-	2,  // 50: angelcloud.runner.v1.FileResult.reason:type_name -> angelcloud.runner.v1.ErrorReason
-	46, // 51: angelcloud.runner.v1.FileResult.entries:type_name -> angelcloud.runner.v1.FileEntryResult
-	44, // 52: angelcloud.runner.v1.FileResult.parts:type_name -> angelcloud.runner.v1.FilePart
-	52, // 53: angelcloud.runner.v1.TransferRunner.attach:type_name -> angelcloud.runner.v1.TransferAttach
-	54, // 54: angelcloud.runner.v1.TransferRunner.chunk:type_name -> angelcloud.runner.v1.TransferChunk
-	55, // 55: angelcloud.runner.v1.TransferRunner.end:type_name -> angelcloud.runner.v1.TransferEnd
-	56, // 56: angelcloud.runner.v1.TransferRunner.result:type_name -> angelcloud.runner.v1.TransferResult
-	50, // 57: angelcloud.runner.v1.TransferRunner.header:type_name -> angelcloud.runner.v1.TransferHeader
-	53, // 58: angelcloud.runner.v1.TransferBackend.attached:type_name -> angelcloud.runner.v1.TransferAttached
-	54, // 59: angelcloud.runner.v1.TransferBackend.chunk:type_name -> angelcloud.runner.v1.TransferChunk
-	55, // 60: angelcloud.runner.v1.TransferBackend.end:type_name -> angelcloud.runner.v1.TransferEnd
-	56, // 61: angelcloud.runner.v1.TransferBackend.result:type_name -> angelcloud.runner.v1.TransferResult
-	8,  // 62: angelcloud.runner.v1.TransferAttach.direction:type_name -> angelcloud.runner.v1.TransferDirection
-	2,  // 63: angelcloud.runner.v1.TransferResult.reason:type_name -> angelcloud.runner.v1.ErrorReason
-	59, // 64: angelcloud.runner.v1.ShellRunner.attach:type_name -> angelcloud.runner.v1.ShellAttach
-	62, // 65: angelcloud.runner.v1.ShellRunner.stdout:type_name -> angelcloud.runner.v1.ShellStdout
-	64, // 66: angelcloud.runner.v1.ShellRunner.exit:type_name -> angelcloud.runner.v1.ShellExit
-	65, // 67: angelcloud.runner.v1.ShellRunner.start_error:type_name -> angelcloud.runner.v1.ShellStartError
-	60, // 68: angelcloud.runner.v1.ShellBackend.attached:type_name -> angelcloud.runner.v1.ShellAttached
-	61, // 69: angelcloud.runner.v1.ShellBackend.stdin:type_name -> angelcloud.runner.v1.ShellStdin
-	63, // 70: angelcloud.runner.v1.ShellBackend.resize:type_name -> angelcloud.runner.v1.ShellResize
-	20, // 71: angelcloud.runner.v1.RepoUsage.ByNamespaceEntry.value:type_name -> angelcloud.runner.v1.RepoDisk
-	38, // 72: angelcloud.runner.v1.NetworkDNS.RecordsEntry.value:type_name -> angelcloud.runner.v1.AddressList
-	9,  // 73: angelcloud.runner.v1.Runner.Enroll:input_type -> angelcloud.runner.v1.EnrollRequest
-	11, // 74: angelcloud.runner.v1.Runner.Authenticate:input_type -> angelcloud.runner.v1.AuthenticateRequest
-	13, // 75: angelcloud.runner.v1.Runner.Connect:input_type -> angelcloud.runner.v1.RunnerToBackend
-	49, // 76: angelcloud.runner.v1.Runner.Transfer:input_type -> angelcloud.runner.v1.TransferRunner
-	57, // 77: angelcloud.runner.v1.Runner.Shell:input_type -> angelcloud.runner.v1.ShellRunner
-	10, // 78: angelcloud.runner.v1.Runner.Enroll:output_type -> angelcloud.runner.v1.EnrollResponse
-	12, // 79: angelcloud.runner.v1.Runner.Authenticate:output_type -> angelcloud.runner.v1.AuthenticateResponse
-	14, // 80: angelcloud.runner.v1.Runner.Connect:output_type -> angelcloud.runner.v1.BackendToRunner
-	51, // 81: angelcloud.runner.v1.Runner.Transfer:output_type -> angelcloud.runner.v1.TransferBackend
-	58, // 82: angelcloud.runner.v1.Runner.Shell:output_type -> angelcloud.runner.v1.ShellBackend
-	78, // [78:83] is the sub-list for method output_type
-	73, // [73:78] is the sub-list for method input_type
-	73, // [73:73] is the sub-list for extension type_name
-	73, // [73:73] is the sub-list for extension extendee
-	0,  // [0:73] is the sub-list for field type_name
+	70, // 19: angelcloud.runner.v1.RepoDisk.caches:type_name -> angelcloud.runner.v1.RepoDisk.CachesEntry
+	23, // 20: angelcloud.runner.v1.StatusReport.cell:type_name -> angelcloud.runner.v1.CellReport
+	24, // 21: angelcloud.runner.v1.StatusReport.release:type_name -> angelcloud.runner.v1.ReleaseReport
+	25, // 22: angelcloud.runner.v1.StatusReport.runtime:type_name -> angelcloud.runner.v1.RuntimeReport
+	26, // 23: angelcloud.runner.v1.StatusReport.volume:type_name -> angelcloud.runner.v1.VolumeReport
+	2,  // 24: angelcloud.runner.v1.ReportAck.reason:type_name -> angelcloud.runner.v1.ErrorReason
+	3,  // 25: angelcloud.runner.v1.CellReport.actual_state:type_name -> angelcloud.runner.v1.CellState
+	4,  // 26: angelcloud.runner.v1.ReleaseReport.status:type_name -> angelcloud.runner.v1.ReleaseState
+	5,  // 27: angelcloud.runner.v1.RuntimeReport.status:type_name -> angelcloud.runner.v1.RuntimeState
+	6,  // 28: angelcloud.runner.v1.VolumeReport.status:type_name -> angelcloud.runner.v1.VolumeState
+	31, // 29: angelcloud.runner.v1.Snapshot.runner:type_name -> angelcloud.runner.v1.RunnerIdentity
+	71, // 30: angelcloud.runner.v1.Snapshot.config:type_name -> angelcloud.runner.v1.Snapshot.ConfigEntry
+	32, // 31: angelcloud.runner.v1.Snapshot.runtimes:type_name -> angelcloud.runner.v1.RuntimeVersion
+	33, // 32: angelcloud.runner.v1.Snapshot.releases:type_name -> angelcloud.runner.v1.Release
+	34, // 33: angelcloud.runner.v1.Snapshot.cells:type_name -> angelcloud.runner.v1.Cell
+	37, // 34: angelcloud.runner.v1.Snapshot.networks:type_name -> angelcloud.runner.v1.NetworkDNS
+	39, // 35: angelcloud.runner.v1.Snapshot.volumes:type_name -> angelcloud.runner.v1.Volume
+	40, // 36: angelcloud.runner.v1.Snapshot.quotas:type_name -> angelcloud.runner.v1.NamespaceQuota
+	41, // 37: angelcloud.runner.v1.Snapshot.repos:type_name -> angelcloud.runner.v1.Repo
+	42, // 38: angelcloud.runner.v1.Snapshot.drops:type_name -> angelcloud.runner.v1.RepoDrop
+	29, // 39: angelcloud.runner.v1.Snapshot.namespace_keys:type_name -> angelcloud.runner.v1.NamespaceKey
+	28, // 40: angelcloud.runner.v1.Snapshot.service_drops:type_name -> angelcloud.runner.v1.ServiceDrop
+	5,  // 41: angelcloud.runner.v1.RuntimeVersion.status:type_name -> angelcloud.runner.v1.RuntimeState
+	4,  // 42: angelcloud.runner.v1.Release.status:type_name -> angelcloud.runner.v1.ReleaseState
+	72, // 43: angelcloud.runner.v1.Release.build_env:type_name -> angelcloud.runner.v1.Release.BuildEnvEntry
+	3,  // 44: angelcloud.runner.v1.Cell.desired_state:type_name -> angelcloud.runner.v1.CellState
+	35, // 45: angelcloud.runner.v1.Cell.network:type_name -> angelcloud.runner.v1.CellNetwork
+	36, // 46: angelcloud.runner.v1.Cell.volumes:type_name -> angelcloud.runner.v1.CellVolume
+	73, // 47: angelcloud.runner.v1.Cell.env:type_name -> angelcloud.runner.v1.Cell.EnvEntry
+	74, // 48: angelcloud.runner.v1.NetworkDNS.records:type_name -> angelcloud.runner.v1.NetworkDNS.RecordsEntry
+	7,  // 49: angelcloud.runner.v1.FileOperation.op:type_name -> angelcloud.runner.v1.FileOp
+	44, // 50: angelcloud.runner.v1.FileOperation.parts:type_name -> angelcloud.runner.v1.FilePart
+	2,  // 51: angelcloud.runner.v1.FileResult.reason:type_name -> angelcloud.runner.v1.ErrorReason
+	46, // 52: angelcloud.runner.v1.FileResult.entries:type_name -> angelcloud.runner.v1.FileEntryResult
+	44, // 53: angelcloud.runner.v1.FileResult.parts:type_name -> angelcloud.runner.v1.FilePart
+	52, // 54: angelcloud.runner.v1.TransferRunner.attach:type_name -> angelcloud.runner.v1.TransferAttach
+	54, // 55: angelcloud.runner.v1.TransferRunner.chunk:type_name -> angelcloud.runner.v1.TransferChunk
+	55, // 56: angelcloud.runner.v1.TransferRunner.end:type_name -> angelcloud.runner.v1.TransferEnd
+	56, // 57: angelcloud.runner.v1.TransferRunner.result:type_name -> angelcloud.runner.v1.TransferResult
+	50, // 58: angelcloud.runner.v1.TransferRunner.header:type_name -> angelcloud.runner.v1.TransferHeader
+	53, // 59: angelcloud.runner.v1.TransferBackend.attached:type_name -> angelcloud.runner.v1.TransferAttached
+	54, // 60: angelcloud.runner.v1.TransferBackend.chunk:type_name -> angelcloud.runner.v1.TransferChunk
+	55, // 61: angelcloud.runner.v1.TransferBackend.end:type_name -> angelcloud.runner.v1.TransferEnd
+	56, // 62: angelcloud.runner.v1.TransferBackend.result:type_name -> angelcloud.runner.v1.TransferResult
+	8,  // 63: angelcloud.runner.v1.TransferAttach.direction:type_name -> angelcloud.runner.v1.TransferDirection
+	2,  // 64: angelcloud.runner.v1.TransferResult.reason:type_name -> angelcloud.runner.v1.ErrorReason
+	59, // 65: angelcloud.runner.v1.ShellRunner.attach:type_name -> angelcloud.runner.v1.ShellAttach
+	62, // 66: angelcloud.runner.v1.ShellRunner.stdout:type_name -> angelcloud.runner.v1.ShellStdout
+	64, // 67: angelcloud.runner.v1.ShellRunner.exit:type_name -> angelcloud.runner.v1.ShellExit
+	65, // 68: angelcloud.runner.v1.ShellRunner.start_error:type_name -> angelcloud.runner.v1.ShellStartError
+	60, // 69: angelcloud.runner.v1.ShellBackend.attached:type_name -> angelcloud.runner.v1.ShellAttached
+	61, // 70: angelcloud.runner.v1.ShellBackend.stdin:type_name -> angelcloud.runner.v1.ShellStdin
+	63, // 71: angelcloud.runner.v1.ShellBackend.resize:type_name -> angelcloud.runner.v1.ShellResize
+	20, // 72: angelcloud.runner.v1.RepoUsage.ByNamespaceEntry.value:type_name -> angelcloud.runner.v1.RepoDisk
+	38, // 73: angelcloud.runner.v1.NetworkDNS.RecordsEntry.value:type_name -> angelcloud.runner.v1.AddressList
+	9,  // 74: angelcloud.runner.v1.Runner.Enroll:input_type -> angelcloud.runner.v1.EnrollRequest
+	11, // 75: angelcloud.runner.v1.Runner.Authenticate:input_type -> angelcloud.runner.v1.AuthenticateRequest
+	13, // 76: angelcloud.runner.v1.Runner.Connect:input_type -> angelcloud.runner.v1.RunnerToBackend
+	49, // 77: angelcloud.runner.v1.Runner.Transfer:input_type -> angelcloud.runner.v1.TransferRunner
+	57, // 78: angelcloud.runner.v1.Runner.Shell:input_type -> angelcloud.runner.v1.ShellRunner
+	10, // 79: angelcloud.runner.v1.Runner.Enroll:output_type -> angelcloud.runner.v1.EnrollResponse
+	12, // 80: angelcloud.runner.v1.Runner.Authenticate:output_type -> angelcloud.runner.v1.AuthenticateResponse
+	14, // 81: angelcloud.runner.v1.Runner.Connect:output_type -> angelcloud.runner.v1.BackendToRunner
+	51, // 82: angelcloud.runner.v1.Runner.Transfer:output_type -> angelcloud.runner.v1.TransferBackend
+	58, // 83: angelcloud.runner.v1.Runner.Shell:output_type -> angelcloud.runner.v1.ShellBackend
+	79, // [79:84] is the sub-list for method output_type
+	74, // [74:79] is the sub-list for method input_type
+	74, // [74:74] is the sub-list for extension type_name
+	74, // [74:74] is the sub-list for extension extendee
+	0,  // [0:74] is the sub-list for field type_name
 }
 
 func init() { file_api_runner_v1_runner_proto_init() }
@@ -6435,7 +6472,7 @@ func file_api_runner_v1_runner_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_runner_v1_runner_proto_rawDesc), len(file_api_runner_v1_runner_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   65,
+			NumMessages:   66,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

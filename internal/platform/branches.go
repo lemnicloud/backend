@@ -284,6 +284,25 @@ type branchVolume struct {
 var branchCopiedFields = []string{"namespace", "type", "git_secret", "root_dir", "runtime", "entrypoint",
 	"build_script", "port", "tier", "edge_configs"}
 
+// clearBuildCache increments the family parent's cache generation. The next build
+// recreates the cache. A branch clears the same cache as its parent.
+func (p *Platform) clearBuildCache(e *core.RequestEvent) error {
+	svc, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
+	if err != nil {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	root := familyRoot(e.App, svc)
+	root.Set("build_cache_generation", root.GetInt("build_cache_generation")+1)
+	if err := e.App.Save(root); err != nil {
+		return err
+	}
+	return e.NoContent(204)
+}
+
 // createBranch makes a branch of a service, with its own variables and volumes, and deploys it.
 func (p *Platform) createBranch(e *core.RequestEvent) error {
 	parent, err := e.App.FindRecordById("services", e.Request.PathValue("id"))

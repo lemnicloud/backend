@@ -211,6 +211,8 @@ message RepoDisk {
   repeated string datasets = 3;
   // The runner holds volumes/<namespace>, even with nothing in it.
   bool volume_root = 4;
+  // caches is zfs used of each family's cache dataset, keyed by the service that holds it.
+  map<string, int64> caches = 5;
 }
 
 message StatusReport {
@@ -382,6 +384,9 @@ message Release {
   // Refs whose presence the runner reports after fetching: every branch the store's family
   // deploys.
   repeated string watch_refs = 22;
+  // build_cache_generation is the family parent's generation when this release was created.
+  // A missing value means 0.
+  int64 build_cache_generation = 23;
 }
 
 message Cell {
@@ -455,6 +460,9 @@ message Repo {
   string service_id = 2;
   string tree_id = 3;
   bool application = 4;
+  // git_store_service_id is the service whose Git store and build cache this service uses.
+  // Empty when that's the service itself.
+  string git_store_service_id = 5;
 }
 
 message RepoDrop {

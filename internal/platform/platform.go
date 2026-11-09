@@ -104,6 +104,7 @@ func Register(app core.App) *Platform {
 		p.bindWebhookRoutes(se)
 		se.Router.POST("/api/services/{id}/deploy", requireApproved(p.deploy)).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/branches", requireApproved(p.createBranch)).Bind(apis.RequireAuth("users"), apis.BodyLimit(1<<20))
+		se.Router.POST("/api/services/{id}/build-cache/clear", requireApproved(p.clearBuildCache)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/deployed-source", p.deployedSource).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/favicon", p.serviceFavicon).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/services/{id}/releases/{release}/build-log", p.releaseBuildLog).Bind(apis.RequireAuth("users"))

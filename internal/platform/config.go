@@ -3,6 +3,7 @@ package platform
 import (
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -41,6 +42,10 @@ func (p *Platform) bindPlatformConfig() {
 			if err := json.Unmarshal([]byte(e.Record.GetString("value")), &allowed); err != nil {
 				return validation.Errors{"value": validation.NewError("validation_bool", "Must be true or false.")}
 			}
+		case buildCacheEnvsKey:
+			if err := validateBuildCacheEnvs(e.Record.GetString("value")); err != nil {
+				return validation.Errors{"value": err}
+			}
 		}
 		return e.Next()
 	})
@@ -64,6 +69,27 @@ func (p *Platform) bindPlatformConfig() {
 }
 
 const logsVictoriaURLKey = "logs.victorialogs_url"
+const buildCacheEnvsKey = "runner.build_cache_envs"
+
+var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// validateBuildCacheEnvs checks the variables a build may point at the family cache.
+// An empty object is allowed. Names are environment variable names and values are strings.
+func validateBuildCacheEnvs(raw string) error {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil || obj == nil {
+		return validation.NewError("validation_object", "Must be a JSON object of environment variable names to strings.")
+	}
+	for name, value := range obj {
+		if !envNameRe.MatchString(name) {
+			return validation.NewError("validation_env_name", "Use environment variable names, like npm_config_cache.")
+		}
+		if _, ok := value.(string); !ok {
+			return validation.NewError("validation_env_value", "Each value must be a string.")
+		}
+	}
+	return nil
+}
 
 func validateServiceProxy(raw string) error {
 	var obj map[string]any

@@ -74,6 +74,7 @@ func snapshotProto(s *api.WatchResponse) (*runnerv1.Snapshot, error) {
 	for _, r := range s.Repos {
 		out.Repos = append(out.Repos, &runnerv1.Repo{
 			NamespaceId: r.NamespaceID, ServiceId: r.ServiceID, TreeId: r.TreeID, Application: r.Application,
+			GitStoreServiceId: r.GitStore,
 		})
 	}
 	for _, d := range s.Drops {
@@ -129,6 +130,7 @@ func releaseProto(rel api.Release) (*runnerv1.Release, error) {
 		BuildResourcesJson: append([]byte(nil), rel.BuildResources...), CloneFrom: rel.CloneFrom,
 		GitUsername: rel.GitUsername, GitPassword: rel.GitPassword, GitSshKey: rel.GitSSHKey,
 		GitStoreServiceId: rel.GitStore, WatchRefs: append([]string(nil), rel.WatchRefs...),
+		BuildCacheGeneration: rel.BuildCacheGeneration,
 	}, nil
 }
 
@@ -184,7 +186,7 @@ func heartbeatFromProto(h *runnerv1.Heartbeat) api.Heartbeat {
 			if disk == nil {
 				continue
 			}
-			out.RepoUsage[ns] = api.RepoDisk{Used: disk.GetUsed(), Services: disk.GetServices(), Datasets: disk.GetDatasets(), VolumeRoot: disk.GetVolumeRoot()}
+			out.RepoUsage[ns] = api.RepoDisk{Used: disk.GetUsed(), Services: disk.GetServices(), Datasets: disk.GetDatasets(), VolumeRoot: disk.GetVolumeRoot(), Caches: disk.GetCaches()}
 		}
 	}
 	return out

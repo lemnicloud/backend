@@ -57,8 +57,11 @@ type Usage struct {
 	StorageCreditsPerHour float64 `json:"storage_credits_per_hour"`
 	// RepoMB is how much repository disk the namespace uses, rounded up to the next MB.
 	RepoMB int `json:"repo_mb"`
-	// Repos is each service's repository disk, in bytes. A service with none is omitted.
+	// Repos is each service's repository disk, in bytes, without its build cache.
+	// A service with none is omitted.
 	Repos []ServiceRepo `json:"repos,omitempty"`
+	// BuildCaches is each family's build cache, keyed by the parent service, summed across runners.
+	BuildCaches []ServiceRepo `json:"build_caches,omitempty"`
 }
 
 // ServiceRepo is one service's repository disk, summed across runners.
@@ -248,7 +251,7 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 	}
 	u.VolumeUsedBytes = usedBytes.Bytes
 	var repoBytes int64
-	u.RepoMB, repoBytes, u.Repos, err = namespaceRepoUsage(app, namespaceID)
+	u.RepoMB, repoBytes, u.Repos, u.BuildCaches, err = namespaceRepoUsage(app, namespaceID)
 	if err != nil {
 		return u, err
 	}
@@ -262,13 +265,14 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 // namespaceRepoUsage sums repository bytes runners have reported for one namespace,
 // skipping dead runners. The total is rounded up to the next MB. Each service's bytes
 // stay exact.
-func namespaceRepoUsage(app core.App, namespaceID string) (int, int64, []ServiceRepo, error) {
+func namespaceRepoUsage(app core.App, namespaceID string) (int, int64, []ServiceRepo, []ServiceRepo, error) {
 	runners, err := app.FindAllRecords("runners")
 	if err != nil {
-		return 0, 0, nil, err
+		return 0, 0, nil, nil, err
 	}
 	var bytes int64
 	perService := map[string]int64{}
+	perCache := map[string]int64{}
 	for _, r := range runners {
 		if r.GetString("status") == "dead" {
 			continue
@@ -281,18 +285,32 @@ func namespaceRepoUsage(app core.App, namespaceID string) (int, int64, []Service
 		for id, n := range disk.Services {
 			perService[id] += n
 		}
+		for id, n := range disk.Caches {
+			perCache[id] += n
+		}
 	}
 	var repos []ServiceRepo
 	for id, n := range perService {
+		n -= perCache[id]
+		if n < 0 {
+			n = 0
+		}
 		if n > 0 {
 			repos = append(repos, ServiceRepo{ServiceID: id, Bytes: n})
 		}
 	}
 	slices.SortFunc(repos, func(a, b ServiceRepo) int { return strings.Compare(a.ServiceID, b.ServiceID) })
-	if bytes <= 0 {
-		return 0, 0, repos, nil
+	var caches []ServiceRepo
+	for id, n := range perCache {
+		if n > 0 {
+			caches = append(caches, ServiceRepo{ServiceID: id, Bytes: n})
+		}
 	}
-	return int((bytes + (1 << 20) - 1) >> 20), bytes, repos, nil
+	slices.SortFunc(caches, func(a, b ServiceRepo) int { return strings.Compare(a.ServiceID, b.ServiceID) })
+	if bytes <= 0 {
+		return 0, 0, repos, caches, nil
+	}
+	return int((bytes + (1 << 20) - 1) >> 20), bytes, repos, caches, nil
 }
 
 // decodeRepoUsage reads a runner's repo_usage.

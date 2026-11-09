@@ -41,6 +41,8 @@ type RepoDisk struct {
 	Datasets []string `json:"datasets,omitempty"`
 	// VolumeRoot is set when the runner holds volumes/<namespace>, even with nothing in it.
 	VolumeRoot bool `json:"volume_root,omitempty"`
+	// Caches is zfs used of each family's cache dataset, keyed by the parent service.
+	Caches map[string]int64 `json:"caches,omitempty"`
 }
 
 // WatchResponse is the full desired state for one runner at one revision.
@@ -98,6 +100,9 @@ type Repo struct {
 	// Empty for an application, which has no checkout.
 	TreeID      string `json:"tree_id,omitempty"`
 	Application bool   `json:"application,omitempty"`
+	// GitStore is the service whose Git store and build cache this service uses.
+	// Empty when that's the service itself.
+	GitStore string `json:"git_store,omitempty"`
 }
 
 // RepoDrop is a release dataset the runner should destroy, then report gone.
@@ -235,6 +240,9 @@ type Release struct {
 	// WatchRefs are the branches the store's family deploys. After fetching, the runner
 	// reports which of them the repository no longer has.
 	WatchRefs []string `json:"watch_refs,omitempty"`
+	// BuildCacheGeneration is the family parent's generation when this release was created.
+	// 0 means the cache has never been cleared.
+	BuildCacheGeneration int64 `json:"build_cache_generation,omitempty"`
 }
 
 // GitStoreService is the service whose Git object store a release's checkout uses.

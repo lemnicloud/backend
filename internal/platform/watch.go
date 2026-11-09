@@ -377,7 +377,11 @@ func fillRepoState(tx core.App, s *api.WatchResponse, runnerID string) error {
 	}
 	seen := map[string]bool{}
 	for id, svc := range services {
-		s.Repos = append(s.Repos, api.Repo{NamespaceID: svc.ns, ServiceID: id, TreeID: svc.tree, Application: svc.app})
+		repo := api.Repo{NamespaceID: svc.ns, ServiceID: id, TreeID: svc.tree, Application: svc.app}
+		if rec, err := tx.FindRecordById("services", id); err == nil && rec.GetString("parent") != "" {
+			repo.GitStore = rec.GetString("parent")
+		}
+		s.Repos = append(s.Repos, repo)
 		if svc.ns == "" || seen[svc.ns] {
 			continue
 		}
@@ -421,6 +425,7 @@ func withBuild(app core.App, release *api.Release, svc, rel *core.Record, script
 		return err
 	}
 	release.BuildEnv = env
+	release.BuildCacheGeneration = int64(familyRoot(app, svc).GetInt("build_cache_generation"))
 	if tier, err := app.FindRecordById("tiers", svc.GetString("tier")); err == nil {
 		release.BuildResources = tierResources(tier)
 	}
