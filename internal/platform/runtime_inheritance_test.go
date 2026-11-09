@@ -61,6 +61,12 @@ func TestRuntimeInheritance(t *testing.T) {
 	if err := app.Save(base); err == nil || !strings.Contains(err.Error(), "Leave this empty") {
 		t.Fatalf("base accepted ports packages: %v", err)
 	}
+	mustCreate(t, app, "runtimes", map[string]any{
+		"name": "basefiles", "base": true, "freebsd_release": "15.1",
+		"base_packages": []string{"FreeBSD-set-minimal-jail"},
+		"files":         []map[string]any{{"path": "/etc/angel.conf", "contents": "ok\n", "mode": "0644"}},
+		"pools":         []string{pool.Id}, "enabled": true,
+	})
 	base, _ = app.FindRecordById("runtimes", base.Id)
 	base.Set("base", false)
 	if err := app.Save(base); err == nil || !strings.Contains(err.Error(), "from the start") {

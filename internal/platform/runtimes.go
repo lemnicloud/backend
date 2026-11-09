@@ -172,7 +172,7 @@ func validateRuntime(app core.App, r *core.Record) error {
 }
 
 // validateRuntimeKind checks bases, children, and the service account name.
-// A base is FreeBSD plus an optional login for UID 1000. A child clones a base.
+// A base is FreeBSD, its files, and an optional login for UID 1000. A child clones a base.
 func validateRuntimeKind(app core.App, r *core.Record) error {
 	if !r.IsNew() && r.GetBool("base") != r.Original().GetBool("base") {
 		return validation.Errors{"base": validation.NewError("validation_immutable", "A runtime is a base from the start, or not at all.")}
@@ -202,7 +202,7 @@ func validateRuntimeKind(app core.App, r *core.Record) error {
 	}
 	if isBase {
 		if field := baseExtraField(r); field != "" {
-			return validation.Errors{field: validation.NewError("validation_invalid", "A base is FreeBSD and the service account. Leave this empty.")}
+			return validation.Errors{field: validation.NewError("validation_invalid", "A base is the FreeBSD userland, its files, and the service account. Leave this empty.")}
 		}
 		if !r.GetBool("enabled") && r.Id != "" {
 			if n, _ := app.CountRecords("runtimes", dbx.HashExp{"parent": r.Id}); n > 0 {
@@ -247,7 +247,7 @@ func validateRuntimeKind(app core.App, r *core.Record) error {
 // baseExtraField is the first field a base is not allowed to set.
 func baseExtraField(r *core.Record) string {
 	for _, f := range []string{
-		"packages", "files", "setup_commands", "smoke_tests", "envs", "required_envs",
+		"packages", "setup_commands", "smoke_tests", "envs", "required_envs",
 	} {
 		if !fieldBlank(r, f) {
 			return f
