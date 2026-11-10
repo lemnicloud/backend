@@ -42,6 +42,13 @@ func TestCompiledService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	svc.Set("compiled", true)
+	svc.Set("target_binary", "bin/server")
+	if err := app.Save(svc); err == nil || !strings.Contains(err.Error(), "compiled binary") {
+		t.Fatalf("non-compiled runtime accepted a binary: %v", err)
+	}
+	svc, _ = app.FindRecordById("services", svc.Id)
+
 	rt.Set("compiled_default", true)
 	rt.Set("target_binary_example", "bin/server")
 	rt.Set("target_binary_example_editor", "server")

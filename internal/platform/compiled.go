@@ -60,6 +60,10 @@ func applyCompiled(app core.App, r *core.Record) error {
 		r.Set("target_binary", "")
 		return nil
 	}
+	rt, err := app.FindRecordById("runtimes", r.GetString("runtime"))
+	if err != nil || !rt.GetBool("compiled_default") {
+		return validation.Errors{"compiled": validation.NewError("validation_compiled", "This runtime doesn't deploy a compiled binary.")}
+	}
 	cleaned, msg := cleanTargetBinary(r.GetString("target_binary"))
 	if msg != "" {
 		return validation.Errors{"target_binary": validation.NewError("validation_invalid", msg)}
