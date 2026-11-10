@@ -35,6 +35,11 @@ func newBranchFixture(t *testing.T) branchFixture {
 	t.Cleanup(app.Cleanup)
 	p := Register(app)
 	svc, _, runner := deployFixture(t, app, 1)
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	ns.Set("credits", 1)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
 	runner.Set("last_heartbeat", types.NowDateTime())
 	if err := app.Save(runner); err != nil {
 		t.Fatal(err)

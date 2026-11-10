@@ -115,7 +115,7 @@ func TestServiceCreditForecast(t *testing.T) {
 		return map[string]any{"namespace": ns.Id, "name": name, "type": "web", "repo_url": "https://git.example.com/hello.git", "runtime": rt.Id, "entrypoint": "./bin/hello", "tier": tierID, "cell_count": cells}
 	}
 	first := mustCreate(t, app, "services", fields("one", tier.Id, 1))
-	if _, err := create(t, app, "services", fields("two", tier.Id, 1)); err == nil || !strings.Contains(err.Error(), "needs $0.000100") || !strings.Contains(err.Error(), "has $0.000050") {
+	if _, err := create(t, app, "services", fields("two", tier.Id, 1)); err == nil || !strings.Contains(err.Error(), "at least $0.0001 in your balance") {
 		t.Fatalf("second service: %v", err)
 	}
 	ns.Set("credits", 1)
@@ -145,7 +145,7 @@ func TestServiceCreditForecast(t *testing.T) {
 	}
 	first, _ = app.FindRecordById("services", first.Id)
 	first.Set("tier", same.Id)
-	if err := app.Save(first); err == nil || !strings.Contains(err.Error(), "needs $0.000050") {
+	if err := app.Save(first); err == nil || !strings.Contains(err.Error(), "at least $0.00005 in your balance") {
 		t.Fatalf("same price tier: %v", err)
 	}
 	first, _ = app.FindRecordById("services", first.Id)
@@ -321,5 +321,33 @@ func TestChargeStorage(t *testing.T) {
 	u, err := namespaceUsage(app, ns.Id, "", "")
 	if err != nil || u.CreditsPerHour != 2500 || u.StorageCreditsPerHour != 2500 {
 		t.Fatalf("hourly rate = %v storage = %v, %v", u.CreditsPerHour, u.StorageCreditsPerHour, err)
+	}
+}
+
+func TestVolumeCreateNeedsCredits(t *testing.T) {
+	app := newApp(t)
+	user, err := newUser(t, app, "erin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := app.FindFirstRecordByData("namespaces", "personal_for", user.Id)
+	if err != nil || ns.GetFloat("credits") != 0 {
+		t.Fatal("expected a new namespace at zero")
+	}
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	srv := serveApp(t, app)
+	token := userToken(t, app, "erin")
+	body := fmt.Sprintf(`{"namespace":"%s","name":"data","pool":"%s","size_mb":1024}`, ns.Id, pool.Id)
+	res := jsonRequest(t, srv.URL, "POST", "/api/collections/volumes/records", token, body)
+	if res.status != 400 || !strings.Contains(string(res.body), "Add credits before creating a volume.") {
+		t.Fatalf("zero balance: %d %s", res.status, res.body)
+	}
+	ns.Set("credits", 1)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	res = jsonRequest(t, srv.URL, "POST", "/api/collections/volumes/records", token, body)
+	if strings.Contains(string(res.body), "Add credits before creating a volume.") {
+		t.Fatalf("a balance above zero was refused: %d %s", res.status, res.body)
 	}
 }

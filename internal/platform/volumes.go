@@ -31,6 +31,11 @@ func (p *Platform) bindVolumes() {
 		for _, f := range volumeBackendFields {
 			e.Record.Set(f, nil)
 		}
+		if !e.HasSuperuserAuth() {
+			if err := refuseVolumeOnEmptyBalance(e.App, e.Record.GetString("namespace")); err != nil {
+				return err
+			}
+		}
 		return e.Next()
 	})
 	p.app.OnRecordUpdateRequest("volumes").BindFunc(func(e *core.RecordRequestEvent) error {
@@ -104,6 +109,19 @@ func (p *Platform) bindVolumes() {
 		}
 		return e.NoContent(204)
 	})
+}
+
+// refuseVolumeOnEmptyBalance stops a user creating a volume while the namespace has no
+// credits. A system namespace is not billed. Growing or attaching a volume is left alone.
+func refuseVolumeOnEmptyBalance(app core.App, namespaceID string) error {
+	ns, err := app.FindRecordById("namespaces", namespaceID)
+	if err != nil || ns.GetString("kind") == "system" {
+		return nil
+	}
+	if ns.GetFloat("credits") > 0 {
+		return nil
+	}
+	return apis.NewBadRequestError("Add credits before creating a volume.", nil)
 }
 
 // volumeShrinkMarginMB is the room a shrunk volume keeps above what it stores. The stored size

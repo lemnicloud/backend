@@ -270,8 +270,7 @@ func checkServiceCredits(app core.App, svc *core.Record) error {
 		field = "cell_count"
 	}
 	return validation.Errors{field: validation.NewError("validation_credits", fmt.Sprintf(
-		"Running these services needs $%s an hour, and the namespace has $%s.",
-		formatCreditAmount(projected), formatCreditAmount(ns.GetFloat("credits"))))}
+		"This requires at least $%s in your balance.", formatCreditAmount(projected)))}
 }
 
 // serviceHourlyCredits is what one service adds to the namespace's hour. A service that
@@ -415,8 +414,14 @@ func storageCredits(app core.App, base string, now time.Time, namespaceIDs []str
 }
 
 // formatCreditAmount prints stored credits as dollars, divided by 1,000,000,000.
+// Up to six decimals, with trailing zeros dropped, so 1000000 is 0.001.
 func formatCreditAmount(stored float64) string {
-	return strconv.FormatFloat(stored/1000000000, 'f', 6, 64)
+	s := strings.TrimRight(strconv.FormatFloat(stored/1000000000, 'f', 6, 64), "0")
+	s = strings.TrimRight(s, ".")
+	if s == "" || s == "-" {
+		return "0"
+	}
+	return s
 }
 
 type creditSample struct {

@@ -427,6 +427,11 @@ func (p *Platform) createBranch(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
+	if len(vols) > 0 && !e.HasSuperuserAuth() {
+		if err := refuseVolumeOnEmptyBalance(e.App, parent.GetString("namespace")); err != nil {
+			return err
+		}
+	}
 	vars, immutable, err := branchEnv(e.App, parent, req.Env)
 	if err != nil {
 		return err
