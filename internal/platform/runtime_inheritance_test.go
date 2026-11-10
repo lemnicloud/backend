@@ -41,6 +41,17 @@ func TestRuntimeInheritance(t *testing.T) {
 	if legacy.GetString("definition_hash") == hash {
 		t.Fatal("a custom service user did not change the definition hash")
 	}
+	hash = legacy.GetString("definition_hash")
+	legacy.Set("compiled_default", true)
+	legacy.Set("target_binary_example", "bin/server")
+	legacy.Set("target_binary_example_editor", "server")
+	if err := app.Save(legacy); err != nil {
+		t.Fatal(err)
+	}
+	legacy, _ = app.FindRecordById("runtimes", legacy.Id)
+	if legacy.GetString("definition_hash") != hash {
+		t.Fatal("compiled examples changed the definition hash")
+	}
 
 	child := mustCreate(t, app, "runtimes", map[string]any{
 		"name": "node24", "parent": base.Id, "base_packages": []string{"FreeBSD-libexecinfo"},
@@ -75,6 +86,11 @@ func TestRuntimeInheritance(t *testing.T) {
 			}
 		}
 	}
+	base.Set("compiled_default", true)
+	if err := app.Save(base); err == nil || !strings.Contains(err.Error(), "Leave this empty") {
+		t.Fatalf("base accepted compiled_default: %v", err)
+	}
+	base.Set("compiled_default", false)
 	base.Set("setup_commands", []string{"true"})
 	if err := app.Save(base); err == nil || !strings.Contains(err.Error(), "Leave this empty") {
 		t.Fatalf("base accepted setup commands: %v", err)

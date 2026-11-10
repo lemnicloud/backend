@@ -2412,9 +2412,11 @@ func TestApplications(t *testing.T) {
 
 	// The application's command wins, there's no repository, and the port is private.
 	db := mustCreate(t, app, "services", map[string]any{"namespace": ns, "name": "pgdb", "type": "web", "runtime": pg.Id, "tier": tier.Id,
-		"entrypoint": "rm -rf /", "repo_url": "https://git.example.com/x.git", "build_script": "make"})
+		"entrypoint": "rm -rf /", "repo_url": "https://git.example.com/x.git", "build_script": "make",
+		"compiled": true, "target_binary": "bin/server"})
 	db, _ = app.FindRecordById("services", db.Id)
 	if db.GetString("entrypoint") != "/usr/local/bin/angel-postgres" || plainField(t, app, "services", db.Id, "repo_url") != "" || db.GetString("build_script") != "" ||
+		db.GetBool("compiled") || db.GetString("target_binary") != "" ||
 		db.GetInt("port") != 5432 || db.GetString("type") != "private" {
 		t.Fatalf("application service = %v", db.FieldsData())
 	}

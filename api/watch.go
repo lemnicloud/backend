@@ -263,6 +263,10 @@ type Release struct {
 	// BuildCacheGeneration is the family parent's generation when this release was created.
 	// 0 means the cache has never been cleared.
 	BuildCacheGeneration int64 `json:"build_cache_generation,omitempty"`
+	// Compiled publishes one file. TargetBinary is that file, relative to RootDir.
+	// Both are copied onto the release when the deploy is created.
+	Compiled     bool   `json:"compiled,omitempty"`
+	TargetBinary string `json:"target_binary,omitempty"`
 }
 
 // GitStoreService is the service whose Git object store a release's checkout uses.

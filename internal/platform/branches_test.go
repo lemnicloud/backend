@@ -115,6 +115,19 @@ func branchFromResult(t *testing.T, app core.App, res fileHTTPResult) *core.Reco
 	return b
 }
 
+func TestBranchCopiesCompiled(t *testing.T) {
+	f := newBranchFixture(t)
+	f.parent.Set("compiled", true)
+	f.parent.Set("target_binary", "bin/server")
+	if err := f.app.Save(f.parent); err != nil {
+		t.Fatal(err)
+	}
+	b := branchFromResult(t, f.app, f.create(t, `{"name":"hello-staging","ref":"staging"}`))
+	if !b.GetBool("compiled") || b.GetString("target_binary") != "bin/server" {
+		t.Fatalf("branch compiled = %v %q", b.GetBool("compiled"), b.GetString("target_binary"))
+	}
+}
+
 func TestCreateBranch(t *testing.T) {
 	f := newBranchFixture(t)
 

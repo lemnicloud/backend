@@ -133,6 +133,7 @@ func releaseProto(rel api.Release) (*runnerv1.Release, error) {
 		GitUsername: rel.GitUsername, GitPassword: rel.GitPassword, GitSshKey: rel.GitSSHKey,
 		GitStoreServiceId: rel.GitStore, WatchRefs: append([]string(nil), rel.WatchRefs...),
 		BuildCacheGeneration: rel.BuildCacheGeneration,
+		Compiled:             rel.Compiled, TargetBinary: rel.TargetBinary,
 	}, nil
 }
 

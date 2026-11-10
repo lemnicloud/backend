@@ -66,9 +66,10 @@ func (p *Platform) bindServices() {
 		isApp := err == nil && runtime.GetBool("application")
 		if isApp {
 			r.Set("entrypoint", runtime.GetString("entrypoint"))
-			for _, f := range []string{"repo_url", "ref", "root_dir", "build_script", "source_filename", "source_code"} {
+			for _, f := range []string{"repo_url", "ref", "root_dir", "build_script", "source_filename", "source_code", "target_binary"} {
 				r.Set(f, "")
 			}
+			r.Set("compiled", false)
 			if r.GetInt("port") == 0 {
 				r.Set("port", runtime.GetInt("default_port"))
 			}
@@ -163,6 +164,9 @@ func (p *Platform) bindServices() {
 			return err
 		}
 		if err := checkServiceCredits(e.App, r); err != nil {
+			return err
+		}
+		if err := applyCompiled(e.App, r); err != nil {
 			return err
 		}
 		if !r.IsNew() && r.GetInt("cell_count") > r.Original().GetInt("cell_count") {

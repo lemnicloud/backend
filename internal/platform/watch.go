@@ -181,6 +181,9 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				SourceCode:     source,
 				Status:         r.GetString("status"),
 				KeepPaths:      keep,
+				RootDir:        svc.GetString("root_dir"),
+				Compiled:       r.GetBool("compiled"),
+				TargetBinary:   r.GetString("target_binary"),
 			}
 			if repoURL != "" {
 				if err := gitCredentials(tx, svc, &release); err != nil {

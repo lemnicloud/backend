@@ -396,6 +396,10 @@ message Release {
   // build_cache_generation is the family parent's generation when this release was created.
   // A missing value means 0.
   int64 build_cache_generation = 23;
+  // compiled publishes one file from the checkout. target_binary is that file, relative
+  // to root_dir. Both are copied onto the release when the deploy is created.
+  bool compiled = 24;
+  string target_binary = 25;
 }
 
 message Cell {

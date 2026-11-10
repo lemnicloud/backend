@@ -199,6 +199,9 @@ func validateVolume(app core.App, v *core.Record) error {
 			return validation.Errors{"mount_path": validation.NewError("validation_overlap", "Overlaps the "+o.GetString("name")+" volume at /srv/"+p+".")}
 		}
 	}
+	if svc.GetBool("compiled") && pathsOverlap(binaryUnderSrv(svc.GetString("root_dir"), svc.GetString("target_binary")), mountPath) {
+		return validation.Errors{"mount_path": validation.NewError("validation_overlap", "The binary path is on a volume, so the running service wouldn't see it.")}
+	}
 	// The service's checkout lives on the runner its release went to: the volume must be there.
 	if rel, err := app.FindRecordById("releases", svc.GetString("release")); err == nil && rel.GetString("runner") != v.GetString("runner") {
 		return validation.Errors{"service": validation.NewError("validation_runner", "This volume lives on a different machine than "+svc.GetString("name")+".")}
