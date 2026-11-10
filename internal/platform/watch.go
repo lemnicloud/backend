@@ -210,6 +210,14 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				if cur, err := tx.FindRecordById("releases", curID); err == nil {
 					if tree := releaseTree(cur); tree != "" && tree != r.Id {
 						release.CloneFrom = tree
+						// The runner still fetches. It drops the new checkout when this
+						// commit and these build inputs match, and that tree is still held.
+						commit := cur.GetString("commit_sha")
+						fileChanged := r.GetString("source_filename") != "" && editorCommit(r.GetString("source_filename"), source) != commit
+						if commit != "" && !fileChanged && sameBuild(cur, r) && treeKept(tx, cur) {
+							release.ReuseCommit = commit
+							release.ReuseTree = tree
+						}
 					}
 				}
 			}

@@ -400,6 +400,10 @@ message Release {
   // to root_dir. Both are copied onto the release when the deploy is created.
   bool compiled = 24;
   string target_binary = 25;
+  // reuse_commit is the running release's commit when this checkout can keep that tree.
+  // reuse_tree is that release's tree. Both empty means the runner builds as usual.
+  string reuse_commit = 26;
+  string reuse_tree = 27;
 }
 
 message Cell {

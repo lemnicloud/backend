@@ -267,6 +267,10 @@ type Release struct {
 	// Both are copied onto the release when the deploy is created.
 	Compiled     bool   `json:"compiled,omitempty"`
 	TargetBinary string `json:"target_binary,omitempty"`
+	// ReuseCommit is the running release's commit when this checkout can keep that tree.
+	// ReuseTree is that release's tree. Both empty means the runner builds as usual.
+	ReuseCommit string `json:"reuse_commit,omitempty"`
+	ReuseTree   string `json:"reuse_tree,omitempty"`
 }
 
 // GitStoreService is the service whose Git object store a release's checkout uses.

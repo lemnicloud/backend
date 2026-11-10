@@ -300,6 +300,7 @@ func envRelease(app core.App, serviceID, userID string, changed []string) (*core
 			"build_script":    current.GetString("build_script"), // same commit, same build: nothing to rebuild
 			"compiled":        current.GetBool("compiled"),
 			"target_binary":   current.GetString("target_binary"),
+			"root_dir":        current.GetString("root_dir"),
 			"port":            current.GetInt("port"),
 			"status":          "ready",
 			"runner":          current.GetString("runner"),

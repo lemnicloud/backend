@@ -1,10 +1,13 @@
 package platform
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -113,6 +116,7 @@ func startDeploy(app core.App, svc *core.Record, opts deployOptions) (*core.Reco
 	}
 
 	var deployment, release *core.Record
+	var reused bool
 	err = app.RunInTransaction(func(tx core.App) error {
 		releases, err := tx.FindAllRecords("releases", dbx.HashExp{"service": svc.Id})
 		if err != nil {
@@ -130,7 +134,26 @@ func startDeploy(app core.App, svc *core.Record, opts deployOptions) (*core.Reco
 		if err != nil {
 			return err
 		}
-		rel, err := newRecord(tx, "releases", map[string]any{
+		root := storedRoot(svc.GetString("root_dir"))
+		// An editor file's hash is known here. The same file and the same build
+		// inputs keep the running tree, so nothing is checked out.
+		var priorTree, priorCommit string
+		if appName == "" && svc.GetString("source_filename") != "" {
+			if cur, findErr := tx.FindRecordById("releases", svc.GetString("release")); findErr == nil {
+				sum := editorCommit(svc.GetString("source_filename"), source)
+				if cur.GetString("commit_sha") == sum &&
+					sameBuildInputs(cur, svc.GetString("build_script"), root, rv.Id, svc.GetBool("compiled"), svc.GetString("target_binary")) &&
+					treeKept(tx, cur) {
+					if priorTree = releaseTree(cur); priorTree != "" {
+						reused = true
+						priorCommit = sum
+						status, depStatus, message = "ready", "rolling_out", reuseBuildMessage
+						dataset = "none"
+					}
+				}
+			}
+		}
+		fields := map[string]any{
 			"service":         svc.Id,
 			"namespace":       svc.GetString("namespace"),
 			"version":         version + 1,
@@ -143,13 +166,20 @@ func startDeploy(app core.App, svc *core.Record, opts deployOptions) (*core.Reco
 			"target_binary":   svc.GetString("target_binary"),
 			"source_filename": svc.GetString("source_filename"),
 			"source_code":     source,
+			"root_dir":        root,
 			"port":            svc.GetInt("port"),
 			"status":          status,
 			"runner":          runner.Id,
 			"env_version":     svc.GetInt("env_version"),
 			"reason":          "deploy",
 			"dataset":         dataset,
-		})
+		}
+		if reused {
+			fields["commit_sha"] = priorCommit
+			fields["tree"] = priorTree
+			fields["checked_out_at"] = types.NowDateTime()
+		}
+		rel, err := newRecord(tx, "releases", fields)
 		if err != nil {
 			return err
 		}
@@ -160,11 +190,17 @@ func startDeploy(app core.App, svc *core.Record, opts deployOptions) (*core.Reco
 			}
 		}
 		release = rel
+		fromRelease := svc.GetString("release")
+		if reused {
+			if err := setRelease(tx, svc.Id, rel); err != nil {
+				return err
+			}
+		}
 		deployment, err = newRecord(tx, "deployments", map[string]any{
 			"service":      svc.Id,
 			"namespace":    svc.GetString("namespace"),
 			"release":      rel.Id,
-			"from_release": svc.GetString("release"),
+			"from_release": fromRelease,
 			"kind":         "deploy",
 			"status":       depStatus,
 			"events":       []deployEvent{{At: types.NowDateTime().String(), Message: message}},
@@ -183,6 +219,8 @@ func startDeploy(app core.App, svc *core.Record, opts deployOptions) (*core.Reco
 		if err := setRelease(app, svc.Id, release); err != nil {
 			return nil, err
 		}
+	}
+	if appName != "" || reused {
 		if err := updateDeployments(app, svc.Id); err != nil {
 			app.Logger().Error("updating deployments", "error", err)
 		}
@@ -209,6 +247,107 @@ func releaseTree(rel *core.Record) string {
 		return ""
 	}
 	return rel.Id
+}
+
+// reuseBuildMessage is the deployment event when a deploy keeps the running tree.
+const reuseBuildMessage = "No code change, so the existing build is used."
+
+// storedRoot is the working directory written on a release. An empty service
+// root and "/" are both the service root, so later deploys can tell them from
+// a release that never stored a directory.
+func storedRoot(raw string) string {
+	raw = strings.Trim(strings.TrimSpace(raw), "/")
+	if raw == "" || raw == "." {
+		return "/"
+	}
+	return raw
+}
+
+// knownRoot reports a directory a release actually stored. Empty is unknown.
+func knownRoot(stored string) (string, bool) {
+	if strings.TrimSpace(stored) == "" {
+		return "", false
+	}
+	return storedRoot(stored), true
+}
+
+// editorCommit matches the runner's hash of an editor file: SHA-256 of the
+// filename, a NUL, and the file contents.
+func editorCommit(filename, code string) string {
+	sum := sha256.Sum256([]byte(filename + "\x00" + code))
+	return hex.EncodeToString(sum[:])
+}
+
+// sameBuildInputs reports whether current is a ready release of the same
+// script, directory, runtime version, and compiled file. root is a storedRoot value.
+func sameBuildInputs(current *core.Record, script, root, runtime string, compiled bool, target string) bool {
+	if current == nil || current.GetString("status") != "ready" {
+		return false
+	}
+	cur, ok := knownRoot(current.GetString("root_dir"))
+	if !ok || cur != root {
+		return false
+	}
+	return current.GetString("build_script") == script &&
+		current.GetString("runtime_version") == runtime &&
+		current.GetBool("compiled") == compiled &&
+		current.GetString("target_binary") == target
+}
+
+// sameBuild compares two releases. An empty root_dir on either side is unknown.
+func sameBuild(current, next *core.Record) bool {
+	root, ok := knownRoot(next.GetString("root_dir"))
+	if !ok {
+		return false
+	}
+	return sameBuildInputs(current, next.GetString("build_script"), root, next.GetString("runtime_version"), next.GetBool("compiled"), next.GetString("target_binary"))
+}
+
+// treeKept reports whether the checkout rel's cells mount is still held.
+// A dataset from before the field existed counts as held. drop, gone, and none do not.
+func treeKept(app core.App, rel *core.Record) bool {
+	id := releaseTree(rel)
+	if id == "" {
+		return false
+	}
+	owner := rel
+	if id != rel.Id {
+		var err error
+		owner, err = app.FindRecordById("releases", id)
+		if err != nil {
+			return false
+		}
+	}
+	switch owner.GetString("dataset") {
+	case "", "keep":
+		return true
+	default:
+		return false
+	}
+}
+
+// reuseReadyRelease points rel at the service's running tree when the reported
+// commit and the build inputs match that release. It reports whether it did.
+func reuseReadyRelease(app core.App, rel *core.Record) bool {
+	svc, err := app.FindRecordById("services", rel.GetString("service"))
+	if err != nil || svc.GetString("release") == "" || svc.GetString("release") == rel.Id {
+		return false
+	}
+	cur, err := app.FindRecordById("releases", svc.GetString("release"))
+	if err != nil {
+		return false
+	}
+	sha := rel.GetString("commit_sha")
+	if sha == "" || sha != cur.GetString("commit_sha") || !sameBuild(cur, rel) || !treeKept(app, cur) {
+		return false
+	}
+	tree := releaseTree(cur)
+	if tree == "" || tree == rel.Id {
+		return false
+	}
+	rel.Set("tree", tree)
+	rel.Set("dataset", "none")
+	return true
 }
 
 // retireRunnerCheckouts marks this runner's finished checkouts that nothing mounts.
@@ -587,7 +726,11 @@ func updateDeployments(app core.App, serviceID string) error {
 			finishDeployment(app, dep, "failed", "Couldn't deploy "+rel.GetString("ref")+": "+rel.GetString("error"))
 		case rel.GetString("status") == "ready" && dep.GetString("status") == "checking_out":
 			dep.Set("status", "rolling_out")
-			addEvent(dep, "Checked out "+short(rel.GetString("commit_sha"))+"; starting new cells")
+			if rel.GetString("dataset") == "none" {
+				addEvent(dep, reuseBuildMessage)
+			} else {
+				addEvent(dep, "Checked out "+short(rel.GetString("commit_sha"))+"; starting new cells")
+			}
 			_ = app.Save(dep)
 			fallthrough
 		case dep.GetString("status") == "rolling_out":

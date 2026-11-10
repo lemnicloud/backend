@@ -2839,8 +2839,12 @@ type Release struct {
 	BuildCacheGeneration int64 `protobuf:"varint,23,opt,name=build_cache_generation,json=buildCacheGeneration,proto3" json:"build_cache_generation,omitempty"`
 	// compiled publishes one file from the checkout. target_binary is that file, relative
 	// to root_dir. Both are copied onto the release when the deploy is created.
-	Compiled      bool   `protobuf:"varint,24,opt,name=compiled,proto3" json:"compiled,omitempty"`
-	TargetBinary  string `protobuf:"bytes,25,opt,name=target_binary,json=targetBinary,proto3" json:"target_binary,omitempty"`
+	Compiled     bool   `protobuf:"varint,24,opt,name=compiled,proto3" json:"compiled,omitempty"`
+	TargetBinary string `protobuf:"bytes,25,opt,name=target_binary,json=targetBinary,proto3" json:"target_binary,omitempty"`
+	// reuse_commit is the running release's commit when this checkout can keep that tree.
+	// reuse_tree is that release's tree. Both empty means the runner builds as usual.
+	ReuseCommit   string `protobuf:"bytes,26,opt,name=reuse_commit,json=reuseCommit,proto3" json:"reuse_commit,omitempty"`
+	ReuseTree     string `protobuf:"bytes,27,opt,name=reuse_tree,json=reuseTree,proto3" json:"reuse_tree,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3046,6 +3050,20 @@ func (x *Release) GetCompiled() bool {
 func (x *Release) GetTargetBinary() string {
 	if x != nil {
 		return x.TargetBinary
+	}
+	return ""
+}
+
+func (x *Release) GetReuseCommit() string {
+	if x != nil {
+		return x.ReuseCommit
+	}
+	return ""
+}
+
+func (x *Release) GetReuseTree() string {
+	if x != nil {
+		return x.ReuseTree
 	}
 	return ""
 }
@@ -6039,7 +6057,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"has_parent\x18\x0e \x01(\bR\thasParent\x12%\n" +
 	"\x0eparent_version\x18\x0f \x01(\tR\rparentVersion\x12'\n" +
 	"\x0fparent_snapshot\x18\x10 \x01(\tR\x0eparentSnapshot\x12!\n" +
-	"\fservice_user\x18\x11 \x01(\tR\vserviceUser\"\xe7\a\n" +
+	"\fservice_user\x18\x11 \x01(\tR\vserviceUser\"\xa9\b\n" +
 	"\aRelease\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -6071,7 +6089,10 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"watch_refs\x18\x16 \x03(\tR\twatchRefs\x124\n" +
 	"\x16build_cache_generation\x18\x17 \x01(\x03R\x14buildCacheGeneration\x12\x1a\n" +
 	"\bcompiled\x18\x18 \x01(\bR\bcompiled\x12#\n" +
-	"\rtarget_binary\x18\x19 \x01(\tR\ftargetBinary\x1a;\n" +
+	"\rtarget_binary\x18\x19 \x01(\tR\ftargetBinary\x12!\n" +
+	"\freuse_commit\x18\x1a \x01(\tR\vreuseCommit\x12\x1d\n" +
+	"\n" +
+	"reuse_tree\x18\x1b \x01(\tR\treuseTree\x1a;\n" +
 	"\rBuildEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x93\x06\n" +

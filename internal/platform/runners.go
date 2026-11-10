@@ -218,10 +218,20 @@ func applyReleaseStatus(ctx context.Context, app core.App, rel *core.Record, s a
 		rel.Set("error", "The checked-out commit doesn't match the pushed commit.")
 		s.Status = "failed"
 	}
+	reused := false
+	if s.Status == "ready" && s.DatasetGone {
+		if reuseReadyRelease(app, rel) {
+			reused = true
+		} else {
+			rel.Set("status", "failed")
+			rel.Set("error", "The existing build couldn't be reused. Deploy again.")
+			s.Status = "failed"
+		}
+	}
 	if s.Status == "ready" {
 		rel.Set("checked_out_at", types.NowDateTime())
 	}
-	if s.DatasetGone {
+	if s.DatasetGone && !reused {
 		rel.Set("dataset", "gone")
 	}
 	if err := app.Save(rel); err != nil {
