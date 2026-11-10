@@ -251,16 +251,22 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				PlacedResources: rawJSON(cell, "placed_resources"),
 			}
 			runtimeEnvs := map[string]string{}
+			runtimeName := ""
 			if v, err := tx.FindRecordById("runtime_versions", c.RuntimeVersion); err == nil {
 				if rt, err := tx.FindRecordById("runtimes", v.GetString("runtime")); err == nil {
 					_ = decodeField(rt, "envs", &runtimeEnvs)
+					runtimeName = rt.GetString("name")
 					c.Application = rt.GetBool("application")
 				}
+			}
+			tierEnvs := map[string]string{}
+			if tier, err := tx.FindRecordById("tiers", cell.GetString("tier")); err == nil {
+				tierEnvs = tierRuntimeEnvs(tier, "envs", runtimeName)
 			}
 			if !c.Application {
 				c.TreeID = releaseTree(rel)
 			}
-			if c.Env, err = serviceEnv(tx, svc, rel, runtimeEnvs, false); err != nil {
+			if c.Env, err = serviceEnv(tx, svc, rel, runtimeEnvs, tierEnvs, false); err != nil {
 				return err
 			}
 			c.Env["ANGEL_CELL_ID"] = cell.Id
@@ -468,26 +474,30 @@ func cellNetwork(app core.App, cell *core.Record) (*core.Record, netip.Prefix, b
 }
 
 // withBuild adds what a runner needs to build a release: the script, where to run it, the
-// runtime to run it on, the service's environment (as at run time) and its tier's limits.
+// runtime to run it on, the service's environment (including that runtime's build_envs) and its tier's limits.
 func withBuild(app core.App, release *api.Release, svc, rel *core.Record, script string) error {
 	release.BuildScript = script
 	release.RootDir = svc.GetString("root_dir")
 	release.RuntimeVersion = rel.GetString("runtime_version")
 	runtimeEnvs := map[string]string{}
+	runtimeName := ""
 	if v, err := app.FindRecordById("runtime_versions", release.RuntimeVersion); err == nil {
 		if rt, err := app.FindRecordById("runtimes", v.GetString("runtime")); err == nil {
 			_ = decodeField(rt, "envs", &runtimeEnvs)
+			runtimeName = rt.GetString("name")
 		}
 	}
-	env, err := serviceEnv(app, svc, rel, runtimeEnvs, true)
+	tierEnvs := map[string]string{}
+	if tier, err := app.FindRecordById("tiers", svc.GetString("tier")); err == nil {
+		tierEnvs = tierRuntimeEnvs(tier, "build_envs", runtimeName)
+		release.BuildResources = tierResources(tier)
+	}
+	env, err := serviceEnv(app, svc, rel, runtimeEnvs, tierEnvs, true)
 	if err != nil {
 		return err
 	}
 	release.BuildEnv = env
 	release.BuildCacheGeneration = int64(familyRoot(app, svc).GetInt("build_cache_generation"))
-	if tier, err := app.FindRecordById("tiers", svc.GetString("tier")); err == nil {
-		release.BuildResources = tierResources(tier)
-	}
 	return nil
 }
 

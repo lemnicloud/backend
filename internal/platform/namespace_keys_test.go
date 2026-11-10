@@ -172,7 +172,7 @@ func TestBuildStageVariables(t *testing.T) {
 	}
 	mustCreate(t, app, "env_vars", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "key": "NPM_TOKEN", "ciphertext": sealed, "secret": true, "stage": "build"})
 
-	run, err := serviceEnv(app, svc, rel, nil, false)
+	run, err := serviceEnv(app, svc, rel, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestBuildStageVariables(t *testing.T) {
 	if _, leaked := run["NPM_TOKEN"]; leaked {
 		t.Fatal("a build variable reached the running service")
 	}
-	build, err := serviceEnv(app, svc, rel, nil, true)
+	build, err := serviceEnv(app, svc, rel, nil, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

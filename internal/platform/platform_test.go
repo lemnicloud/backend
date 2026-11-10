@@ -2392,6 +2392,92 @@ func TestBuilds(t *testing.T) {
 	}
 }
 
+func TestTierRuntimeEnvs(t *testing.T) {
+	app := newApp(t)
+	svc, rel, runner := deployFixture(t, app, 1)
+	tier, err := app.FindRecordById("tiers", svc.GetString("tier"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier.Set("envs", map[string]any{
+		"none": map[string]string{"GOMEMLIMIT": "128MiB", "GOGC": "20"},
+		"bun":  map[string]string{"BUN_ONLY": "1"},
+	})
+	tier.Set("build_envs", map[string]any{
+		"none": map[string]string{"GOFLAGS": "-p=1"},
+		"bun":  map[string]string{"BUN_BUILD": "1"},
+	})
+	if err := app.Save(tier); err != nil {
+		t.Fatal(err)
+	}
+	storeEnv(t, app, svc, "GOMEMLIMIT", "64MiB", false)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	if len(cells) != 1 {
+		t.Fatalf("cells = %d", len(cells))
+	}
+	setCellState(t, app, cells[0], "running", "100.96.1.3")
+
+	snap, err := snapshot(app, runner.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Cells) != 1 {
+		t.Fatalf("snapshot cells = %d", len(snap.Cells))
+	}
+	env := snap.Cells[0].Env
+	if env["GOMEMLIMIT"] != "64MiB" || env["GOGC"] != "20" || env["GREETING"] != "from the runtime" {
+		t.Fatalf("cell env = %v", env)
+	}
+	if _, ok := env["GOFLAGS"]; ok {
+		t.Fatal("a build variable reached the running service")
+	}
+	if _, ok := env["BUN_ONLY"]; ok {
+		t.Fatal("bun variables reached the go runtime")
+	}
+
+	ns := svc.GetString("namespace")
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("build_script", "go build")
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	mustCreate(t, app, "releases", map[string]any{"service": svc.Id, "namespace": ns, "version": 2, "status": "queued", "runner": runner.Id,
+		"ref": "main", "runtime_version": rel.GetString("runtime_version"), "port": 3000, "build_script": "go build"})
+	snap, err = snapshot(app, runner.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buildEnv map[string]string
+	for _, r := range snap.Releases {
+		if r.BuildScript != "" {
+			buildEnv = r.BuildEnv
+		}
+	}
+	if buildEnv["GOFLAGS"] != "-p=1" || buildEnv["GOMEMLIMIT"] != "64MiB" || buildEnv["GREETING"] != "from the runtime" {
+		t.Fatalf("build env = %v", buildEnv)
+	}
+	if _, ok := buildEnv["GOGC"]; ok {
+		t.Fatal("a run variable from the tier reached the build")
+	}
+	if _, ok := buildEnv["BUN_BUILD"]; ok {
+		t.Fatal("bun build variables reached the go runtime")
+	}
+
+	tier, _ = app.FindRecordById("tiers", tier.Id)
+	tier.Set("envs", map[string]any{"none": map[string]string{"PORT": "1"}})
+	if err := app.Save(tier); err == nil {
+		t.Fatal("accepted a platform variable")
+	}
+	tier, _ = app.FindRecordById("tiers", tier.Id)
+	tier.Set("build_envs", map[string]any{"Go": map[string]string{"GOFLAGS": "-p=1"}})
+	if err := app.Save(tier); err == nil {
+		t.Fatal("accepted a runtime name that is not a label")
+	}
+}
+
 func TestApplications(t *testing.T) {
 	app := newApp(t)
 	web, _, runner := deployFixture(t, app, 1)

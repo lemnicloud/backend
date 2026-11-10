@@ -608,11 +608,28 @@ func NamespaceZFSKey(app core.App, namespaceID string) ([]byte, error) {
 	return platformkey.ZFSKey(app.DataDir(), ns.Id, ns.GetString("encryption_key"))
 }
 
+// tierRuntimeEnvs is one runtime's variables from a tier field (envs or build_envs).
+// Other runtimes' entries are left out, so a go block is not given to bun.
+func tierRuntimeEnvs(tier *core.Record, field, runtimeName string) map[string]string {
+	if tier == nil || runtimeName == "" {
+		return nil
+	}
+	var all map[string]map[string]string
+	if err := decodeField(tier, field, &all); err != nil {
+		return nil
+	}
+	return all[runtimeName]
+}
+
 // serviceEnv is the complete environment of a service's process: the runtime's variables,
-// then the user's, then the platform's, which always win. A build also gets build variables.
-func serviceEnv(app core.App, svc, rel *core.Record, runtimeEnvs map[string]string, forBuild bool) (map[string]string, error) {
+// then the tier's variables for this runtime, then the user's, then the platform's, which
+// always win. A build also gets build variables. tierEnvs is already the one runtime's map.
+func serviceEnv(app core.App, svc, rel *core.Record, runtimeEnvs, tierEnvs map[string]string, forBuild bool) (map[string]string, error) {
 	env := map[string]string{}
 	for k, v := range runtimeEnvs {
+		env[k] = v
+	}
+	for k, v := range tierEnvs {
 		env[k] = v
 	}
 	rows, values, err := envValues(app, svc)

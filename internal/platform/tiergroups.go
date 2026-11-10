@@ -1,9 +1,15 @@
 package platform
 
 import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+
 	"ganigeorgiev.com/pocketbase/dbx"
 	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+
+	"angelcloud/backend/internal/migrations"
 )
 
 // A runner pool has tier groups, and a tier group has tiers. Users pick a group, then one
@@ -20,6 +26,50 @@ func (p *Platform) bindTierGroups() {
 		}
 		return e.Next()
 	})
+	p.app.OnRecordValidate("tiers").BindFunc(func(e *core.RecordEvent) error {
+		if err := validateTierEnvFields(e.Record); err != nil {
+			return err
+		}
+		return e.Next()
+	})
+}
+
+// tierRuntimeNameRe matches a runtime's name, which is the key in a tier's env maps.
+var tierRuntimeNameRe = regexp.MustCompile(migrations.DNSLabel)
+
+// validateTierEnvFields checks envs and build_envs. Each is an object of runtime
+// names to objects of string values. A service receives only its own runtime's entry.
+func validateTierEnvFields(r *core.Record) error {
+	for _, field := range []string{"envs", "build_envs"} {
+		if err := validateTierEnvField(r.GetString(field), field); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateTierEnvField(raw, field string) error {
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	var all map[string]map[string]string
+	if err := json.Unmarshal([]byte(raw), &all); err != nil {
+		return validation.Errors{field: validation.NewError("validation_invalid", `Must be an object of runtime names to objects of string values, for example {"go": {"GOMEMLIMIT": "128MiB"}}.`)}
+	}
+	for name, vars := range all {
+		if !tierRuntimeNameRe.MatchString(name) {
+			return validation.Errors{field: validation.NewError("validation_invalid", name+" isn't a runtime name.")}
+		}
+		for key, value := range vars {
+			if msg := checkEnvKey(key); msg != "" {
+				return validation.Errors{field: validation.NewError("validation_invalid", msg)}
+			}
+			if len(value) > maxEnvValueBytes {
+				return validation.Errors{field: validation.NewError("validation_invalid", fmt.Sprintf("%s can be up to %d KB.", key, maxEnvValueBytes>>10))}
+			}
+		}
+	}
+	return nil
 }
 
 // tierPool is the runner pool a tier runs on: its group's, or "" if the group is gone.
