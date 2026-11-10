@@ -67,6 +67,7 @@ func (p *Platform) bindNamespaces() {
 	})
 
 	// approved and namespace_creator are operator grants. A user cannot set them on sign-up or later.
+	// Confirming the verification email sets approved in its own hook, which does not pass through here.
 	keepGrants := func(e *core.RecordRequestEvent) error {
 		e.Record.Set("name", strings.TrimSpace(e.Record.GetString("name")))
 		if !e.HasSuperuserAuth() {

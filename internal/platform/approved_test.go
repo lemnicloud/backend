@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/tests"
 )
@@ -23,7 +24,7 @@ func TestUnapprovedUsers(t *testing.T) {
 		headers["Authorization"] = userToken(t, app, "erin")
 		return app
 	}
-	refused := []string{"isn't approved yet"}
+	refused := []string{"Verify your email"}
 	scenarios := []tests.ApiScenario{
 		{
 			Name: "an unapproved user can still read", Method: http.MethodGet, URL: "/api/collections/services/records",
@@ -66,8 +67,9 @@ func TestUnapprovedUsers(t *testing.T) {
 	}
 }
 
-// PocketBase's own verification flows set verified. They must not grant anything.
-func TestSelfVerificationDoesNotApprove(t *testing.T) {
+// Confirming the verification email grants access. Password reset must not, and a later
+// confirmation must not turn access back on after an operator disables the account.
+func TestEmailVerificationApproves(t *testing.T) {
 	app := newApp(t)
 	u, err := newUser(t, app, "newbie")
 	if err != nil {
@@ -79,6 +81,19 @@ func TestSelfVerificationDoesNotApprove(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := serveApp(t, app)
+	app.TestMailer.Reset()
+	reset, err := u.NewPasswordResetToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := jsonRequest(t, srv.URL, "POST", "/api/collections/users/confirm-password-reset", "", `{"token":"`+reset+`","password":"another horse battery","passwordConfirm":"another horse battery"}`); res.status != 204 {
+		t.Fatalf("confirm-password-reset: %d %s", res.status, res.body)
+	}
+	u, _ = app.FindRecordById("users", u.Id)
+	if u.Verified() || u.GetBool("approved") || approvedOrNotUser(u) {
+		t.Fatalf("password reset verified=%v approved=%v", u.Verified(), u.GetBool("approved"))
+	}
+
 	token, err := u.NewVerificationToken()
 	if err != nil {
 		t.Fatal(err)
@@ -87,10 +102,29 @@ func TestSelfVerificationDoesNotApprove(t *testing.T) {
 		t.Fatalf("confirm-verification: %d %s", res.status, res.body)
 	}
 	u, _ = app.FindRecordById("users", u.Id)
-	if !u.Verified() || u.GetBool("approved") || approvedOrNotUser(u) {
+	if !u.Verified() || !u.GetBool("approved") || !approvedOrNotUser(u) {
 		t.Fatalf("verified=%v approved=%v", u.Verified(), u.GetBool("approved"))
 	}
+
+	u.Set("approved", false)
+	if err := app.Save(u); err != nil {
+		t.Fatal(err)
+	}
+	again, err := u.NewVerificationToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := jsonRequest(t, srv.URL, "POST", "/api/collections/users/confirm-verification", "", `{"token":"`+again+`"}`); res.status != 204 {
+		t.Fatalf("confirm again: %d %s", res.status, res.body)
+	}
+	u, _ = app.FindRecordById("users", u.Id)
+	if !u.Verified() || u.GetBool("approved") || approvedOrNotUser(u) {
+		t.Fatalf("disabled account verified=%v approved=%v", u.Verified(), u.GetBool("approved"))
+	}
 	auth := userToken(t, app, "newbie")
+	if res := jsonRequest(t, srv.URL, "POST", "/api/collections/namespaces/records", auth, `{"slug":"acme","kind":"shared"}`); res.status != 403 || !strings.Contains(string(res.body), "This account is disabled") {
+		t.Fatalf("disabled write: %d %s", res.status, res.body)
+	}
 	if res := jsonRequest(t, srv.URL, "PATCH", "/api/collections/users/records/"+u.Id, auth, `{"approved":true}`); res.status != 200 {
 		t.Fatalf("update: %d %s", res.status, res.body)
 	}
@@ -98,11 +132,20 @@ func TestSelfVerificationDoesNotApprove(t *testing.T) {
 	if u.GetBool("approved") {
 		t.Fatal("a user approved themselves")
 	}
+
+	app.TestMailer.Reset()
 	if res := jsonRequest(t, srv.URL, "POST", "/api/collections/users/records", "", `{"email":"x@example.com","password":"correct horse battery","passwordConfirm":"correct horse battery","handle":"xavier","name":"X","approved":true}`); res.status != 200 {
 		t.Fatalf("sign-up: %d %s", res.status, res.body)
 	}
 	x, _ := app.FindFirstRecordByData("users", "handle", "xavier")
-	if x.GetBool("approved") {
-		t.Fatal("sign-up set approved")
+	if x.GetBool("approved") || x.Verified() {
+		t.Fatal("sign-up granted access")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && app.TestMailer.TotalSend() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if app.TestMailer.TotalSend() != 1 || !strings.Contains(app.TestMailer.LastMessage().HTML, "/app/confirm-verification?token=") {
+		t.Fatalf("verification email: %d messages, html %q", app.TestMailer.TotalSend(), app.TestMailer.LastMessage().HTML)
 	}
 }

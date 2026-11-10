@@ -83,7 +83,7 @@ func (p *Platform) volumeFiles(e *core.RequestEvent) error {
 	}
 	if req.Op != "list" && req.Op != "read" {
 		if !approvedOrNotUser(e.Auth) {
-			return e.ForbiddenError(unapprovedMessage, nil)
+			return e.ForbiddenError(accessDeniedMessage(e.Auth), nil)
 		}
 	}
 	return p.runVolumeFile(e, e.Request.PathValue("id"), e.Auth.Id, req)
