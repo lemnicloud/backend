@@ -255,7 +255,7 @@ func baseExtraField(r *core.Record) string {
 	}
 	for _, f := range []string{
 		"display_name", "description", "icon", "example_entrypoint", "example_source_filename",
-		"example_source_code", "example_build_script", "example_entrypoint_editor", "shell",
+		"example_source_code", "example_build_script", "example_build_script_prefill", "example_entrypoint_editor", "shell",
 		"target_binary_example", "target_binary_example_editor",
 		"entrypoint", "required_mount_path", "env_reference",
 	} {
