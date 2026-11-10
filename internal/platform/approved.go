@@ -36,12 +36,24 @@ func (p *Platform) bindApproved() {
 	p.app.OnRecordUpdateRequest(userWritableCollections...).BindFunc(check)
 	p.app.OnRecordDeleteRequest(userWritableCollections...).BindFunc(check)
 
-	// The first confirmation grants access. A later one must not undo an operator setting approved false.
+	// The first confirmation grants access. A code typed at sign-up is applied then.
+	// A bad code does not stop confirmation. A later confirmation must not undo an operator setting approved false.
 	p.app.OnRecordConfirmVerificationRequest("users").BindFunc(func(e *core.RecordConfirmVerificationRequestEvent) error {
+		pending := ""
 		if !e.Record.Verified() {
 			e.Record.Set("approved", true)
+			pending = normalizeCreditCode(e.Record.GetString("pending_code"))
+			e.Record.Set("pending_code", "")
 		}
-		return e.Next()
+		if err := e.Next(); err != nil {
+			return err
+		}
+		if pending != "" {
+			if _, err := redeemCreditCode(e.App, e.Record, pending); err != nil {
+				e.App.Logger().Warn("signup credit code", "user", e.Record.Id, "error", err)
+			}
+		}
+		return nil
 	})
 
 	// Those flows set verified without being the verification link. Clear that on an account
