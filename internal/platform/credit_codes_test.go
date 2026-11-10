@@ -48,7 +48,8 @@ func TestCreditCodes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if res := jsonRequest(t, srv.URL, "POST", "/api/credits/redeem", token, `{"code":"gift-50"}`); res.status != 200 {
+	res := jsonRequest(t, srv.URL, "POST", "/api/credits/redeem", token, `{"code":"gift-50"}`)
+	if res.status != 200 {
 		t.Fatalf("gift: %d %s", res.status, res.body)
 	}
 	var got creditRedeemResult
