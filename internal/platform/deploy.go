@@ -658,13 +658,36 @@ func (p *Platform) bindDeploys() {
 	})
 }
 
-// tierResources is what a cell or build gets from its tier: rctl rules, and the network
-// caps the runner applies with dummynet. Cells keep it as placed_resources, so editing
-// a tier never changes running cells. Zero network fields mean that direction is unlimited.
+// defaultTmpfsCapMB is the scratch cap when a tier leaves tmpfs_mb empty.
+const defaultTmpfsCapMB = 256
+
+// tmpfsMB is the scratch a cell of this tier gets, in MB. A set tmpfs_mb replaces
+// the default, which is a quarter of memory_mb, capped at defaultTmpfsCapMB, and
+// at least 1 MB when the tier has memory. Scratch is not part of memory_mb.
+func tmpfsMB(tier *core.Record) int {
+	if n := tier.GetInt("tmpfs_mb"); n > 0 {
+		return n
+	}
+	memory := tier.GetInt("memory_mb")
+	n := memory / 4
+	if n > defaultTmpfsCapMB {
+		n = defaultTmpfsCapMB
+	}
+	if n < 1 && memory > 0 {
+		n = 1
+	}
+	return n
+}
+
+// tierResources is what a cell or build gets from its tier: rctl rules, the network
+// caps the runner applies with dummynet, and the resolved scratch size. Cells keep
+// it as placed_resources, so editing a tier never changes running cells. Zero network
+// fields mean that direction is unlimited. Builds ignore tmpfs_mb. Their clone is writable.
 func tierResources(tier *core.Record) json.RawMessage {
 	b, _ := json.Marshal(map[string]any{
 		"cpu":             tier.GetFloat("cpu"),
 		"memory_mb":       tier.GetInt("memory_mb"),
+		"tmpfs_mb":        tmpfsMB(tier),
 		"max_processes":   tier.GetInt("max_processes"),
 		"max_open_files":  tier.GetInt("max_open_files"),
 		"disk_read_mbps":  tier.GetInt("disk_read_mbps"),

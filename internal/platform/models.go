@@ -27,6 +27,8 @@ type ModelTier struct {
 	Name     string  `json:"name"`
 	CPU      float64 `json:"cpu"`
 	MemoryMB int     `json:"memory_mb"`
+	// Scratch per cell, in MB. A quarter of memory, capped at 256, unless the tier sets tmpfs_mb.
+	TmpfsMB int `json:"tmpfs_mb"`
 	// Disk I/O limits per cell; zero (left out) means no limit.
 	DiskReadMBps  int `json:"disk_read_mbps,omitempty"`
 	DiskWriteMBps int `json:"disk_write_mbps,omitempty"`
@@ -156,7 +158,7 @@ func ListModels(app core.App) ([]Model, error) {
 		for _, t := range tiers {
 			if t.GetString("group") == g.Id {
 				m.Tiers = append(m.Tiers, ModelTier{
-					ID: t.Id, Name: t.GetString("name"), CPU: t.GetFloat("cpu"), MemoryMB: t.GetInt("memory_mb"),
+					ID: t.Id, Name: t.GetString("name"), CPU: t.GetFloat("cpu"), MemoryMB: t.GetInt("memory_mb"), TmpfsMB: tmpfsMB(t),
 					DiskReadMBps: t.GetInt("disk_read_mbps"), DiskWriteMBps: t.GetInt("disk_write_mbps"),
 					NetUpMbps: t.GetInt("net_up_mbps"), NetDownMbps: t.GetInt("net_down_mbps"),
 					CreditsPerHour: t.GetFloat("credits_per_hour"),

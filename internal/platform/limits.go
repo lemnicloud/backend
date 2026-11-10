@@ -323,6 +323,7 @@ func decodeRepoUsage(r *core.Record) map[string]api.RepoDisk {
 }
 
 // serviceAllocation is the CPU and memory a service takes from its namespace.
+// Scratch (tmpfs_mb) is host memory beside the tier cap and is not included.
 func serviceAllocation(app core.App, svc *core.Record) (float64, int) {
 	if svc.GetString("desired_state") != "running" {
 		return 0, 0

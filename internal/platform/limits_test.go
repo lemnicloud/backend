@@ -433,6 +433,57 @@ func TestTierDiskIO(t *testing.T) {
 	}
 }
 
+func TestTierTmpfs(t *testing.T) {
+	app := newApp(t)
+	svc, rel, _ := deployFixture(t, app, 1)
+	tier, err := app.FindRecordById("tiers", svc.GetString("tier"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tmpfsMB(tier); got != 64 {
+		t.Fatalf("quarter of 256 = %d, want 64", got)
+	}
+	tier.Set("memory_mb", 2048)
+	if got := tmpfsMB(tier); got != 256 {
+		t.Fatalf("cap = %d, want 256", got)
+	}
+	tier.Set("memory_mb", 3)
+	if got := tmpfsMB(tier); got != 1 {
+		t.Fatalf("small tier = %d, want 1", got)
+	}
+	tier.Set("memory_mb", 1024)
+	tier.Set("tmpfs_mb", 400)
+	if got := tmpfsMB(tier); got != 400 {
+		t.Fatalf("override = %d, want 400", got)
+	}
+	if err := app.Save(tier); err != nil {
+		t.Fatal(err)
+	}
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	cell, err := app.FindFirstRecordByData("cells", "service", svc.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var placed map[string]float64
+	if err := json.Unmarshal([]byte(cell.GetString("placed_resources")), &placed); err != nil {
+		t.Fatal(err)
+	}
+	if placed["tmpfs_mb"] != 400 || placed["memory_mb"] != 1024 {
+		t.Fatalf("placed resources = %v", placed)
+	}
+
+	// Clearing the override returns to the formula. The memory cap is unchanged.
+	tier.Set("tmpfs_mb", 0)
+	if err := app.Save(tier); err != nil {
+		t.Fatal(err)
+	}
+	if got := tmpfsMB(tier); got != 256 {
+		t.Fatalf("cleared override = %d, want 256", got)
+	}
+}
+
 func TestTierNetwork(t *testing.T) {
 	app := newApp(t)
 	svc, rel, _ := deployFixture(t, app, 1)
