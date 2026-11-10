@@ -51,7 +51,7 @@ type ModelRuntime struct {
 	ExampleSourceFilename     string `json:"example_source_filename,omitempty"`
 	ExampleSourceCode         string `json:"example_source_code,omitempty"`
 	ExampleBuildScript        string `json:"example_build_script,omitempty"`
-	ExampleBuildScriptPrefill string `json:"example_build_script_prefill,omitempty"`
+	ExampleBuildScriptPrefill bool   `json:"example_build_script_prefill,omitempty"`
 	ExampleEntrypointEditor   string `json:"example_entrypoint_editor,omitempty"`
 	// CompiledDefault checks Compiled on the new-service form. The two examples are the
 	// repository placeholder and the path copied in when Code editor is selected.
@@ -83,7 +83,7 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	mr := ModelRuntime{
 		ID: r.Id, Name: r.GetString("display_name"), Description: r.GetString("description"), ExampleEntrypoint: r.GetString("example_entrypoint"),
 		ExampleSourceFilename: r.GetString("example_source_filename"), ExampleSourceCode: r.GetString("example_source_code"), ExampleBuildScript: r.GetString("example_build_script"),
-		ExampleBuildScriptPrefill: r.GetString("example_build_script_prefill"),
+		ExampleBuildScriptPrefill: r.GetBool("example_build_script_prefill"),
 		ExampleEntrypointEditor:   r.GetString("example_entrypoint_editor"),
 		CompiledDefault:           r.GetBool("compiled_default"), TargetBinaryExample: r.GetString("target_binary_example"),
 		TargetBinaryExampleEditor: r.GetString("target_binary_example_editor"),

@@ -5,7 +5,8 @@ import (
 	m "ganigeorgiev.com/pocketbase/pocketbase/migrations"
 )
 
-// The value copied into the build script when a runtime is selected. Presentation only.
+// When set, the new-service form copies example_build_script into the build script
+// instead of showing it as a placeholder. Presentation only.
 func init() {
 	m.Register(runtimeBuildScriptPrefillUp, runtimeBuildScriptPrefillDown)
 }
@@ -15,7 +16,7 @@ func runtimeBuildScriptPrefillUp(app core.App) error {
 	if err != nil {
 		return err
 	}
-	runtimes.Fields.Add(&core.TextField{Name: "example_build_script_prefill", Max: 20000})
+	runtimes.Fields.Add(&core.BoolField{Name: "example_build_script_prefill"})
 	return app.Save(runtimes)
 }
 
