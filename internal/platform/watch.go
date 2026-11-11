@@ -181,7 +181,7 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 				SourceCode:     source,
 				Status:         r.GetString("status"),
 				KeepPaths:      keep,
-				RootDir:        svc.GetString("root_dir"),
+				RootDir:        releaseRootDir(svc, r),
 				Compiled:       r.GetBool("compiled"),
 				TargetBinary:   r.GetString("target_binary"),
 			}
@@ -497,7 +497,7 @@ func cellNetwork(app core.App, cell *core.Record) (*core.Record, netip.Prefix, b
 // runtime to run it on, the service's environment (including that runtime's build_envs) and its tier's limits.
 func withBuild(app core.App, release *api.Release, svc, rel *core.Record, script string) error {
 	release.BuildScript = script
-	release.RootDir = svc.GetString("root_dir")
+	release.RootDir = releaseRootDir(svc, rel)
 	release.RuntimeVersion = rel.GetString("runtime_version")
 	runtimeEnvs := map[string]string{}
 	runtimeName := ""
@@ -519,6 +519,13 @@ func withBuild(app core.App, release *api.Release, svc, rel *core.Record, script
 	release.BuildEnv = env
 	release.BuildCacheGeneration = int64(familyRoot(app, svc).GetInt("build_cache_generation"))
 	return nil
+}
+
+func releaseRootDir(svc, rel *core.Record) string {
+	if root := rel.GetString("root_dir"); root != "" {
+		return root
+	}
+	return svc.GetString("root_dir") // Releases created before root_dir was stored.
 }
 
 // networkDNS lists the healthy cells of every service in a network, across all runners.

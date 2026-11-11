@@ -76,6 +76,7 @@ func Register(app core.App) *Platform {
 	p.scheduledHandlers = map[string]scheduledJobHandler{"volume.snapshot": snapshotJobHandler{p: p}}
 	p.bindScheduledJobs()
 	p.bindRuntimes()
+	p.bindRuntimeUpdates()
 	p.bindPlatformConfig()
 	p.bindTierGroups()
 	p.bindApproved()

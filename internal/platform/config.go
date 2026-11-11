@@ -42,6 +42,13 @@ func (p *Platform) bindPlatformConfig() {
 			if err := json.Unmarshal([]byte(e.Record.GetString("value")), &allowed); err != nil {
 				return validation.Errors{"value": validation.NewError("validation_bool", "Must be true or false.")}
 			}
+		case stayCurrentRequiredKey:
+			if e.Record.GetString("scope") != "global" {
+				return validation.Errors{"scope": validation.NewError("validation_global", "Stay Current enforcement is global.")}
+			}
+			if value := e.Record.GetString("value"); value != "true" && value != "false" {
+				return validation.Errors{"value": validation.NewError("validation_bool", "Must be true or false.")}
+			}
 		case buildCacheEnvsKey:
 			if err := validateBuildCacheEnvs(e.Record.GetString("value")); err != nil {
 				return validation.Errors{"value": err}
@@ -51,11 +58,11 @@ func (p *Platform) bindPlatformConfig() {
 	})
 	p.app.OnRecordCreate("platform_config").BindFunc(func(e *core.RecordEvent) error {
 		e.Record.Set("version", 1)
-		return e.Next()
+		return saveStayCurrentPolicy(e)
 	})
 	p.app.OnRecordUpdate("platform_config").BindFunc(func(e *core.RecordEvent) error {
 		e.Record.Set("version", e.Record.Original().GetInt("version")+1)
-		return e.Next()
+		return saveStayCurrentPolicy(e)
 	})
 	storageChanged := func(e *core.RecordEvent) error {
 		if e.Record.GetString("key") == storageDomainKey || e.Record.Original().GetString("key") == storageDomainKey {

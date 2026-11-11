@@ -735,6 +735,9 @@ func updateDeployments(app core.App, serviceID string) error {
 			fallthrough
 		case dep.GetString("status") == "rolling_out":
 			if svc.GetString("release") != rel.Id {
+				if dep.GetString("kind") == "upgrade" {
+					finishDeployment(app, dep, "failed", "Automatic runtime upgrade superseded by another deployment")
+				}
 				continue // a newer deploy took over
 			}
 			if status, msg := rollout(app, svc, rel); status != "" {

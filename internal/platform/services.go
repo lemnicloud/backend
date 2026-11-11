@@ -270,7 +270,7 @@ func hasPort(serviceType string) bool {
 // Fields on services that only the backend writes.
 // parent is set only by POST /api/services/{id}/branches, and ref_missing_since by checkouts
 // and webhooks.
-var backendFields = []string{"release", "env_version", "repo_url_sealed", "source_code_sealed", "parent", "ref_missing_since", "build_cache_generation", "git_generation", "git_cloned_generation", "git_runner_generations", "git_reset_error"}
+var backendFields = []string{"release", "env_version", "repo_url_sealed", "source_code_sealed", "parent", "ref_missing_since", "build_cache_generation", "git_generation", "git_cloned_generation", "git_runner_generations", "git_reset_error", "runtime_update_attempt"}
 
 func setDefault(r *core.Record, field, value string) {
 	if r.GetString(field) == "" {

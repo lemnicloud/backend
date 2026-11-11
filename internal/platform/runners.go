@@ -251,8 +251,12 @@ func applyReleaseStatus(ctx context.Context, app core.App, rel *core.Record, s a
 	}
 	if s.Status == "ready" {
 		// The service's cells now roll onto this release.
-		if err := setRelease(app, rel.GetString("service"), rel); err != nil {
+		if automatic, err := activateRuntimeUpgrade(app, rel); err != nil {
 			return err
+		} else if !automatic {
+			if err := setRelease(app, rel.GetString("service"), rel); err != nil {
+				return err
+			}
 		}
 	}
 	if err := updateDeployments(app, rel.GetString("service")); err != nil {
