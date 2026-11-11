@@ -146,7 +146,9 @@ type Volume struct {
 	Public bool `json:"public,omitempty"`
 	// CopyFrom is the volume, on the same runner, whose files a new volume starts with. The
 	// runner copies them before it first reports the volume ready.
-	CopyFrom string `json:"copy_from,omitempty"`
+	CopyFrom        string           `json:"copy_from,omitempty"`
+	RestoreSnapshot string           `json:"restore_snapshot,omitempty"`
+	Snapshots       []VolumeSnapshot `json:"snapshots,omitempty"`
 }
 
 // CellVolume is a volume mounted into a cell, read-write at /srv/<Path>.
@@ -156,8 +158,27 @@ type CellVolume struct {
 	Path        string `json:"path"`
 }
 
+// VolumeSnapshot is one desired native snapshot on a volume.
+type VolumeSnapshot struct {
+	Status       string `json:"status"`
+	ID           string `json:"id"`
+	DesiredState string `json:"desired_state"`
+}
+
+type VolumeSnapshotStatus struct {
+	ID              string `json:"id"`
+	Status          string `json:"status"`
+	Error           string `json:"error,omitempty"`
+	ReferencedBytes int64  `json:"referenced_bytes"`
+	UniqueBytes     int64  `json:"unique_bytes"`
+}
+
 // VolumeStatus is what a runner reports about a volume.
 type VolumeStatus struct {
+	SnapshotUsedBytes int64                  `json:"snapshot_used_bytes"`
+	LiveUsedBytes     int64                  `json:"live_used_bytes"`
+	Snapshots         []VolumeSnapshotStatus `json:"snapshots,omitempty"`
+
 	Status    string `json:"status"` // "ready" or "failed"
 	UsedBytes int64  `json:"used_bytes"`
 	Error     string `json:"error,omitempty"`

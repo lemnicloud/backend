@@ -60,7 +60,7 @@ func snapshotProto(s *api.WatchResponse) (*runnerv1.Snapshot, error) {
 		}
 		out.Volumes = append(out.Volumes, &runnerv1.Volume{
 			Id: v.ID, NamespaceId: v.NamespaceID, SizeMb: size, ServiceId: v.ServiceID, DesiredState: v.DesiredState, S3: v.S3, Public: v.Public,
-			CopyFromVolumeId: v.CopyFrom,
+			CopyFromVolumeId: v.CopyFrom, RestoreSnapshotId: v.RestoreSnapshot, Snapshots: volumeSnapshotsProto(v.Snapshots),
 		})
 	}
 	for _, q := range s.Quotas {
@@ -246,7 +246,10 @@ func runtimeReportFromProto(r *runnerv1.RuntimeReport) (RuntimeVersionStatus, er
 }
 
 func volumeReportFromProto(r *runnerv1.VolumeReport) (api.VolumeStatus, error) {
-	out := api.VolumeStatus{UsedBytes: r.GetUsedBytes(), Error: r.GetError(), Destroyed: r.GetDestroyed()}
+	out := api.VolumeStatus{UsedBytes: r.GetUsedBytes(), Error: r.GetError(), Destroyed: r.GetDestroyed(), SnapshotUsedBytes: r.GetSnapshotUsedBytes(), LiveUsedBytes: r.GetLiveUsedBytes()}
+	for _, s := range r.GetSnapshots() {
+		out.Snapshots = append(out.Snapshots, api.VolumeSnapshotStatus{ID: s.GetId(), Status: s.GetStatus(), Error: s.GetError(), ReferencedBytes: s.GetReferencedBytes(), UniqueBytes: s.GetUniqueBytes()})
+	}
 	if r.GetDestroyed() && r.GetStatus() == runnerv1.VolumeState_VOLUME_STATE_UNSPECIFIED {
 		return out, nil
 	}
@@ -389,4 +392,12 @@ func copyMap(in map[string]string) map[string]string {
 func asInt32(n int) (int32, bool) {
 	v := int32(n)
 	return v, int(v) == n
+}
+
+func volumeSnapshotsProto(snapshots []api.VolumeSnapshot) []*runnerv1.VolumeSnapshot {
+	var out []*runnerv1.VolumeSnapshot
+	for _, s := range snapshots {
+		out = append(out, &runnerv1.VolumeSnapshot{Id: s.ID, DesiredState: s.DesiredState, Status: s.Status})
+	}
+	return out
 }

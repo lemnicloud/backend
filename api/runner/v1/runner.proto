@@ -23,6 +23,8 @@ enum Capability {
   CAPABILITY_GIT_PROBE = 4;
   // The runner fills a new volume from copy_from_volume_id before reporting it ready.
   CAPABILITY_VOLUME_COPY = 5;
+  // Native snapshots, independent restores, and namespace volume quotas.
+  CAPABILITY_VOLUME_SNAPSHOTS = 6;
 }
 
 enum ErrorReason {
@@ -279,12 +281,30 @@ message GitReport {
   string error = 3;
 }
 
+message VolumeSnapshot {
+  string id = 1;
+  string desired_state = 2;
+  // "ready" also marks a previously captured snapshot that must never be recreated.
+  string status = 3;
+}
+
+message VolumeSnapshotStatus {
+  string id = 1;
+  string status = 2;
+  string error = 3;
+  int64 referenced_bytes = 4;
+  int64 unique_bytes = 5;
+}
+
 message VolumeReport {
   string volume_id = 1;
   VolumeState status = 2;
   int64 used_bytes = 3;
   string error = 4;
   bool destroyed = 5;
+  int64 snapshot_used_bytes = 6;
+  int64 live_used_bytes = 7;
+  repeated VolumeSnapshotStatus snapshots = 8;
 }
 
 // Snapshot is one runner's complete desired state at one revision.
@@ -464,6 +484,8 @@ message Volume {
   // A volume made as a copy: the runner fills it with this volume's files, on the same
   // runner, before reporting it ready.
   string copy_from_volume_id = 8;
+  string restore_snapshot_id = 9;
+  repeated VolumeSnapshot snapshots = 10;
 }
 
 message NamespaceQuota {

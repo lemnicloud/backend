@@ -627,7 +627,9 @@ func branchVolumes(app core.App, p *Platform, parent *core.Record, specs map[str
 			if src.GetString("status") != "ready" {
 				return nil, apis.NewBadRequestError("The volume "+src.GetString("name")+" isn't ready, so its data can't be copied yet.", nil)
 			}
-			floor := int((src.GetInt("used_bytes")+1<<20-1)>>20) + volumeShrinkMarginMB
+			// Copies contain live files, so snapshot-retained blocks do not increase their minimum size.
+			liveBytes := max(0, src.GetInt("used_bytes")-src.GetInt("snapshot_used_bytes"))
+			floor := int((liveBytes+1<<20-1)>>20) + volumeShrinkMarginMB
 			if plan.sizeMB < floor {
 				return nil, apis.NewBadRequestError(fmt.Sprintf("A copy of %s needs at least %s: it stores %s.",
 					src.GetString("name"), formatMB(floor), formatMB(floor-volumeShrinkMarginMB)), nil)

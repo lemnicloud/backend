@@ -101,6 +101,7 @@ func Register(app core.App) *Platform {
 			},
 		})
 		p.bindFileRoutes(se)
+		p.bindVolumeSnapshots(se)
 		p.bindSecretRoutes(se)
 		p.bindWebhookRoutes(se)
 		se.Router.POST("/api/services/{id}/deploy", requireApproved(p.deploy)).Bind(apis.RequireAuth("users"))

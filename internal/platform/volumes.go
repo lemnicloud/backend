@@ -20,7 +20,7 @@ import (
 )
 
 // Fields on volumes that only the backend and runners write.
-var volumeBackendFields = []string{"runner", "desired_state", "status", "used_bytes", "last_error", "copy_from"}
+var volumeBackendFields = []string{"runner", "desired_state", "status", "used_bytes", "last_error", "copy_from", "restore_snapshot", "snapshot_used_bytes", "live_used_bytes"}
 
 // One mount path segment: no spaces or shell-special characters.
 var mountSegmentRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -92,20 +92,39 @@ func (p *Platform) bindVolumes() {
 	// Deleting a volume destroys its data, so it must be detached first, and the record goes
 	// only after its runner has destroyed the dataset (see applyVolumeStatus).
 	p.app.OnRecordDeleteRequest("volumes").BindFunc(func(e *core.RecordRequestEvent) error {
-		v := e.Record
-		if id := v.GetString("service"); id != "" {
-			name := "its service"
-			if svc, err := e.App.FindRecordById("services", id); err == nil {
-				name = svc.GetString("name")
+		immediate := false
+		err := e.App.RunInTransaction(func(tx core.App) error {
+			// Serialize with snapshot creation and restore requests; re-read the current attachment.
+			v, err := tx.FindRecordById("volumes", e.Record.Id)
+			if err != nil {
+				return err
 			}
-			return apis.NewBadRequestError("Detach this volume from "+name+" first.", nil)
-		}
-		if v.GetString("runner") == "" {
-			return e.Next() // never placed: nothing to destroy
-		}
-		v.Set("desired_state", "deleted")
-		if err := e.App.Save(v); err != nil {
+			if id := v.GetString("service"); id != "" {
+				name := "its service"
+				if svc, err := tx.FindRecordById("services", id); err == nil {
+					name = svc.GetString("name")
+				}
+				return apis.NewBadRequestError("Detach this volume from "+name+" first.", nil)
+			}
+			snapshots, err := tx.FindAllRecords("volume_snapshots", dbx.HashExp{"volume": v.Id})
+			if err != nil {
+				return err
+			}
+			if len(snapshots) > 0 {
+				return apis.NewBadRequestError("Delete this volume’s snapshots first.", nil)
+			}
+			if v.GetString("runner") == "" {
+				immediate = true
+				return nil
+			}
+			v.Set("desired_state", "deleted")
+			return tx.Save(v)
+		})
+		if err != nil {
 			return err
+		}
+		if immediate {
+			return e.Next()
 		}
 		return e.NoContent(204)
 	})
@@ -321,6 +340,15 @@ func volumeRunner(app core.App, serviceID string) (*core.Record, error) {
 // applyVolumeStatus writes a volume report. Destroyed deletes a volume the
 // backend already marked deleted, once the runner says the dataset is gone.
 func applyVolumeStatus(ctx context.Context, app core.App, v *core.Record, s api.VolumeStatus) error {
+	return app.RunInTransaction(func(tx core.App) error {
+		current, err := tx.FindRecordById("volumes", v.Id)
+		if err != nil {
+			return err
+		}
+		return applyVolumeStatusRecord(ctx, tx, current, s)
+	})
+}
+func applyVolumeStatusRecord(ctx context.Context, app core.App, v *core.Record, s api.VolumeStatus) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -336,6 +364,11 @@ func applyVolumeStatus(ctx context.Context, app core.App, v *core.Record, s api.
 	copied := v.GetString("copy_from") != "" && v.GetString("status") != "ready" && s.Status == "ready"
 	v.Set("status", s.Status)
 	v.Set("used_bytes", s.UsedBytes)
+	v.Set("snapshot_used_bytes", s.SnapshotUsedBytes)
+	v.Set("live_used_bytes", s.LiveUsedBytes)
+	if err := applyVolumeSnapshotStatuses(app, v, s.Snapshots); err != nil {
+		return err
+	}
 	v.Set("last_error", s.Error)
 	if err := app.Save(v); err != nil {
 		return err

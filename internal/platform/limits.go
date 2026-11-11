@@ -48,8 +48,9 @@ type Usage struct {
 	MemoryMB  int     `json:"memory_mb"`
 	StorageMB int     `json:"storage_mb"`
 	// VolumeUsedBytes is the bytes stored in the namespace's volumes.
-	VolumeUsedBytes int64 `json:"volume_used_bytes"`
-	Networks        int   `json:"networks"`
+	VolumeUsedBytes         int64 `json:"volume_used_bytes"`
+	VolumeSnapshotUsedBytes int64 `json:"volume_snapshot_used_bytes"`
+	Networks                int   `json:"networks"`
 	// CreditsPerHour is the running cells plus storage, at the sizes now.
 	CreditsPerHour float64 `json:"credits_per_hour"`
 	// StorageCreditsPerHour is the storage part of CreditsPerHour: repository bytes and volume
@@ -228,7 +229,7 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 	}
 	err = app.DB().NewQuery(`
 		SELECT COALESCE(SUM(size_mb), 0) AS mb FROM volumes
-		WHERE namespace = {:ns} AND desired_state != 'deleted' AND id != {:vol}`).
+		WHERE namespace = {:ns} AND id != {:vol}`).
 		Bind(dbx.Params{"ns": namespaceID, "vol": exceptVolume}).One(&storage)
 	if err != nil {
 		return u, err
@@ -239,17 +240,19 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 	}
 	u.CPU, u.MemoryMB, u.StorageMB, u.VolumeUsedBytes, u.Networks, u.CreditsPerHour = compute.CPU, compute.Memory, storage.MB, 0, int(networks), compute.Credits
 	var usedBytes struct {
-		Bytes int64 `db:"bytes"`
-		S3    int64 `db:"s3"`
+		Bytes     int64 `db:"bytes"`
+		S3        int64 `db:"s3"`
+		Snapshots int64 `db:"snapshots"`
 	}
 	err = app.DB().NewQuery(`
-		SELECT COALESCE(SUM(used_bytes), 0) AS bytes, COALESCE(SUM(CASE WHEN s3 THEN used_bytes ELSE 0 END), 0) AS s3 FROM volumes
-		WHERE namespace = {:ns} AND desired_state != 'deleted'`).
+		SELECT COALESCE(SUM(used_bytes), 0) AS bytes, COALESCE(SUM(snapshot_used_bytes),0) AS snapshots, COALESCE(SUM(CASE WHEN s3 THEN used_bytes ELSE 0 END), 0) AS s3 FROM volumes
+		WHERE namespace = {:ns}`).
 		Bind(dbx.Params{"ns": namespaceID}).One(&usedBytes)
 	if err != nil {
 		return u, err
 	}
 	u.VolumeUsedBytes = usedBytes.Bytes
+	u.VolumeSnapshotUsedBytes = usedBytes.Snapshots
 	var repoBytes int64
 	u.RepoMB, repoBytes, u.Repos, u.BuildCaches, err = namespaceRepoUsage(app, namespaceID)
 	if err != nil {

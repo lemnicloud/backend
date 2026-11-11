@@ -310,17 +310,29 @@ func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
 		}
 		for _, v := range volumes {
 			s.Volumes = append(s.Volumes, api.Volume{
-				ID:           v.Id,
-				NamespaceID:  v.GetString("namespace"),
-				SizeMB:       v.GetInt("size_mb"),
-				ServiceID:    v.GetString("service"),
-				DesiredState: v.GetString("desired_state"),
-				S3:           v.GetBool("s3"),
-				Public:       v.GetBool("public"),
-				CopyFrom:     v.GetString("copy_from"),
+				ID:              v.Id,
+				NamespaceID:     v.GetString("namespace"),
+				SizeMB:          v.GetInt("size_mb"),
+				ServiceID:       v.GetString("service"),
+				DesiredState:    v.GetString("desired_state"),
+				S3:              v.GetBool("s3"),
+				Public:          v.GetBool("public"),
+				CopyFrom:        v.GetString("copy_from"),
+				RestoreSnapshot: v.GetString("restore_snapshot"),
 			})
 		}
 
+		snapshots, err := tx.FindAllRecords("volume_snapshots", dbx.HashExp{"runner": runner.Id})
+		if err != nil {
+			return err
+		}
+		for _, snapshot := range snapshots {
+			for i := range s.Volumes {
+				if s.Volumes[i].ID == snapshot.GetString("volume") {
+					s.Volumes[i].Snapshots = append(s.Volumes[i].Snapshots, api.VolumeSnapshot{ID: snapshot.Id, DesiredState: snapshot.GetString("desired_state"), Status: snapshotCreationState(snapshot)})
+				}
+			}
+		}
 		if err := fillRepoState(tx, s, runner.Id); err != nil {
 			return err
 		}
