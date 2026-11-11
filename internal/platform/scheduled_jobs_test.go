@@ -415,3 +415,81 @@ func TestScheduledSnapshotOfflineRunnerAndPause(t *testing.T) {
 		t.Fatal("job did not recover", err, run)
 	}
 }
+
+func TestScheduledJobPreviewAndDetail(t *testing.T) {
+	f := newScheduleFixture(t)
+	viewer, _ := newUser(t, f.app, "previewviewer")
+	_, _ = newUser(t, f.app, "previewstranger")
+	mustCreate(t, f.app, "namespace_members", map[string]any{"namespace": f.ns.Id, "user": viewer.Id, "role": "viewer"})
+	job := f.job(t, "volume.snapshot", time.Now().UTC().Add(time.Hour), 0)
+	srv := serveApp(t, f.app)
+	base := "/api/namespaces/" + f.ns.Id + "/scheduled-jobs"
+	request := func(method, path, auth, body string) (int, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", auth)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	token := userToken(t, f.app, "previewviewer")
+	code, b := request("GET", base+"/"+job.Id, token, "")
+	if code != 200 || !strings.Contains(string(b), job.Id) {
+		t.Fatalf("reader detail: %d %s", code, b)
+	}
+	if code, _ = request("GET", base+"/"+job.Id, userToken(t, f.app, "previewstranger"), ""); code != 404 {
+		t.Fatalf("outsider detail: %d", code)
+	}
+	if code, _ = request("GET", base+"/missing", token, ""); code != 404 {
+		t.Fatalf("missing detail: %d", code)
+	}
+	started := time.Now().UTC()
+	code, b = request("POST", base+"/preview", token, `{"expression":"0 0 * * *","timezone":"Asia/Jakarta"}`)
+	if code != 200 {
+		t.Fatalf("preview: %d %s", code, b)
+	}
+	var preview struct {
+		Next     []time.Time `json:"next_runs"`
+		Timezone string      `json:"timezone"`
+	}
+	if err := json.Unmarshal(b, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.Next) != 5 || preview.Timezone != "Asia/Jakarta" {
+		t.Fatalf("preview result: %s", b)
+	}
+	zone, _ := time.LoadLocation("Asia/Jakarta")
+	previous := started
+	for _, next := range preview.Next {
+		local := next.In(zone)
+		if !next.After(previous) || local.Hour() != 0 || local.Minute() != 0 {
+			t.Fatalf("wrong future occurrence: %v", next)
+		}
+		previous = next
+	}
+	for _, body := range []string{`{"expression":"not a cron","timezone":"UTC"}`, `{"expression":"@every 1s","timezone":"UTC"}`, `{"expression":"0 0 30 2 *","timezone":"UTC"}`, `{"expression":"0 0 * * *","timezone":"Not/AZone"}`} {
+		if code, b = request("POST", base+"/preview", token, body); code != 400 {
+			t.Fatalf("invalid preview accepted: %d %s", code, b)
+		}
+	}
+	if code, _ = request("POST", base+"/preview", userToken(t, f.app, "previewstranger"), `{"expression":"@daily"}`); code != 404 {
+		t.Fatalf("outsider preview: %d", code)
+	}
+	if code, b = request("POST", base+"/preview", token, `{"expression":"@hourly"}`); code != 200 || !strings.Contains(string(b), `"timezone":"UTC"`) {
+		t.Fatalf("default timezone: %d %s", code, b)
+	}
+	if n, _ := f.app.CountRecords("scheduled_jobs"); n != 1 {
+		t.Fatal("preview changed stored jobs")
+	}
+	if n, _ := f.app.CountRecords("scheduled_job_runs"); n != 0 {
+		t.Fatal("preview created a run")
+	}
+	if n, _ := f.app.CountRecords("volume_snapshots"); n != 0 {
+		t.Fatal("preview created a snapshot")
+	}
+}
