@@ -106,6 +106,13 @@ func (p *Platform) bindVolumes() {
 				}
 				return apis.NewBadRequestError("Detach this volume from "+name+" first.", nil)
 			}
+			enabledSchedules, err := tx.CountRecords("scheduled_jobs", dbx.HashExp{"kind": "volume.snapshot", "target_id": v.Id, "enabled": true})
+			if err != nil {
+				return err
+			}
+			if enabledSchedules > 0 {
+				return apis.NewBadRequestError("Pause or delete this volume’s snapshot schedules first.", nil)
+			}
 			snapshots, err := tx.FindAllRecords("volume_snapshots", dbx.HashExp{"volume": v.Id})
 			if err != nil {
 				return err

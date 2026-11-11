@@ -15,6 +15,10 @@ import (
 
 // Platform carries state shared by hooks and handlers.
 type Platform struct {
+	scheduledMu       sync.Mutex
+	scheduledStopped  atomic.Bool
+	scheduledHandlers map[string]scheduledJobHandler
+
 	app          core.App
 	notifier     *notifier
 	edgeNotifier *notifier
@@ -69,6 +73,8 @@ func Register(app core.App) *Platform {
 	p.bindBranches()
 	p.bindNetworks()
 	p.bindVolumes()
+	p.scheduledHandlers = map[string]scheduledJobHandler{"volume.snapshot": snapshotJobHandler{p: p}}
+	p.bindScheduledJobs()
 	p.bindRuntimes()
 	p.bindPlatformConfig()
 	p.bindTierGroups()
@@ -102,6 +108,7 @@ func Register(app core.App) *Platform {
 		})
 		p.bindFileRoutes(se)
 		p.bindVolumeSnapshots(se)
+		p.bindScheduledJobRoutes(se)
 		p.bindSecretRoutes(se)
 		p.bindWebhookRoutes(se)
 		se.Router.POST("/api/services/{id}/deploy", requireApproved(p.deploy)).Bind(apis.RequireAuth("users"))

@@ -83,37 +83,9 @@ func (p *Platform) createVolumeSnapshot(e *core.RequestEvent) error {
 	}
 	var snapshot *core.Record
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		v, err := snapshotVolumeAccess(tx, e.Request.PathValue("id"), e.Auth.Id, true)
-		if err != nil {
-			return err
-		}
-		if !p.runnerCan(v.GetString("runner"), runnerv1.Capability_CAPABILITY_VOLUME_SNAPSHOTS) {
-			return apis.NewApiError(http.StatusServiceUnavailable, "The volume runner must be connected and support snapshots.", nil)
-		}
-		if err = readyForSnapshot(v); err != nil {
-			return err
-		}
-		if err = checkVolumeOverdrawn(tx, v, "snapshot"); err != nil {
-			return err
-		}
-		c, err := tx.FindCollectionByNameOrId("volume_snapshots")
-		if err != nil {
-			return err
-		}
-		snapshot = core.NewRecord(c)
-		name := strings.TrimSpace(body.Name)
-		if name == "" {
-			name = "Snapshot " + time.Now().UTC().Format("2006-01-02 15:04:05 UTC")
-		}
-		snapshot.Set("namespace", v.GetString("namespace"))
-		snapshot.Set("volume", v.Id)
-		snapshot.Set("runner", v.GetString("runner"))
-		snapshot.Set("created_by", e.Auth.Id)
-		snapshot.Set("name", name)
-		snapshot.Set("desired_state", "present")
-		snapshot.Set("status", "pending")
-		snapshot.Set("size_mb", v.GetInt("size_mb"))
-		return tx.Save(snapshot)
+		var err error
+		snapshot, err = p.queueVolumeSnapshot(tx, e.Request.PathValue("id"), e.Auth.Id, body.Name, "", "", time.Now().UTC())
+		return err
 	})
 	if err != nil {
 		return err
@@ -130,19 +102,7 @@ func (p *Platform) deleteVolumeSnapshot(e *core.RequestEvent) error {
 		if err != nil {
 			return err
 		}
-		// Keep a source snapshot until all independent copies have finished or been deleted.
-		restores, err := tx.FindAllRecords("volumes", dbx.HashExp{"restore_snapshot": s.Id})
-		if err != nil {
-			return err
-		}
-		for _, r := range restores {
-			if r.GetString("status") != "ready" {
-				return apis.NewBadRequestError("Wait for restores to finish, or delete the unfinished restored volumes first.", nil)
-			}
-		}
-		s.Set("desired_state", "deleted")
-		s.Set("last_error", "")
-		return tx.Save(s)
+		return queueVolumeSnapshotDeletion(tx, s)
 	})
 	if err != nil {
 		return err
@@ -249,4 +209,58 @@ func snapshotCreationState(s *core.Record) string {
 		return "ready"
 	}
 	return s.GetString("status")
+}
+
+// Both manual and scheduled snapshots use the same authorization and placement checks.
+func (p *Platform) queueVolumeSnapshot(app core.App, volume, user, name, schedule, run string, now time.Time) (*core.Record, error) {
+	v, err := snapshotVolumeAccess(app, volume, user, true)
+	if err != nil {
+		return nil, err
+	}
+	if !p.runnerCan(v.GetString("runner"), runnerv1.Capability_CAPABILITY_VOLUME_SNAPSHOTS) {
+		return nil, apis.NewApiError(http.StatusServiceUnavailable, "The volume runner must be connected and support snapshots.", nil)
+	}
+	if err = readyForSnapshot(v); err != nil {
+		return nil, err
+	}
+	if err = checkVolumeOverdrawn(app, v, "snapshot"); err != nil {
+		return nil, err
+	}
+	c, err := app.FindCollectionByNameOrId("volume_snapshots")
+	if err != nil {
+		return nil, err
+	}
+	s := core.NewRecord(c)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "Snapshot " + now.UTC().Format("2006-01-02 15:04:05 UTC")
+	}
+	s.Set("namespace", v.GetString("namespace"))
+	s.Set("volume", v.Id)
+	s.Set("runner", v.GetString("runner"))
+	s.Set("created_by", user)
+	s.Set("name", name)
+	s.Set("desired_state", "present")
+	s.Set("status", "pending")
+	s.Set("size_mb", v.GetInt("size_mb"))
+	s.Set("schedule_id", schedule)
+	s.Set("scheduled_run", run)
+	if err = app.Save(s); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+func queueVolumeSnapshotDeletion(app core.App, s *core.Record) error {
+	restores, err := app.FindAllRecords("volumes", dbx.HashExp{"restore_snapshot": s.Id})
+	if err != nil {
+		return err
+	}
+	for _, r := range restores {
+		if r.GetString("status") != "ready" {
+			return apis.NewBadRequestError("Wait for restores to finish, or delete the unfinished restored volumes first.", nil)
+		}
+	}
+	s.Set("desired_state", "deleted")
+	s.Set("last_error", "")
+	return app.Save(s)
 }
