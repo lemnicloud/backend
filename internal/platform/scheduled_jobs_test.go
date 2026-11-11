@@ -74,13 +74,12 @@ func newScheduleFixture(t *testing.T) scheduleFixture {
 func (f scheduleFixture) job(t *testing.T, kind string, due time.Time, keep int) *core.Record {
 	return mustCreate(t, f.app, "scheduled_jobs", map[string]any{"namespace": f.ns.Id, "run_as": f.actor.Id, "name": "Daily recovery", "kind": kind, "target_id": f.volume.Id, "expression": "* * * * *", "timezone": "UTC", "enabled": true, "next_run": due, "config": map[string]any{"keep_last": keep}})
 }
-func TestScheduledCronTimezones(t *testing.T) {
+func TestScheduledCronUTC(t *testing.T) {
 	cases := []struct{ expr, zone, after, want string }{
 		{"0 0 * * *", "UTC", "2026-11-11T00:01:00Z", "2026-11-12T00:00:00Z"},
-		{"@daily", "Asia/Jakarta", "2026-11-11T00:01:00Z", "2026-11-11T17:00:00Z"},
+		{"@daily", "", "2026-11-11T00:01:00+07:00", "2026-11-11T00:00:00Z"},
+		{"15 * * * *", "UTC", "2026-11-11T07:31:00+07:00", "2026-11-11T01:15:00Z"},
 		{"0 0 1 * MON", "UTC", "2026-11-01T00:01:00Z", "2026-11-02T00:00:00Z"},
-		{"30 2 * * *", "America/New_York", "2026-03-08T05:00:00Z", "2026-03-09T06:30:00Z"},
-		{"30 1 * * *", "America/New_York", "2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z"},
 	}
 	for _, c := range cases {
 		schedule, err := scheduledCron(c.expr, c.zone)
@@ -97,8 +96,10 @@ func TestScheduledCronTimezones(t *testing.T) {
 			t.Fatalf("accepted %s", expr)
 		}
 	}
-	if _, err := scheduledCron("@daily", "Not/AZone"); err == nil {
-		t.Fatal("accepted invalid timezone")
+	for _, zone := range []string{"Asia/Jakarta", "America/New_York", "Local", "Not/AZone"} {
+		if _, err := scheduledCron("@daily", zone); err == nil {
+			t.Fatalf("accepted non-UTC timezone %s", zone)
+		}
 	}
 }
 func TestScheduledJobsPersistenceAndDeduplication(t *testing.T) {
@@ -313,13 +314,13 @@ func TestScheduledJobAPI(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, b
 	}
-	body := fmt.Sprintf(`{"name":"Nightly snapshots","kind":"volume.snapshot","target_id":"%s","expression":"0 0 * * *","timezone":"Asia/Jakarta","enabled":true,"config":{"keep_last":0}}`, f.volume.Id)
+	body := fmt.Sprintf(`{"name":"Nightly snapshots","kind":"volume.snapshot","target_id":"%s","expression":"0 0 * * *","timezone":"UTC","enabled":true,"config":{"keep_last":0}}`, f.volume.Id)
 	for _, auth := range []string{userToken(t, f.app, "cronviewer"), userToken(t, f.app, "cronstranger")} {
 		if code, _ := request("POST", base, auth, body); code != 404 {
 			t.Fatalf("unauthorized create %d", code)
 		}
 	}
-	for _, bad := range []string{strings.Replace(body, "0 0 * * *", "not-cron", 1), strings.Replace(body, "Asia/Jakarta", "Not/AZone", 1), strings.Replace(body, `"keep_last":0`, `"keep_last":-1`, 1), strings.Replace(body, `"kind":"volume.snapshot"`, `"kind":"shell.arbitrary"`, 1)} {
+	for _, bad := range []string{strings.Replace(body, "0 0 * * *", "not-cron", 1), strings.Replace(body, `"timezone":"UTC"`, `"timezone":"Asia/Jakarta"`, 1), strings.Replace(body, `"keep_last":0`, `"keep_last":-1`, 1), strings.Replace(body, `"kind":"volume.snapshot"`, `"kind":"shell.arbitrary"`, 1)} {
 		if code, b := request("POST", base, token, bad); code != 400 {
 			t.Fatalf("invalid schedule: %d %s", code, b)
 		}
@@ -449,7 +450,7 @@ func TestScheduledJobPreviewAndDetail(t *testing.T) {
 		t.Fatalf("missing detail: %d", code)
 	}
 	started := time.Now().UTC()
-	code, b = request("POST", base+"/preview", token, `{"expression":"0 0 * * *","timezone":"Asia/Jakarta"}`)
+	code, b = request("POST", base+"/preview", token, `{"expression":"0 0 * * *","timezone":"UTC"}`)
 	if code != 200 {
 		t.Fatalf("preview: %d %s", code, b)
 	}
@@ -460,10 +461,10 @@ func TestScheduledJobPreviewAndDetail(t *testing.T) {
 	if err := json.Unmarshal(b, &preview); err != nil {
 		t.Fatal(err)
 	}
-	if len(preview.Next) != 5 || preview.Timezone != "Asia/Jakarta" {
+	if len(preview.Next) != 5 || preview.Timezone != "UTC" {
 		t.Fatalf("preview result: %s", b)
 	}
-	zone, _ := time.LoadLocation("Asia/Jakarta")
+	zone := time.UTC
 	previous := started
 	for _, next := range preview.Next {
 		local := next.In(zone)
@@ -472,7 +473,7 @@ func TestScheduledJobPreviewAndDetail(t *testing.T) {
 		}
 		previous = next
 	}
-	for _, body := range []string{`{"expression":"not a cron","timezone":"UTC"}`, `{"expression":"@every 1s","timezone":"UTC"}`, `{"expression":"0 0 30 2 *","timezone":"UTC"}`, `{"expression":"0 0 * * *","timezone":"Not/AZone"}`} {
+	for _, body := range []string{`{"expression":"not a cron","timezone":"UTC"}`, `{"expression":"@every 1s","timezone":"UTC"}`, `{"expression":"0 0 30 2 *","timezone":"UTC"}`, `{"expression":"0 0 * * *","timezone":"Not/AZone"}`, `{"expression":"0 0 * * *","timezone":"Asia/Jakarta"}`} {
 		if code, b = request("POST", base+"/preview", token, body); code != 400 {
 			t.Fatalf("invalid preview accepted: %d %s", code, b)
 		}

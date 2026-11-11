@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	_ "time/tzdata"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
@@ -40,18 +39,14 @@ func scheduledCron(expression, timezone string) (cron.Schedule, error) {
 	if len(strings.Fields(expression)) != 5 || strings.Contains(expression, "=") {
 		return nil, apis.NewBadRequestError("Enter a five-field cron expression (minute hour day month weekday).", nil)
 	}
-	if timezone == "" || timezone == "Local" {
-		return nil, apis.NewBadRequestError("Enter an explicit IANA timezone, such as UTC or Asia/Jakarta.", nil)
-	}
-	location, err := time.LoadLocation(timezone)
-	if err != nil {
-		return nil, apis.NewBadRequestError("Enter an IANA timezone, such as UTC or Asia/Jakarta.", nil)
+	if timezone != "" && timezone != "UTC" {
+		return nil, apis.NewBadRequestError("Schedules use UTC only.", nil)
 	}
 	parsed, err := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow).Parse(expression)
 	if err != nil {
 		return nil, apis.NewBadRequestError("Invalid cron expression: "+err.Error(), nil)
 	}
-	parsed.(*cron.SpecSchedule).Location = location
+	parsed.(*cron.SpecSchedule).Location = time.UTC
 	return parsed, nil
 }
 func nextScheduledRun(job *core.Record, after time.Time) (time.Time, error) {
