@@ -66,12 +66,12 @@ func (p *Platform) bindNamespaces() {
 		return e.Next()
 	})
 
-	// approved and namespace_creator are operator grants. A user cannot set them on sign-up or later.
+	// approved, namespace_creator and superadmin are operator grants. A user cannot set them on sign-up or later.
 	// Confirming the verification email sets approved in its own hook, which does not pass through here.
 	keepGrants := func(e *core.RecordRequestEvent) error {
 		e.Record.Set("name", strings.TrimSpace(e.Record.GetString("name")))
 		if !e.HasSuperuserAuth() {
-			for _, field := range []string{"approved", "namespace_creator"} {
+			for _, field := range []string{"approved", "namespace_creator", "superadmin"} {
 				keep := false
 				if orig := e.Record.Original(); orig != nil {
 					keep = orig.GetBool(field)
@@ -185,7 +185,7 @@ func (p *Platform) bindNamespaces() {
 		if ns.GetString("kind") != "shared" {
 			return e.BadRequestError("A personal namespace can't be deleted.", nil)
 		}
-		if !e.HasSuperuserAuth() && !isRole(e.App, ns.Id, e.Auth.Id, "owner") {
+		if !e.HasSuperuserAuth() && !isNamespaceSuperadmin(e.Auth) && !isRole(e.App, ns.Id, e.Auth.Id, "owner") {
 			return e.ForbiddenError("Only an owner can delete a namespace.", nil)
 		}
 		if msg := namespaceDeleteBlocker(e.App, ns.Id); msg != "" {
@@ -208,7 +208,7 @@ func (p *Platform) bindNamespaces() {
 
 	// Owner changes need an owner, and a namespace always keeps at least one owner.
 	p.app.OnRecordCreateRequest("namespace_members").BindFunc(func(e *core.RecordRequestEvent) error {
-		if e.Record.GetString("role") == "owner" && !e.HasSuperuserAuth() && !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
+		if e.Record.GetString("role") == "owner" && !e.HasSuperuserAuth() && !isNamespaceSuperadmin(e.Auth) && !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
 			return e.ForbiddenError("Only an owner can add an owner.", nil)
 		}
 		return e.Next()
@@ -220,7 +220,7 @@ func (p *Platform) bindNamespaces() {
 		}
 		wasOwner, isOwner := orig.GetString("role") == "owner", e.Record.GetString("role") == "owner"
 		if wasOwner != isOwner {
-			if !e.HasSuperuserAuth() && !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
+			if !e.HasSuperuserAuth() && !isNamespaceSuperadmin(e.Auth) && !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
 				return e.ForbiddenError("Only an owner can grant or revoke ownership.", nil)
 			}
 			if wasOwner && ownerCount(e.App, e.Record.GetString("namespace")) <= 1 {
@@ -231,7 +231,7 @@ func (p *Platform) bindNamespaces() {
 	})
 	p.app.OnRecordDeleteRequest("namespace_members").BindFunc(func(e *core.RecordRequestEvent) error {
 		if e.Record.GetString("role") == "owner" {
-			if !e.HasSuperuserAuth() && !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
+			if !e.HasSuperuserAuth() && !isNamespaceSuperadmin(e.Auth) && !isRole(e.App, e.Record.GetString("namespace"), e.Auth.Id, "owner") {
 				return e.ForbiddenError("Only an owner can remove an owner.", nil)
 			}
 			if ownerCount(e.App, e.Record.GetString("namespace")) <= 1 {
@@ -265,7 +265,7 @@ type namespaceMemberView struct {
 // namespace. The users collection stays private, so a membership expand cannot load another account.
 func (p *Platform) listNamespaceMembers(e *core.RequestEvent) error {
 	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), e.Auth.Id) {
+	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
 	members, err := e.App.FindAllRecords("namespace_members", dbx.HashExp{"namespace": ns.Id})
@@ -298,13 +298,13 @@ func (p *Platform) listNamespaceMembers(e *core.RequestEvent) error {
 // records API, where the collection rules and request hooks enforce the same role boundaries.
 func (p *Platform) addNamespaceMember(e *core.RequestEvent) error {
 	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), e.Auth.Id) {
+	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
 	if ns.GetString("kind") != "shared" {
 		return e.BadRequestError("Members can only be added to a shared namespace.", nil)
 	}
-	isOwner := isRole(e.App, ns.Id, e.Auth.Id, "owner")
+	isOwner := isNamespaceSuperadmin(e.Auth) || isRole(e.App, ns.Id, e.Auth.Id, "owner")
 	if !isOwner && !isRole(e.App, ns.Id, e.Auth.Id, "admin") {
 		return e.ForbiddenError("Only an owner or admin can manage members.", nil)
 	}

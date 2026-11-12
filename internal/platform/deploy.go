@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -29,7 +28,7 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
+	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	var req deployRequest

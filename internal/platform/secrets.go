@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -75,7 +74,7 @@ func (p *Platform) bindSecretRoutes(se *core.ServeEvent) {
 // secretNamespace is the namespace in the path, when the user holds role in it.
 func secretNamespace(e *core.RequestEvent, role string) (*core.Record, error) {
 	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
-	if err != nil || e.Auth == nil || !slices.Contains(ns.GetStringSlice(role), e.Auth.Id) {
+	if err != nil || e.Auth == nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, role) {
 		return nil, apis.NewNotFoundError("Namespace not found.", nil)
 	}
 	return ns, nil

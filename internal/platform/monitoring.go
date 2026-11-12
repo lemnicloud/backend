@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -152,7 +151,7 @@ func (p *Platform) openMonitoring(e *core.RequestEvent) error {
 		return e.ForbiddenError("You can't view this service.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), user.Id) {
+	if err != nil || !hasNamespaceAccess(e.App, ns, user.Id, "readers") {
 		return e.ForbiddenError("You can't view this service.", nil)
 	}
 
@@ -256,7 +255,7 @@ func (p *Platform) verifyMonitoring(e *core.RequestEvent) error {
 		return deny()
 	}
 	ns, err := e.App.FindRecordById("namespaces", namespaceCookie.Value)
-	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), user.Id) {
+	if err != nil || !hasNamespaceAccess(e.App, ns, user.Id, "readers") {
 		return deny()
 	}
 	e.Response.Header().Set("Remote-User", grafanaLogin(ns.Id))

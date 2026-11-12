@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -136,7 +135,7 @@ func (p *Platform) openShellTicket(ctx context.Context, app core.App, userID, se
 		return "", apis.NewNotFoundError("Service not found.", nil)
 	}
 	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), userID) {
+	if err != nil || !hasNamespaceAccess(app, ns, userID, "writers") {
 		return "", apis.NewNotFoundError("Service not found.", nil)
 	}
 	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))

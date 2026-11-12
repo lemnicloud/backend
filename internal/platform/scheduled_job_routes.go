@@ -3,7 +3,6 @@ package platform
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -41,7 +40,7 @@ func scheduledNamespaceAccess(app core.App, ns, user string, write bool) error {
 	if write {
 		field = "writers"
 	}
-	if !slices.Contains(namespace.GetStringSlice(field), user) {
+	if !hasNamespaceAccess(app, namespace, user, field) {
 		return apis.NewNotFoundError("Namespace not found.", nil)
 	}
 	if write {

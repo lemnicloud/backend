@@ -37,7 +37,7 @@ func snapshotVolumeAccess(app core.App, id, user string, write bool) (*core.Reco
 	if write {
 		field = "writers"
 	}
-	if !slices.Contains(ns.GetStringSlice(field), user) {
+	if !hasNamespaceAccess(app, ns, user, field) {
 		return nil, apis.NewNotFoundError("Volume not found.", nil)
 	}
 	return v, nil

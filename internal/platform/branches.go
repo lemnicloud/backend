@@ -293,7 +293,7 @@ func (p *Platform) resetRepository(e *core.RequestEvent) error {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
+	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	root := familyRoot(e.App, svc)
@@ -374,7 +374,7 @@ func (p *Platform) clearBuildCache(e *core.RequestEvent) error {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
+	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	root := familyRoot(e.App, svc)
@@ -392,7 +392,7 @@ func (p *Platform) createBranch(e *core.RequestEvent) error {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", parent.GetString("namespace"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), e.Auth.Id) {
+	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	var req branchRequest

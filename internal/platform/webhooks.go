@@ -79,7 +79,7 @@ func webhookService(e *core.RequestEvent, role string) (*core.Record, error) {
 		return nil, apis.NewNotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || e.Auth == nil || !slices.Contains(ns.GetStringSlice(role), e.Auth.Id) {
+	if err != nil || e.Auth == nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, role) {
 		return nil, apis.NewNotFoundError("Service not found.", nil)
 	}
 	return svc, nil

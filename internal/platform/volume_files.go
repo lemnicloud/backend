@@ -62,7 +62,7 @@ func (p *Platform) fileAccess(volume, user string) (*core.Record, error) {
 		return nil, apis.NewNotFoundError("Volume not found.", nil)
 	}
 	ns, err := p.app.FindRecordById("namespaces", v.GetString("namespace"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), user) {
+	if err != nil || !hasNamespaceAccess(p.app, ns, user, "writers") {
 		return nil, apis.NewNotFoundError("Volume not found.", nil)
 	}
 	if v.GetString("status") != "ready" || v.GetString("desired_state") == "deleted" {

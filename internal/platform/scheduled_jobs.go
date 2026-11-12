@@ -66,7 +66,7 @@ func scheduledActor(app core.App, job *core.Record) error {
 		return apis.NewForbiddenError("The schedule’s execution account is unavailable or disabled. Save the schedule with an approved account to resume it.", nil)
 	}
 	ns, err := app.FindRecordById("namespaces", job.GetString("namespace"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("writers"), actor.Id) {
+	if err != nil || !hasNamespaceAccess(app, ns, actor.Id, "writers") {
 		return apis.NewForbiddenError("The schedule’s execution account no longer has write access. Save the schedule as a namespace writer to resume it.", nil)
 	}
 	return nil

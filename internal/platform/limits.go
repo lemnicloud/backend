@@ -126,12 +126,12 @@ func userNamespacesAllowed(app core.App) bool {
 
 // userMayCreateNamespaces reports whether this user may create a shared namespace.
 // The platform switch allows every user when it is unset or true. When it is false,
-// only a user with namespace_creator set may create one.
+// only a namespace creator or superadmin may create one.
 func userMayCreateNamespaces(app core.App, user *core.Record) bool {
 	if userNamespacesAllowed(app) {
 		return true
 	}
-	return user != nil && user.GetBool("namespace_creator")
+	return user != nil && (user.GetBool("namespace_creator") || isNamespaceSuperadmin(user))
 }
 
 // namespaceLimitFields are a namespace's own limits: 0 uses the default, -1 allows none.
@@ -461,7 +461,7 @@ func formatMB(mb int) string {
 // namespaceUsageHandler shows a namespace's members its limits and what it has allocated.
 func (p *Platform) namespaceUsageHandler(e *core.RequestEvent) error {
 	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
-	if err != nil || !slices.Contains(ns.GetStringSlice("readers"), e.Auth.Id) {
+	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
 	used, err := namespaceUsage(e.App, ns.Id, "", "")
