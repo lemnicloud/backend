@@ -26,6 +26,23 @@ var roleFields = []string{"readers", "writers", "admins"}
 var backendNamespaceFields = []string{"grafana_org_id", "logs_account_id", "credits_hour", "credits_minute", "encryption_key"}
 
 func (p *Platform) bindNamespaces() {
+	// Personal namespace pictures belong to personal_for, which may be another user
+	// when a superadmin is browsing. Expose only the picture URL, not the account.
+	p.app.OnRecordEnrich("namespaces").BindFunc(func(e *core.RecordEnrichEvent) error {
+		e.Record.WithCustomData(true)
+		e.Record.Set("avatar_url", "")
+		if e.Record.GetString("kind") == "personal" {
+			owner, err := e.App.FindRecordById("users", e.Record.GetString("personal_for"))
+			if err != nil {
+				return err
+			}
+			if avatar := owner.GetString("avatar"); avatar != "" {
+				e.Record.Set("avatar_url", "/api/files/"+url.PathEscape(owner.Collection().Id)+"/"+url.PathEscape(owner.Id)+"/"+url.PathEscape(avatar))
+			}
+		}
+		return e.Next()
+	})
+
 	// Every user gets a personal namespace, created in the same transaction as the user.
 	// A single Save isn't transactional on its own, so open one around the whole create.
 	p.app.OnRecordCreate("users").BindFunc(func(e *core.RecordEvent) error {
