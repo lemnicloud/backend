@@ -241,11 +241,11 @@ func TestServiceRoutesInCaddyConfig(t *testing.T) {
 		t.Fatalf("route on the default address = %+v", got)
 	}
 
-	// The target stopped: a plain 503, not a request to nowhere.
+	// The target stopped: a 503 (the unavailable page, from the error routes), not a request to nowhere.
 	setCellState(t, app, apiCell, "stopped", "")
 	routes, _, _ = renderedHTTPRoutes(t, app)
 	h := routes["http-path-route-"+route.Id].Handle
-	if last := h[len(h)-1]; last["handler"] != "static_response" || last["status_code"] != float64(503) {
+	if last := h[len(h)-1]; last["handler"] != "error" || last["status_code"] != float64(503) {
 		t.Fatalf("stopped target = %v", last)
 	}
 

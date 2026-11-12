@@ -802,7 +802,8 @@ func TestEdgeServiceProxy(t *testing.T) {
 				}
 			case strings.Contains(route.ID, idle.Id):
 				stopped++
-				if last["handler"] != "static_response" || last["flush_interval"] != nil {
+				// The seeded unavailable page is served by the servers' error routes.
+				if last["handler"] != "error" || last["status_code"] != float64(503) || last["flush_interval"] != nil {
 					t.Fatalf("idle = %v", last)
 				}
 			}
@@ -977,7 +978,7 @@ func TestEdgeConfigHandlers(t *testing.T) {
 		t.Fatalf("running route = %v", running)
 	}
 	stopped := routeHandlerNames(t, raw, "https-svc-"+idle.Id)
-	if !slices.Equal(stopped, []string{"log_append", "log_append", "log_append", "log_append", "coraza", "static_response"}) {
+	if !slices.Equal(stopped, []string{"log_append", "log_append", "log_append", "log_append", "coraza", "error"}) {
 		t.Fatalf("idle route = %v", stopped)
 	}
 }

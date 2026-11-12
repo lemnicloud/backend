@@ -46,7 +46,7 @@ var serviceProxyReserved = map[string]bool{
 }
 
 var (
-	edgePlatformConfigKeys = []string{"services.domain", "console.host", "storage.domain", "edge.tls_ask_url", "edge.tls_issuer"}
+	edgePlatformConfigKeys = []string{"services.domain", "console.host", "storage.domain", "edge.tls_ask_url", "edge.tls_issuer", edgePageNotFoundKey, edgePageUnavailableKey}
 	edgeConfigFields       = map[string][]string{
 		"edges": {
 			"admin_url", "admin_block", "tls_certificate", "tls_key",
@@ -398,6 +398,27 @@ func equalJSON(a, b []byte) (bool, error) {
 	return reflect.DeepEqual(av, bv), nil
 }
 
+// The HTML pages the edge serves for an unknown hostname and for a service that is down. Either
+// may be empty, which keeps Caddy's plain-text responses.
+const (
+	edgePageNotFoundKey    = "edge.page_not_found"
+	edgePageUnavailableKey = "edge.page_unavailable"
+)
+
+// edgePageResponse is a static_response that serves an HTML page. Caddy expands placeholders in
+// the body, which a page written for it avoids outside its CSS.
+func edgePageResponse(status any, page string) map[string]any {
+	return map[string]any{
+		"handler":     "static_response",
+		"status_code": status,
+		"headers": map[string][]string{
+			"Content-Type":  {"text/html; charset=utf-8"},
+			"Cache-Control": {"no-store"},
+		},
+		"body": page,
+	}
+}
+
 // renderCaddyConfig builds an edge's full Caddy JSON config from desired state.
 // The edge's own admin block is always included: /load replaces everything, and
 // leaving it out would switch the admin endpoint off.
@@ -408,6 +429,8 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 	}
 	lookup := newDomainLookup(app)
 	storageDomain := configString(app, "storage.domain")
+	notFoundPage := configString(app, edgePageNotFoundKey)
+	unavailablePage := configString(app, edgePageUnavailableKey)
 
 	var routes []any
 	domains, err := app.FindAllRecords("domains")
@@ -528,9 +551,14 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			return nil, err
 		}
 		var handle map[string]any
-		if len(upstreams) == 0 {
+		switch {
+		case len(upstreams) == 0 && unavailablePage != "":
+			// The servers' error routes serve the page, so it is in the config once per server
+			// rather than once per stopped service.
+			handle = map[string]any{"handler": "error", "status_code": 503, "error": "service not running"}
+		case len(upstreams) == 0:
 			handle = map[string]any{"handler": "static_response", "status_code": 503, "body": "service not running\n"}
-		} else {
+		default:
 			handle = map[string]any{
 				"handler":   "reverse_proxy",
 				"upstreams": upstreams,
@@ -693,10 +721,14 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			return nil, fmt.Errorf("edge admin_block: %w", err)
 		}
 	}
+	notFoundResponse := map[string]any{"handler": "static_response", "status_code": 404, "body": "no such service\n"}
+	if notFoundPage != "" {
+		notFoundResponse = edgePageResponse(404, notFoundPage)
+	}
 	notFound := map[string]any{
 		"handle": []any{
 			map[string]any{"handler": "log_append", "key": "logs_account_id", "value": "0"},
-			map[string]any{"handler": "static_response", "status_code": 404, "body": "no such service\n"},
+			notFoundResponse,
 		},
 	}
 
@@ -716,6 +748,22 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		"listen": []string{":443"},
 		"routes": withIDPrefix(append(slices.Clone(routes), notFound), "https-"),
 		"logs":   serverLogs,
+	}
+	if unavailablePage != "" {
+		// A cell that can't be reached (502), no cell to try (503) or one too slow (504) comes
+		// back from reverse_proxy as an error, which these routes answer. The request keeps the
+		// access-log fields its route appended. An app's own 5xx response is not an error and
+		// passes through unchanged.
+		errorRoutes := func(prefix string) map[string]any {
+			return map[string]any{"routes": []any{map[string]any{
+				"@id":      prefix + "unavailable",
+				"match":    []any{map[string]any{"expression": "{http.error.status_code} in [502, 503, 504]"}},
+				"handle":   []any{edgePageResponse("{http.error.status_code}", unavailablePage)},
+				"terminal": true,
+			}}}
+		}
+		servers["http"].(map[string]any)["errors"] = errorRoutes("http-")
+		https["errors"] = errorRoutes("https-")
 	}
 	cert, key := edge.GetString("tls_certificate"), edge.GetString("tls_key")
 	dnsProvider := edge.GetString("tls_dns_provider")
