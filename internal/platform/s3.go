@@ -108,6 +108,9 @@ func (p *Platform) serveS3(e *core.RequestEvent) error {
 		return s3Error(e, 403, "AccessDenied", "Access Denied.")
 	}
 	// An overdrawn namespace is held to listing and deleting where the operation is staged.
+	if event := p.s3Activity(e, volume, keyPath, actor); event != nil {
+		return p.externalActivity(e, *event, func() error { return p.s3Object(e, volume, keyPath, actor) })
+	}
 	return p.s3Object(e, volume, keyPath, actor)
 }
 
@@ -511,6 +514,14 @@ func (p *Platform) s3DeleteMany(e *core.RequestEvent, volume *core.Record, actor
 	if failed := readS3XML(e, &body); failed != nil {
 		return failed()
 	}
+	if details, ok := e.Get("activity_external_details").(map[string]any); ok {
+		details["count"] = len(body.Objects)
+		keys := []string{}
+		for _, object := range body.Objects[:min(10, len(body.Objects))] {
+			keys = append(keys, activityText(object.Key))
+		}
+		details["keys"] = keys
+	}
 	paths := make([]string, 0, len(body.Objects))
 	for _, object := range body.Objects {
 		paths = append(paths, object.Key)
@@ -529,6 +540,10 @@ func (p *Platform) s3DeleteMany(e *core.RequestEvent, volume *core.Record, actor
 			Deleted []deleted `xml:"Deleted"`
 			Errors  []errItem `xml:"Error"`
 		}{}
+		if details, ok := e.Get("activity_external_details").(map[string]any); ok {
+			details["failed_count"] = len(resp.Entries)
+			details["succeeded_count"] = len(paths) - len(resp.Entries)
+		}
 		failed := make(map[string]bool, len(resp.Entries))
 		for _, item := range resp.Entries {
 			failed[item.Name] = true

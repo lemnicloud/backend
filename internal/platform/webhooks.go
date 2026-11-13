@@ -568,6 +568,11 @@ func deliverWebhook(app core.App, hook, svc *core.Record, push webhookPush) (int
 				delivery.Set("deployment", id)
 			}
 		}
+		if outcome == "deployed" {
+			if err := writeActivity(tx, activityEvent{Namespace: svc.GetString("namespace"), RequestID: randomHex(16), Source: "webhook", OperationKey: fmt.Sprint(body["deployment"]), Action: "deployment.requested", ActorKind: "webhook", ActorID: hook.Id, ActorLabel: activityLabel(hook), ResourceType: "service", ResourceID: svc.Id, ResourceName: activityLabel(svc), Result: "accepted", HTTPStatus: 202, Method: "POST", Route: "/api/webhooks/{id}", Details: map[string]any{"deployment_id": body["deployment"], "commit": push.commit, "branch": activityText(push.branch)}}); err != nil {
+				return err
+			}
+		}
 		delivery.Set("outcome", outcome)
 		delivery.Set("message", message)
 		if err := tx.Save(delivery); err != nil {

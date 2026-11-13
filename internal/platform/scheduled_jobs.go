@@ -210,13 +210,17 @@ func (p *Platform) pollScheduledRun(id string, now time.Time) error {
 
 // A due slot and its effect are committed together. Missed intervals coalesce into one run.
 func (p *Platform) dispatchScheduledJob(id string, now time.Time, manual bool, requester ...string) (*core.Record, error) {
+	return p.dispatchScheduledJobWithApp(p.app, id, now, manual, requester...)
+}
+
+func (p *Platform) dispatchScheduledJobWithApp(app core.App, id string, now time.Time, manual bool, requester ...string) (*core.Record, error) {
 	if p.scheduledStopped.Load() {
 		return nil, apis.NewApiError(503, "The scheduler is shutting down.", nil)
 	}
 	var result *core.Record
 	var slot time.Time
 	key := ""
-	err := p.app.RunInTransaction(func(tx core.App) error {
+	err := app.RunInTransaction(func(tx core.App) error {
 		job, err := tx.FindRecordById("scheduled_jobs", id)
 		if errors.Is(err, sql.ErrNoRows) {
 			if !manual {
@@ -272,6 +276,9 @@ func (p *Platform) dispatchScheduledJob(id string, now time.Time, manual bool, r
 		if err = tx.Save(result); err != nil {
 			return err
 		}
+		if err := automationActivity(tx, job, result); err != nil {
+			return err
+		}
 		return advanceScheduledJob(tx, job, result, now, manual)
 	})
 	if err == nil || key == "" {
@@ -281,7 +288,7 @@ func (p *Platform) dispatchScheduledJob(id string, now time.Time, manual bool, r
 	// the slot in a separate transaction, rather than retrying every minute and creating a burst.
 	originalErr := err
 	result = nil
-	err = p.app.RunInTransaction(func(tx core.App) error {
+	err = app.RunInTransaction(func(tx core.App) error {
 		job, err := tx.FindRecordById("scheduled_jobs", id)
 		if err != nil {
 			return err
@@ -305,6 +312,9 @@ func (p *Platform) dispatchScheduledJob(id string, now time.Time, manual bool, r
 		}
 		finishScheduledRun(result, status, scheduledError(originalErr), now)
 		if err = tx.Save(result); err != nil {
+			return err
+		}
+		if err := automationActivity(tx, job, result); err != nil {
 			return err
 		}
 		return advanceScheduledJob(tx, job, result, now, manual)

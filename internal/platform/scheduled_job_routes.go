@@ -173,7 +173,7 @@ func (p *Platform) runScheduledJob(e *core.RequestEvent) error {
 		return err
 	}
 	// Requester authorization is checked again in the dispatch transaction.
-	run, err := p.dispatchScheduledJob(job.Id, time.Now().UTC(), true, e.Auth.Id)
+	run, err := p.dispatchScheduledJobWithApp(e.App, job.Id, time.Now().UTC(), true, e.Auth.Id)
 	if err != nil {
 		return err
 	}

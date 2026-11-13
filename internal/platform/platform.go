@@ -90,6 +90,7 @@ func Register(app core.App) *Platform {
 	})
 	p.bindMonitoring()
 	p.bindWebhooks()
+	p.bindActivity()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		if err := checkPlatformKey(se.App); err != nil {

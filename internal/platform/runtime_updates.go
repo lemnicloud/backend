@@ -90,6 +90,9 @@ func reconcileRuntimeUpdates(app core.App) error {
 		})
 		if err != nil {
 			app.Logger().Error("upgrading service runtime", "service", candidate.Id, "error", err)
+			if activityErr := runtimeUpgradeFailure(app, candidate); activityErr != nil {
+				app.Logger().Error("recording runtime upgrade failure", "service", candidate.Id, "error", activityErr)
+			}
 		}
 		if full {
 			break
@@ -200,12 +203,15 @@ func upgradeServiceRuntime(app core.App, svc *core.Record) (bool, error) {
 	if application {
 		status = "rolling_out"
 	}
-	_, err = newRecord(app, "deployments", map[string]any{
+	deployment, err := newRecord(app, "deployments", map[string]any{
 		"service": svc.Id, "namespace": svc.GetString("namespace"), "release": rel.Id,
 		"from_release": current.Id, "kind": "upgrade", "status": status,
 		"events": []deployEvent{{At: types.NowDateTime().String(), Message: fmt.Sprintf("Stay Current: upgrading runtime v%d → v%d", old.GetInt("version"), rv.GetInt("version"))}},
 	})
 	if err != nil {
+		return false, err
+	}
+	if err := writeActivity(app, activityEvent{Namespace: svc.GetString("namespace"), Source: "runtime_upgrade", OperationKey: svc.Id + ":" + attempt, Action: "service.runtime_upgrade_requested", ActorKind: "system", ActorID: "runtime_upgrader", ActorLabel: "Automatic runtime upgrade", ResourceType: "service", ResourceID: svc.Id, ResourceName: activityLabel(svc), Result: "accepted", Details: map[string]any{"deployment_id": deployment.Id, "from_release": current.Id, "old_version": old.GetInt("version"), "new_version": rv.GetInt("version")}}); err != nil {
 		return false, err
 	}
 	// Persist the attempt independently of retained deployment history. A failed build
@@ -250,4 +256,17 @@ func activateRuntimeUpgrade(app core.App, rel *core.Record) (bool, error) {
 		return setRelease(tx, svc.Id, rel)
 	})
 	return true, err
+}
+
+// Only attempted dispatch failures reach this path; eligibility/waiting ticks don't.
+func runtimeUpgradeFailure(app core.App, svc *core.Record) error {
+	tier, err := app.FindRecordById("tiers", svc.GetString("tier"))
+	if err != nil {
+		return nil
+	}
+	rv, err := latestReadyRuntimeVersion(app, svc.GetString("runtime"), tierPool(app, tier))
+	if err != nil {
+		return nil
+	}
+	return writeActivity(app, activityEvent{Namespace: svc.GetString("namespace"), Source: "runtime_upgrade", OperationKey: svc.Id + ":" + svc.GetString("release") + ":" + rv.Id + ":failed", Action: "service.runtime_upgrade_requested", ActorKind: "system", ActorID: "runtime_upgrader", ActorLabel: "Automatic runtime upgrade", ResourceType: "service", ResourceID: svc.Id, ResourceName: activityLabel(svc), Result: "failed", ErrorCode: "dispatch_failed", Details: map[string]any{"from_release": svc.GetString("release"), "new_version": rv.GetInt("version")}})
 }

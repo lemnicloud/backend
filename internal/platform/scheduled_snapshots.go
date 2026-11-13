@@ -1,9 +1,11 @@
 package platform
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -68,11 +70,16 @@ func (h snapshotJobHandler) Poll(app core.App, run *core.Record) (jobProgress, e
 	return jobProgress{Status: "running", Message: s.GetString("last_error")}, nil
 }
 func (h snapshotJobHandler) Maintain(app core.App, job *core.Record) error {
+	return app.RunInTransaction(func(tx core.App) error { return h.maintain(tx, job) })
+}
+
+func (h snapshotJobHandler) maintain(app core.App, job *core.Record) error {
 	config, err := snapshotJobSettings(job)
 	if err != nil {
 		return err
 	}
 	message := ""
+	removed := []string{}
 	if config.KeepLast > 0 {
 		snapshots, err := app.FindRecordsByFilter("volume_snapshots", "schedule_id = {:job} && namespace = {:ns} && volume = {:volume} && status = 'ready' && desired_state = 'present'", "-created,-id", 0, 0, dbx.Params{"job": job.Id, "ns": job.GetString("namespace"), "volume": job.GetString("target_id")})
 		if err != nil {
@@ -87,6 +94,12 @@ func (h snapshotJobHandler) Maintain(app core.App, job *core.Record) error {
 				}
 				return err
 			}
+			removed = append(removed, snapshots[i].Id)
+		}
+	}
+	if len(removed) > 0 {
+		if err := writeActivity(app, activityEvent{Namespace: job.GetString("namespace"), Source: "schedule", OperationKey: job.Id + ":retention:" + fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(removed, ",")))), Action: "scheduled_job.retention_requested", ActorKind: "schedule", ActorID: job.Id, ActorLabel: activityLabel(job), ResourceType: "scheduled_job", ResourceID: job.Id, ResourceName: activityLabel(job), Result: "accepted", Details: map[string]any{"count": len(removed), "snapshot_ids": removed[:min(20, len(removed))]}}); err != nil {
+			return err
 		}
 	}
 	if job.GetString("maintenance_error") != message {

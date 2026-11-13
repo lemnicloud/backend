@@ -245,6 +245,8 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
+	e.Set("activity_environment_keys", changed)
+	e.Set("activity_async", rolls)
 	if len(changed) == 0 {
 		return e.JSON(200, map[string]any{"changed": false})
 	}
