@@ -20,6 +20,8 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 
 	"angelcloud/backend/api"
+	runnerv1 "angelcloud/backend/api/runner/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -275,6 +277,24 @@ func TestWebhookDeploysThePushedCommit(t *testing.T) {
 	}
 	if sent == nil || sent.Commit != shaA || sent.Ref != shaA {
 		t.Fatalf("runner release %+v", sent)
+	}
+
+	// The runner receives protobuf, not the internal snapshot. Pinning must
+	// survive that handoff so an uncached push is fetched by its exact SHA.
+	wire, err := releaseProto(*sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := proto.Marshal(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var received runnerv1.Release
+	if err := proto.Unmarshal(encoded, &received); err != nil {
+		t.Fatal(err)
+	}
+	if received.GetCommit() != shaA || received.GetRef() != shaA {
+		t.Fatalf("protobuf lost the pushed commit: %+v", &received)
 	}
 
 	// The same delivery again, and the same commit in a new one, deploy nothing.

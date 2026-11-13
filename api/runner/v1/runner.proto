@@ -424,6 +424,8 @@ message Release {
   // reuse_tree is that release's tree. Both empty means the runner builds as usual.
   string reuse_commit = 26;
   string reuse_tree = 27;
+  // Exact commit to check out and fetch by hash if absent locally. Empty follows ref.
+  string commit = 28;
 }
 
 message Cell {

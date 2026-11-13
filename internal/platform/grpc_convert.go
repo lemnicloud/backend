@@ -125,7 +125,7 @@ func releaseProto(rel api.Release) (*runnerv1.Release, error) {
 	}
 	return &runnerv1.Release{
 		Id: rel.ID, ServiceId: rel.ServiceID, ServiceName: rel.ServiceName, NamespaceId: rel.NamespaceID,
-		LogAccountId: account, RepoUrl: rel.RepoURL, Ref: rel.Ref,
+		LogAccountId: account, RepoUrl: rel.RepoURL, Ref: rel.Ref, Commit: rel.Commit,
 		SourceFilename: rel.SourceFilename, SourceCode: rel.SourceCode, Status: status,
 		KeepPaths: append([]string(nil), rel.KeepPaths...), BuildScript: rel.BuildScript,
 		RootDir: rel.RootDir, RuntimeVersionId: rel.RuntimeVersion, BuildEnv: copyMap(rel.BuildEnv),
