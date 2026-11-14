@@ -53,12 +53,12 @@ var (
 			"console_upstream", "tls_dns_provider", "acme_email", "caddy_apps",
 		},
 		"domains":        {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
-		"services":       {"namespace", "name", "type", "port", "edge_configs"},
+		"services":       {"namespace", "name", "type", "port", "additional_ports", "edge_configs"},
 		"edge_configs":   {"name", "config", "hidden"},
 		"cells":          {"service", "desired_state", "actual_state", "ip", "ready_at"},
 		"namespaces":     {"slug", "logs_account_id"},
 		"volumes":        {"namespace", "name", "s3"},
-		"service_routes": {"service", "namespace", "path", "target", "strip_path", "exact"},
+		"service_routes": {"service", "namespace", "path", "target", "strip_path", "exact", "target_port"},
 	}
 )
 
@@ -134,7 +134,7 @@ func edgeRecordAffectsConfig(app core.App, r *core.Record) bool {
 	switch r.Collection().Name {
 	case "platform_config":
 		return edgePlatformConfigRecord(r) || edgePlatformConfigRecord(orig)
-	case "edges", "namespaces", "domains", "edge_configs":
+	case "edges", "namespaces", "domains", "edge_configs", "service_routes":
 		return true
 	case "services":
 		return r.GetString("type") == "web" || (orig != nil && orig.GetString("type") == "web")
@@ -474,7 +474,16 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		return nil, err
 	}
 	cellsByService := map[string][]*core.Record{}
+	releasesByID := map[string]*core.Record{}
 	for _, c := range runningCells {
+		id := c.GetString("release")
+		if _, ok := releasesByID[id]; !ok {
+			rel, err := app.FindRecordById("releases", id)
+			if err != nil {
+				continue
+			}
+			releasesByID[id] = rel
+		}
 		cellsByService[c.GetString("service")] = append(cellsByService[c.GetString("service")], c)
 	}
 	allEdgeConfigs, err := app.FindAllRecords("edge_configs")
@@ -536,7 +545,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		}
 	}
 	// serviceChain is what serves a request for a service, on any hostname or path.
-	serviceChain := func(svc *core.Record, logsAccount int) ([]any, error) {
+	serviceChain := func(svc *core.Record, logsAccount int, slot int) ([]any, error) {
 		// Route to every cell its runner reports running and healthy, old or new release:
 		// during a rollout both serve until the old ones are stopped.
 		var upstreams []map[string]string
@@ -544,7 +553,11 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			if c.GetDateTime("ready_at").IsZero() || c.GetString("ip") == "" {
 				continue
 			}
-			upstreams = append(upstreams, map[string]string{"dial": fmt.Sprintf("%s:%d", c.GetString("ip"), svc.GetInt("port"))})
+			port := configuredPort(releasesByID[c.GetString("release")], slot)
+			if port == 0 {
+				continue
+			}
+			upstreams = append(upstreams, map[string]string{"dial": fmt.Sprintf("%s:%d", c.GetString("ip"), port)})
 		}
 		extraHandlers, extras, err := mergeEdgeConfig(applicableEdgeConfigs(edgeConfigByID, svc))
 		if err != nil {
@@ -628,7 +641,7 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			})
 		}
 		slices.Sort(hosts)
-		chain, err := serviceChain(svc, ns.logsAccount)
+		chain, err := serviceChain(svc, ns.logsAccount, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -636,11 +649,11 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 		// to itself with a slash, and everything under that goes to the target, path unchanged.
 		for _, r := range routesByService[svc.Id] {
 			target := webByID[r.GetString("target")]
-			if target == nil || target.GetString("namespace") != svc.GetString("namespace") {
+			if target == nil || target.GetString("namespace") != svc.GetString("namespace") || (target.Id != svc.Id && r.GetInt("target_port") != 0) || configuredPort(target, r.GetInt("target_port")) == 0 {
 				continue
 			}
 			path := r.GetString("path")
-			targetChain, err := serviceChain(target, ns.logsAccount)
+			targetChain, err := serviceChain(target, ns.logsAccount, r.GetInt("target_port"))
 			if err != nil {
 				return nil, err
 			}

@@ -443,6 +443,7 @@ message Cell {
   string root_dir = 12;
   string entrypoint = 13;
   int32 port = 14;
+  repeated int32 additional_ports = 21;
   reserved 15;
   bytes placed_resources_json = 16;
   CellNetwork network = 17;

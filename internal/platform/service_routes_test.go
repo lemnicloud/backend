@@ -79,7 +79,21 @@ func TestServiceRouteAPI(t *testing.T) {
 	post("the same path in another case", token, `{"path": "/API", "target": "`+api.Id+`"}`, 400, "already has a route")
 	post("an exact route for the same path", token, `{"path": "/api", "target": "`+api.Id+`", "exact": true}`, 200, `"exact":true`)
 	post("a second exact route", token, `{"path": "/Api", "target": "`+api.Id+`", "exact": true}`, 400, "already has an exact route")
-	post("itself", token, `{"path": "/self", "target": "`+svc.Id+`"}`, 400, "Choose another service")
+	post("own primary", token, `{"path": "/self", "target": "`+svc.Id+`"}`, 200, `"target_port":0`)
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("additional_ports", []additionalPort{{Slot: 2, Port: 9090, Label: "metrics"}})
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	post("own additional", token, `{"path":"/metrics","target":"`+svc.Id+`","target_port":2}`, 200, `"target_port":2`)
+	post("missing slot", token, `{"path":"/missing","target":"`+svc.Id+`","target_port":1}`, 400, "configured destination port")
+	api, _ = app.FindRecordById("services", api.Id)
+	api.Set("additional_ports", []additionalPort{{Slot: 2, Port: 9090}})
+	if err := app.Save(api); err != nil {
+		t.Fatal(err)
+	}
+	post("other additional", token, `{"path":"/other","target":"`+api.Id+`","target_port":2}`, 400, "primary port")
+	post("invalid slot", token, `{"path":"/invalid","target":"`+svc.Id+`","target_port":10}`, 400, "primary port")
 	post("a worker", token, `{"path": "/w", "target": "`+worker.Id+`"}`, 400, "Choose a web service")
 	post("another namespace's service", token, `{"path": "/x", "target": "`+otherSvc.Id+`"}`, 400, "in this namespace")
 	post("a reserved path", token, `{"path": "/.well-known/angelcloud/domain", "target": "`+api.Id+`"}`, 400, "reserved")

@@ -140,7 +140,7 @@ func startDeploy(app core.App, svc *core.Record, opts deployOptions) (*core.Reco
 		if appName == "" && svc.GetString("source_filename") != "" {
 			if cur, findErr := tx.FindRecordById("releases", svc.GetString("release")); findErr == nil {
 				sum := editorCommit(svc.GetString("source_filename"), source)
-				if cur.GetString("commit_sha") == sum &&
+				if cur.GetString("commit_sha") == sum && samePortNumbers(cur, svc) &&
 					sameBuildInputs(cur, svc.GetString("build_script"), root, rv.Id, svc.GetBool("compiled"), svc.GetString("target_binary")) &&
 					treeKept(tx, cur) {
 					if priorTree = releaseTree(cur); priorTree != "" {
@@ -153,25 +153,26 @@ func startDeploy(app core.App, svc *core.Record, opts deployOptions) (*core.Reco
 			}
 		}
 		fields := map[string]any{
-			"service":         svc.Id,
-			"namespace":       svc.GetString("namespace"),
-			"version":         version + 1,
-			"ref":             ref,
-			"pinned":          pinned,
-			"runtime_version": rv.Id,
-			"entrypoint":      svc.GetString("entrypoint"),
-			"build_script":    svc.GetString("build_script"),
-			"compiled":        svc.GetBool("compiled"),
-			"target_binary":   svc.GetString("target_binary"),
-			"source_filename": svc.GetString("source_filename"),
-			"source_code":     source,
-			"root_dir":        root,
-			"port":            svc.GetInt("port"),
-			"status":          status,
-			"runner":          runner.Id,
-			"env_version":     svc.GetInt("env_version"),
-			"reason":          "deploy",
-			"dataset":         dataset,
+			"service":          svc.Id,
+			"namespace":        svc.GetString("namespace"),
+			"version":          version + 1,
+			"ref":              ref,
+			"pinned":           pinned,
+			"runtime_version":  rv.Id,
+			"entrypoint":       svc.GetString("entrypoint"),
+			"build_script":     svc.GetString("build_script"),
+			"compiled":         svc.GetBool("compiled"),
+			"target_binary":    svc.GetString("target_binary"),
+			"source_filename":  svc.GetString("source_filename"),
+			"source_code":      source,
+			"root_dir":         root,
+			"port":             svc.GetInt("port"),
+			"additional_ports": additionalPorts(svc),
+			"status":           status,
+			"runner":           runner.Id,
+			"env_version":      svc.GetInt("env_version"),
+			"reason":           "deploy",
+			"dataset":          dataset,
 		}
 		if reused {
 			fields["commit_sha"] = priorCommit
@@ -299,7 +300,7 @@ func sameBuild(current, next *core.Record) bool {
 	if !ok {
 		return false
 	}
-	return sameBuildInputs(current, next.GetString("build_script"), root, next.GetString("runtime_version"), next.GetBool("compiled"), next.GetString("target_binary"))
+	return samePortNumbers(current, next) && sameBuildInputs(current, next.GetString("build_script"), root, next.GetString("runtime_version"), next.GetBool("compiled"), next.GetString("target_binary"))
 }
 
 // treeKept reports whether the checkout rel's cells mount is still held.

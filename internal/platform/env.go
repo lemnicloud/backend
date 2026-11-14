@@ -21,7 +21,7 @@ import (
 // Variables the platform sets on every service; users can't override them.
 const platformEnvPrefix = "ANGEL_"
 
-var reservedEnvKeys = []string{"PORT", "HOME", "USER", "LOGNAME", "SHELL", "PATH"}
+var reservedEnvKeys = []string{"ADDITIONAL_PORT_1", "ADDITIONAL_PORT_2", "ADDITIONAL_PORT_3", "ADDITIONAL_PORT_4", "ADDITIONAL_PORT_5", "ADDITIONAL_PORT_6", "ADDITIONAL_PORT_7", "ADDITIONAL_PORT_8", "ADDITIONAL_PORT_9", "PORT", "HOME", "USER", "LOGNAME", "SHELL", "PATH"}
 
 // A service's environment goes to its runner once per cell, in a snapshot shared with every
 // other tenant on that machine, so its size is limited: per service, and per namespace
@@ -290,27 +290,28 @@ func envRelease(app core.App, serviceID, userID string, changed []string) (*core
 			tree = current.Id
 		}
 		rel, err := newRecord(tx, "releases", map[string]any{
-			"service":         svc.Id,
-			"namespace":       svc.GetString("namespace"),
-			"version":         version + 1,
-			"ref":             current.GetString("ref"),
-			"commit_sha":      current.GetString("commit_sha"),
-			"pinned":          current.GetBool("pinned"),
-			"source_filename": current.GetString("source_filename"),
-			"runtime_version": current.GetString("runtime_version"),
-			"entrypoint":      current.GetString("entrypoint"),
-			"build_script":    current.GetString("build_script"), // same commit, same build: nothing to rebuild
-			"compiled":        current.GetBool("compiled"),
-			"target_binary":   current.GetString("target_binary"),
-			"root_dir":        current.GetString("root_dir"),
-			"port":            current.GetInt("port"),
-			"status":          "ready",
-			"runner":          current.GetString("runner"),
-			"env_version":     svc.GetInt("env_version"),
-			"reason":          "env",
-			"tree":            tree,
-			"dataset":         "none", // same checkout as the release it was copied from
-			"checked_out_at":  types.NowDateTime(),
+			"service":          svc.Id,
+			"namespace":        svc.GetString("namespace"),
+			"version":          version + 1,
+			"ref":              current.GetString("ref"),
+			"commit_sha":       current.GetString("commit_sha"),
+			"pinned":           current.GetBool("pinned"),
+			"source_filename":  current.GetString("source_filename"),
+			"runtime_version":  current.GetString("runtime_version"),
+			"entrypoint":       current.GetString("entrypoint"),
+			"build_script":     current.GetString("build_script"), // same commit, same build: nothing to rebuild
+			"compiled":         current.GetBool("compiled"),
+			"target_binary":    current.GetString("target_binary"),
+			"root_dir":         current.GetString("root_dir"),
+			"port":             current.GetInt("port"),
+			"additional_ports": additionalPorts(current),
+			"status":           "ready",
+			"runner":           current.GetString("runner"),
+			"env_version":      svc.GetInt("env_version"),
+			"reason":           "env",
+			"tree":             tree,
+			"dataset":          "none", // same checkout as the release it was copied from
+			"checked_out_at":   types.NowDateTime(),
 		})
 		if err != nil {
 			return err
@@ -644,8 +645,17 @@ func serviceEnv(app core.App, svc, rel *core.Record, runtimeEnvs, tierEnvs map[s
 			env[r.GetString("key")] = values[r.GetString("key")]
 		}
 	}
+	delete(env, "PORT")
 	if port := rel.GetInt("port"); port > 0 {
 		env["PORT"] = strconv.Itoa(port)
+	}
+	for _, key := range reservedEnvKeys {
+		if strings.HasPrefix(key, "ADDITIONAL_PORT_") {
+			delete(env, key)
+		}
+	}
+	for _, p := range additionalPorts(rel) {
+		env[fmt.Sprintf("ADDITIONAL_PORT_%d", p.Slot)] = strconv.Itoa(p.Port)
 	}
 	env["ANGEL_SERVICE_ID"] = svc.Id
 	env["ANGEL_SERVICE_NAME"] = svc.GetString("name")

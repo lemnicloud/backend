@@ -3258,6 +3258,7 @@ type Cell struct {
 	RootDir             string                 `protobuf:"bytes,12,opt,name=root_dir,json=rootDir,proto3" json:"root_dir,omitempty"`
 	Entrypoint          string                 `protobuf:"bytes,13,opt,name=entrypoint,proto3" json:"entrypoint,omitempty"`
 	Port                int32                  `protobuf:"varint,14,opt,name=port,proto3" json:"port,omitempty"`
+	AdditionalPorts     []int32                `protobuf:"varint,21,rep,packed,name=additional_ports,json=additionalPorts,proto3" json:"additional_ports,omitempty"`
 	PlacedResourcesJson []byte                 `protobuf:"bytes,16,opt,name=placed_resources_json,json=placedResourcesJson,proto3" json:"placed_resources_json,omitempty"`
 	Network             *CellNetwork           `protobuf:"bytes,17,opt,name=network,proto3" json:"network,omitempty"`
 	Volumes             []*CellVolume          `protobuf:"bytes,18,rep,name=volumes,proto3" json:"volumes,omitempty"`
@@ -3393,6 +3394,13 @@ func (x *Cell) GetPort() int32 {
 		return x.Port
 	}
 	return 0
+}
+
+func (x *Cell) GetAdditionalPorts() []int32 {
+	if x != nil {
+		return x.AdditionalPorts
+	}
+	return nil
 }
 
 func (x *Cell) GetPlacedResourcesJson() []byte {
@@ -6299,7 +6307,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x06commit\x18\x1c \x01(\tR\x06commit\x1a;\n" +
 	"\rBuildEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x93\x06\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbe\x06\n" +
 	"\x04Cell\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -6320,7 +6328,8 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\n" +
 	"entrypoint\x18\r \x01(\tR\n" +
 	"entrypoint\x12\x12\n" +
-	"\x04port\x18\x0e \x01(\x05R\x04port\x122\n" +
+	"\x04port\x18\x0e \x01(\x05R\x04port\x12)\n" +
+	"\x10additional_ports\x18\x15 \x03(\x05R\x0fadditionalPorts\x122\n" +
 	"\x15placed_resources_json\x18\x10 \x01(\fR\x13placedResourcesJson\x12;\n" +
 	"\anetwork\x18\x11 \x01(\v2!.angelcloud.runner.v1.CellNetworkR\anetwork\x12:\n" +
 	"\avolumes\x18\x12 \x03(\v2 .angelcloud.runner.v1.CellVolumeR\avolumes\x12 \n" +

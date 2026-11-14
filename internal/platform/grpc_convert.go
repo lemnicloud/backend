@@ -163,6 +163,12 @@ func cellProto(cell api.Cell) (*runnerv1.Cell, error) {
 		PlacedResourcesJson: append([]byte(nil), cell.PlacedResources...),
 		Application:         cell.Application, Env: copyMap(cell.Env),
 	}
+	for _, port := range cell.AdditionalPorts {
+		if port < 1 || port > 65535 {
+			return nil, fmt.Errorf("cell %s additional port out of range", cell.ID)
+		}
+		out.AdditionalPorts = append(out.AdditionalPorts, int32(port))
+	}
 	for _, v := range cell.Volumes {
 		out.Volumes = append(out.Volumes, &runnerv1.CellVolume{Id: v.ID, NamespaceId: v.NamespaceID, Path: v.Path})
 	}

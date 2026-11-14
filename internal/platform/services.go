@@ -122,6 +122,10 @@ func (p *Platform) bindServices() {
 			return validation.Errors{"port": validation.NewError("validation_no_port", "Only web and private services have a port.")}
 		}
 
+		if err := validateServicePorts(e.App, r); err != nil {
+			return err
+		}
+
 		if id := r.GetString("network"); id != "" {
 			network, err := e.App.FindRecordById("networks", id)
 			if err != nil || network.GetString("namespace") != r.GetString("namespace") {

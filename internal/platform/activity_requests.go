@@ -214,6 +214,11 @@ func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 			if len(fields) > 0 {
 				op.event.Details["fields"] = fields
 			}
+			if op.event.Action == "route.created" {
+				if value, ok := info.Body["target_port"].(float64); ok && value >= 0 && value <= 9 && value == float64(int(value)) {
+					op.event.Details["target_port"] = int(value)
+				}
+			}
 			for _, field := range []string{"hostname", "path", "target", "ref", "kind", "name"} {
 				if value, ok := info.Body[field].(string); ok {
 					op.event.Details[field] = activityText(value)

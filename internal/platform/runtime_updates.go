@@ -167,7 +167,7 @@ func upgradeServiceRuntime(app core.App, svc *core.Record) (bool, error) {
 		"reason": "deploy", "status": "queued", "dataset": "keep",
 		"ref": current.GetString("commit_sha"), "pinned": true,
 	}
-	for _, f := range []string{"entrypoint", "port", "build_script", "compiled", "target_binary", "root_dir", "source_filename"} {
+	for _, f := range []string{"entrypoint", "port", "additional_ports", "build_script", "compiled", "target_binary", "root_dir", "source_filename"} {
 		fields[f] = current.Get(f)
 	}
 	if current.GetString("source_filename") != "" {

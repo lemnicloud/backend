@@ -61,10 +61,11 @@ func (p *Platform) createServiceRoute(e *core.RequestEvent) error {
 		return e.BadRequestError("Routes require a web service.", nil)
 	}
 	var body struct {
-		Path   string `json:"path"`
-		Target string `json:"target"`
-		Strip  bool   `json:"strip_path"`
-		Exact  bool   `json:"exact"`
+		Path       string `json:"path"`
+		Target     string `json:"target"`
+		Strip      bool   `json:"strip_path"`
+		Exact      bool   `json:"exact"`
+		TargetPort int    `json:"target_port"`
 	}
 	if err := e.BindBody(&body); err != nil {
 		return e.BadRequestError("Enter a path and choose a service.", err)
@@ -77,11 +78,14 @@ func (p *Platform) createServiceRoute(e *core.RequestEvent) error {
 	if err != nil || target.GetString("namespace") != svc.GetString("namespace") {
 		return e.BadRequestError("Choose a service in this namespace.", nil)
 	}
-	if target.Id == svc.Id {
-		return e.BadRequestError("Choose another service: this one already serves its own address.", nil)
-	}
 	if target.GetString("type") != "web" {
 		return e.BadRequestError("Choose a web service: only those can receive requests.", nil)
+	}
+	if body.TargetPort < 0 || body.TargetPort > 9 || (target.Id != svc.Id && body.TargetPort != 0) {
+		return e.BadRequestError("Other services can only receive traffic on their primary port.", nil)
+	}
+	if configuredPort(target, body.TargetPort) == 0 {
+		return e.BadRequestError("Choose a configured destination port.", nil)
 	}
 	var created *core.Record
 	err = e.App.RunInTransaction(func(tx core.App) error {
@@ -102,7 +106,7 @@ func (p *Platform) createServiceRoute(e *core.RequestEvent) error {
 				return e.BadRequestError(r.GetString("path")+" already has a route.", nil)
 			}
 		}
-		created, err = newRecord(tx, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": path, "target": target.Id, "strip_path": body.Strip, "exact": body.Exact})
+		created, err = newRecord(tx, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": path, "target": target.Id, "target_port": body.TargetPort, "strip_path": body.Strip, "exact": body.Exact})
 		return err
 	})
 	if err != nil {
