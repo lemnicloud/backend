@@ -779,7 +779,7 @@ message RPCOperation {
   map<string, RPCField> fields = 5;
   repeated string field_order = 6;
   string submit_label = 7;
-  bool table_only = 8;
+  bool hidden = 8;
   bool destructive = 9;
 }
 message RPCTableColumn {

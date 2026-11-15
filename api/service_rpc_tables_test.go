@@ -109,12 +109,12 @@ func TestRPCTableValidation(t *testing.T) {
 	d = tableFixture(t)
 	d.Operations["user.create"].PostInstall = true
 	if d.Validate() == nil {
-		t.Fatal("table-only post-install accepted")
+		t.Fatal("hidden post-install accepted")
 	}
 	d = tableFixture(t)
 	delete(d.Tables["users"].Actions, "user.create")
 	if d.Validate() == nil {
-		t.Fatal("unreachable table-only operation accepted")
+		t.Fatal("unreachable hidden operation accepted")
 	}
 	d = tableFixture(t)
 	d.Tables["users"].RowActions["password.change"].Bind["password"] = "username"

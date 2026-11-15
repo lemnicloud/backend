@@ -6475,7 +6475,7 @@ type RPCOperation struct {
 	Fields        map[string]*RPCField   `protobuf:"bytes,5,rep,name=fields,proto3" json:"fields,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	FieldOrder    []string               `protobuf:"bytes,6,rep,name=field_order,json=fieldOrder,proto3" json:"field_order,omitempty"`
 	SubmitLabel   string                 `protobuf:"bytes,7,opt,name=submit_label,json=submitLabel,proto3" json:"submit_label,omitempty"`
-	TableOnly     bool                   `protobuf:"varint,8,opt,name=table_only,json=tableOnly,proto3" json:"table_only,omitempty"`
+	Hidden        bool                   `protobuf:"varint,8,opt,name=hidden,proto3" json:"hidden,omitempty"`
 	Destructive   bool                   `protobuf:"varint,9,opt,name=destructive,proto3" json:"destructive,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6560,9 +6560,9 @@ func (x *RPCOperation) GetSubmitLabel() string {
 	return ""
 }
 
-func (x *RPCOperation) GetTableOnly() bool {
+func (x *RPCOperation) GetHidden() bool {
 	if x != nil {
-		return x.TableOnly
+		return x.Hidden
 	}
 	return false
 }
@@ -8143,7 +8143,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\b_minimumB\n" +
 	"\n" +
 	"\b_maximumB\x10\n" +
-	"\x0e_random_length\"\xa5\x03\n" +
+	"\x0e_random_length\"\x9e\x03\n" +
 	"\fRPCOperation\x12\x14\n" +
 	"\x05title\x18\x01 \x01(\tR\x05title\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12!\n" +
@@ -8152,9 +8152,8 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x06fields\x18\x05 \x03(\v2..angelcloud.runner.v1.RPCOperation.FieldsEntryR\x06fields\x12\x1f\n" +
 	"\vfield_order\x18\x06 \x03(\tR\n" +
 	"fieldOrder\x12!\n" +
-	"\fsubmit_label\x18\a \x01(\tR\vsubmitLabel\x12\x1d\n" +
-	"\n" +
-	"table_only\x18\b \x01(\bR\ttableOnly\x12 \n" +
+	"\fsubmit_label\x18\a \x01(\tR\vsubmitLabel\x12\x16\n" +
+	"\x06hidden\x18\b \x01(\bR\x06hidden\x12 \n" +
 	"\vdestructive\x18\t \x01(\bR\vdestructive\x1aY\n" +
 	"\vFieldsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x124\n" +

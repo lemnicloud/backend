@@ -276,7 +276,7 @@ func (p *Platform) readServiceOperation(e *core.RequestEvent) error {
 	}
 	key := e.Request.PathValue("operation")
 	op := d.Operations[key]
-	if op == nil || !op.Read || op.TableOnly {
+	if op == nil || !op.Read || op.Hidden {
 		return apis.NewBadRequestError("This operation does not provide current values.", nil)
 	}
 	ctx, cancel := context.WithTimeout(e.Request.Context(), 30*time.Second)

@@ -38,7 +38,7 @@ type RPCField struct {
 	Options         map[string]string `json:"options,omitempty"`
 }
 type RPCOperation struct {
-	TableOnly   bool                 `json:"table_only,omitempty"`
+	Hidden      bool                 `json:"hidden,omitempty"`
 	Destructive bool                 `json:"destructive,omitempty"`
 	Title       string               `json:"title"`
 	Description string               `json:"description,omitempty"`
@@ -368,7 +368,7 @@ func RPCValuesFromProto(values map[string]*rv.RPCValue) map[string]any {
 func (d *RPCDescriptor) Proto() *rv.RPCDescriptor {
 	p := &rv.RPCDescriptor{Protocol: d.Protocol, OperationOrder: d.OperationOrder, Operations: map[string]*rv.RPCOperation{}}
 	for k, o := range d.Operations {
-		op := &rv.RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, TableOnly: o.TableOnly, Destructive: o.Destructive, Fields: map[string]*rv.RPCField{}}
+		op := &rv.RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Hidden: o.Hidden, Destructive: o.Destructive, Fields: map[string]*rv.RPCField{}}
 		for key, f := range o.Fields {
 			v := &rv.RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Placeholder: f.Placeholder, Required: f.Required, MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
 			if f.Default != nil {
@@ -388,7 +388,7 @@ func RPCDescriptorFromProto(p *rv.RPCDescriptor) *RPCDescriptor {
 	}
 	d := &RPCDescriptor{Protocol: p.Protocol, OperationOrder: p.OperationOrder, Operations: map[string]*RPCOperation{}}
 	for k, o := range p.Operations {
-		op := &RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, TableOnly: o.TableOnly, Destructive: o.Destructive, Fields: map[string]*RPCField{}}
+		op := &RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Hidden: o.Hidden, Destructive: o.Destructive, Fields: map[string]*RPCField{}}
 		for key, f := range o.Fields {
 			op.Fields[key] = &RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Placeholder: f.Placeholder, Required: f.Required, Default: RPCValueFromProto(f.Default), MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
 		}

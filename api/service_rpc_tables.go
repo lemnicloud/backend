@@ -141,8 +141,8 @@ func (d *RPCDescriptor) validateTables() error {
 		return errors.New("invalid table order")
 	}
 	for key, o := range d.Operations {
-		if o.TableOnly && (o.Read || o.PostInstall || !referenced[key]) {
-			return errors.New("table-only operation must belong to a table and cannot be post-install")
+		if o.Hidden && (o.Read || o.PostInstall || !referenced[key]) {
+			return errors.New("hidden operation must belong to a table and cannot be post-install")
 		}
 	}
 	return nil
@@ -153,7 +153,7 @@ func (d *RPCDescriptor) ContextAction(key string, c *RPCInvocationContext) (*RPC
 		return nil, errors.New("unknown operation")
 	}
 	if c == nil {
-		if o.TableOnly {
+		if o.Hidden {
 			return nil, errors.New("table context required")
 		}
 		return nil, nil
