@@ -39,7 +39,7 @@ func TestRPCTableTransportAndContexts(t *testing.T) {
 	if got := RPCDescriptorFromProto(&p); got.Validate() != nil || got.Hash() != d.Hash() {
 		t.Fatal("table descriptor changed over protobuf")
 	}
-	row := &RPCTableRow{ID: "42", Revision: "rev", Values: map[string]any{"username": "bound_identity_canary", "superuser": false, "connection_limit": float64(-1)}, Actions: map[string]*rv.RPCAvailability{"password.change": {Available: true}, "user.delete": {Available: true}}}
+	row := &RPCTableRow{ID: "42", Revision: "rev", Values: map[string]any{"username": "bound_identity_canary", "superuser": false}, Actions: map[string]*rv.RPCAvailability{"password.change": {Available: true}, "user.delete": {Available: true}}}
 	c := &RPCInvocationContext{Table: "users", Action: "password.change", RowKey: "42", RowRevision: "rev"}
 	values := map[string]any{"password": "secret_canary"}
 	merged, e := d.ResolveValues(c.Action, c, values, row)
@@ -77,7 +77,7 @@ func TestRPCTableTransportAndContexts(t *testing.T) {
 }
 func TestRPCTableValidation(t *testing.T) {
 	d := tableFixture(t)
-	row := &RPCTableRow{ID: "42", Revision: "r", Values: map[string]any{"username": "app", "superuser": false, "connection_limit": float64(-1)}, Actions: map[string]*rv.RPCAvailability{"password.change": {Available: true}}}
+	row := &RPCTableRow{ID: "42", Revision: "r", Values: map[string]any{"username": "app", "superuser": false}, Actions: map[string]*rv.RPCAvailability{"password.change": {Available: true}}}
 	page := &RPCTableRead{Protocol: 1, Rows: []*RPCTableRow{row}}
 	table := d.Tables["users"]
 	if e := page.Validate(table, RPCTableQuery{}); e != nil {
