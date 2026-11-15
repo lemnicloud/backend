@@ -25,13 +25,13 @@ import (
 
 const (
 	maxCertificateBytes = 32 << 10
-	// Uploaded certificates travel inline in the one Caddy config every tenant shares.
+	// Uploaded certificates travel inline in the one the proxy config every tenant shares.
 	maxNamespaceCertificates = 10
 	certificateRenewAhead    = 30 * 24 * time.Hour
 )
 
 // parseDomainCertificate checks only that the certificate covers host, has no IP
-// addresses, and matches the key: Caddy rejects the whole edge config over one
+// addresses, and matches the key: the proxy rejects the whole edge config over one
 // mismatched pair. Trust, chain and dates are the user's concern.
 func parseDomainCertificate(host, certPEM, keyPEM string) (*x509.Certificate, error) {
 	if len(certPEM) > maxCertificateBytes || len(keyPEM) > maxCertificateBytes {
@@ -51,7 +51,7 @@ func parseDomainCertificate(host, certPEM, keyPEM string) (*x509.Certificate, er
 	return leaf, nil
 }
 
-// certificateNames are the names Caddy indexes a certificate under: its DNS names
+// certificateNames are the names the proxy indexes a certificate under: its DNS names
 // and, although browsers ignore it, its common name.
 func certificateNames(leaf *x509.Certificate) []string {
 	var names []string
@@ -74,7 +74,7 @@ func certificateNameCovers(name, host string) bool {
 	return ok && parent == base
 }
 
-// Caddy serves a loaded certificate for any hostname it lists, unless a policy for
+// the proxy serves a loaded certificate for any hostname it lists, unless a policy for
 // that hostname selects another. So no name may reach the platform's hostnames or a
 // hostname another service has verified. Checked at upload and at every render,
 // because another service can verify an overlapping hostname later.
@@ -345,33 +345,4 @@ func probeUploadedDomainHTTPS(ctx context.Context, d *core.Record) error {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:443")
 	}}
 	return probeDomainHTTPSWithTransport(ctx, host, d.Id, transport)
-}
-
-// uploadedCertificateTLS renders the Caddy pieces for active uploaded certificates:
-// PEM pairs tagged per domain, and an SNI policy per hostname that selects only that
-// tag. Pass domains sorted by hostname so the rendered JSON is stable.
-func uploadedCertificateTLS(app core.App, lookup *domainLookup, domains []*core.Record) (pairs, policies []any, hosts []string) {
-	for _, d := range domains {
-		if d.GetString("certificate_mode") != "uploaded" {
-			continue
-		}
-		if lookup.uploadedConflict(d) != "" {
-			continue
-		}
-		key, err := decryptDomainKey(app, d.Id, d.GetString("certificate_key_encrypted"))
-		if err != nil {
-			app.Logger().Warn("decrypting domain certificate key", "domain", d.Id, "error", err)
-			continue
-		}
-		chain, err := decryptDomainMaterial(app, d.Id, "certificate_pem", d.GetString("certificate_pem"))
-		if err != nil {
-			continue
-		}
-		tag := "angelcloud-domain-" + d.Id
-		host := d.GetString("hostname")
-		hosts = append(hosts, host)
-		pairs = append(pairs, map[string]any{"certificate": chain, "key": key, "tags": []string{tag}})
-		policies = append(policies, map[string]any{"match": map[string]any{"sni": []string{host}}, "certificate_selection": map[string]any{"any_tag": []string{tag}}})
-	}
-	return pairs, policies, hosts
 }

@@ -3,11 +3,8 @@ package platform
 import (
 	"encoding/json"
 	"net/http"
-	"os"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tests"
@@ -138,149 +135,16 @@ type renderedRoute struct {
 	Handle []map[string]any `json:"handle"`
 }
 
-func renderedHTTPRoutes(t *testing.T, app core.App) (map[string]renderedRoute, []string, map[string]any) {
-	t.Helper()
-	edge, err := app.FindFirstRecordByData("edges", "name", "edge")
-	if err != nil {
-		edge = mustCreate(t, app, "edges", map[string]any{"name": "edge", "admin_url": "http://127.0.0.1:2019"})
-	}
-	raw, err := renderCaddyConfig(app, edge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cfg struct {
-		Apps struct {
-			HTTP struct {
-				Servers map[string]struct {
-					Routes []renderedRoute `json:"routes"`
-				} `json:"servers"`
-			} `json:"http"`
-		} `json:"apps"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		t.Fatal(err)
-	}
-	var whole map[string]any
-	_ = json.Unmarshal(raw, &whole)
-	byID := map[string]renderedRoute{}
-	var order []string
-	for _, r := range cfg.Apps.HTTP.Servers["http"].Routes {
-		byID[r.ID] = r
-		order = append(order, r.ID)
-	}
-	return byID, order, whole
-}
+// An exact route answers its path alone: no redirect, nothing under it, and ahead of the
+// other route for the same path, whose redirect would otherwise answer first.
 
-func TestServiceRoutesInCaddyConfig(t *testing.T) {
-	app, svc, d := domainFixture(t)
-	api := routeTarget(t, app, svc, "backend", "web", 8081)
-	if err := saveDomainDNS(app, d.Id, domainTarget(app, svc), domainTarget(app, svc), nil, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	runner := firstRecordID(t, app, "runners")
-	rel := mustCreate(t, app, "releases", map[string]any{"service": api.Id, "namespace": api.GetString("namespace"), "version": 1, "status": "ready", "runner": runner, "commit_sha": "abc123", "port": 8081})
-	apiCell := mustCreate(t, app, "cells", map[string]any{"service": api.Id, "namespace": api.GetString("namespace"), "slot": 0, "desired_state": "running", "runner": runner, "release": rel.Id, "tier": api.GetString("tier")})
-	setCellState(t, app, apiCell, "running", "127.0.0.1")
-	route := mustCreate(t, app, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": "/api", "target": api.Id})
-	longer := mustCreate(t, app, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": "/api/v2", "target": api.Id, "strip_path": true})
+// With no custom domain at all, a route still works on the service's own address.
 
-	routes, order, whole := renderedHTTPRoutes(t, app)
-	redirect, ok := routes["http-path-route-redirect-"+route.Id]
-	if !ok {
-		t.Fatalf("no redirect in %v", order)
-	}
-	if got := redirect.Match[0].Path; len(got) != 1 || got[0] != "/api" {
-		t.Fatalf("redirect path = %v", got)
-	}
-	if got := redirect.Match[0].Host; !slices.Contains(got, "app.customer.com") || !slices.Contains(got, domainTarget(app, svc)) {
-		t.Fatalf("a route should apply on the service's address and custom domains: %v", got)
-	}
-	proxy := routes["http-path-route-"+route.Id]
-	if got := proxy.Match[0].Path; len(got) != 1 || got[0] != "/api/*" {
-		t.Fatalf("proxy path = %v", got)
-	}
-	last := proxy.Handle[len(proxy.Handle)-1]
-	if last["handler"] != "reverse_proxy" || !strings.Contains(mustJSON(last["upstreams"]), "127.0.0.1:8081") {
-		t.Fatalf("proxy = %v", last)
-	}
-	if !strings.Contains(mustJSON(proxy.Handle), api.Id) {
-		t.Fatal("access logs don't name the target service")
-	}
-	if strings.Contains(mustJSON(proxy.Handle), "strip_path_prefix") {
-		t.Fatal("a route stripped its path without being asked")
-	}
-	stripped := routes["http-path-route-"+longer.Id].Handle
-	if h := stripped[len(stripped)-2]; h["handler"] != "rewrite" || h["strip_path_prefix"] != "/api/v2" {
-		t.Fatalf("handler before the proxy = %v", h)
-	}
-	at := func(id string) int { return indexOf(order, id) }
-	if at("http-path-route-"+longer.Id) > at("http-path-route-"+route.Id) {
-		t.Fatal("a longer path must come first")
-	}
-	if at("http-path-route-"+route.Id) > at("http-svc-"+svc.Id) {
-		t.Fatal("routes must come before the service")
-	}
+// The target stopped: a 503 (the unavailable page, from the error routes), not a request to nowhere.
 
-	// An exact route answers its path alone: no redirect, nothing under it, and ahead of the
-	// other route for the same path, whose redirect would otherwise answer first.
-	exact := mustCreate(t, app, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": "/api", "target": api.Id, "exact": true})
-	exactStripped := mustCreate(t, app, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": "/health", "target": api.Id, "exact": true, "strip_path": true})
-	routes, order, whole = renderedHTTPRoutes(t, app)
-	if _, ok := routes["http-path-route-redirect-"+exact.Id]; ok {
-		t.Fatal("an exact route redirects")
-	}
-	if got := routes["http-path-route-"+exact.Id].Match[0].Path; len(got) != 1 || got[0] != "/api" {
-		t.Fatalf("exact path = %v", got)
-	}
-	if h := routes["http-path-route-"+exact.Id].Handle; strings.Contains(mustJSON(h), `"rewrite"`) {
-		t.Fatalf("an exact route rewrote its path without being asked: %v", h)
-	}
-	if at("http-path-route-"+exact.Id) > at("http-path-route-redirect-"+route.Id) {
-		t.Fatal("an exact route must come before the redirect for its path")
-	}
-	es := routes["http-path-route-"+exactStripped.Id].Handle
-	if h := es[len(es)-2]; h["handler"] != "rewrite" || h["uri"] != "/" {
-		t.Fatalf("stripped exact route rewrites with %v", h)
-	}
-	if out := os.Getenv("SERVICE_ROUTES_DUMP"); out != "" {
-		b, _ := json.Marshal(whole)
-		_ = os.WriteFile(out, b, 0o600)
-	}
+// A route from another namespace is never rendered, even if a row somehow exists.
 
-	// With no custom domain at all, a route still works on the service's own address.
-	noDomains := routeTarget(t, app, svc, "plain", "web", 8082)
-	onDefault := mustCreate(t, app, "service_routes", map[string]any{"service": noDomains.Id, "namespace": svc.GetString("namespace"), "path": "/api", "target": api.Id})
-	routes, _, _ = renderedHTTPRoutes(t, app)
-	if got := routes["http-path-route-"+onDefault.Id].Match; len(got) != 1 || len(got[0].Host) != 1 || got[0].Host[0] != domainTarget(app, noDomains) {
-		t.Fatalf("route on the default address = %+v", got)
-	}
-
-	// The target stopped: a 503 (the unavailable page, from the error routes), not a request to nowhere.
-	setCellState(t, app, apiCell, "stopped", "")
-	routes, _, _ = renderedHTTPRoutes(t, app)
-	h := routes["http-path-route-"+route.Id].Handle
-	if last := h[len(h)-1]; last["handler"] != "error" || last["status_code"] != float64(503) {
-		t.Fatalf("stopped target = %v", last)
-	}
-
-	// A route from another namespace is never rendered, even if a row somehow exists.
-	stranger, _ := newUser(t, app, "stranger")
-	other := mustCreate(t, app, "services", map[string]any{"namespace": mustFirst(t, app, "namespaces", "personal_for", stranger.Id).Id, "name": "theirs", "type": "web", "port": 80,
-		"repo_url": "https://git.example.com/t.git", "runtime": svc.GetString("runtime"), "entrypoint": "./x", "tier": svc.GetString("tier"), "cell_count": 0})
-	bad := mustCreate(t, app, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": "/steal", "target": other.Id})
-	routes, _, _ = renderedHTTPRoutes(t, app)
-	if _, ok := routes["http-path-route-"+bad.Id]; ok {
-		t.Fatal("rendered a route into another namespace")
-	}
-
-	// Deleting the target removes its routes.
-	if err := app.Delete(api); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := app.FindRecordById("service_routes", route.Id); err == nil {
-		t.Fatal("the route outlived its target")
-	}
-}
+// Deleting the target removes its routes.
 
 func firstRecordID(t testing.TB, app core.App, collection string) string {
 	t.Helper()

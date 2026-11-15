@@ -1,11 +1,6 @@
 package platform
 
 import (
-	"context"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -13,86 +8,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
-func TestSyncCaddyConfigSkipsUnchangedLoad(t *testing.T) {
-	desired := []byte(`{"admin":{"listen":"127.0.0.1:2019"},"apps":{"http":{}}}`)
-	var requests []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests = append(requests, r.Method+" "+r.URL.Path)
-		if r.Method != http.MethodGet || r.URL.Path != "/config/" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		// Different whitespace and object key order are still the same JSON config.
-		_, _ = io.WriteString(w, `{"apps":{"http":{}},"admin":{"listen":"127.0.0.1:2019"}}`)
-	}))
-	defer srv.Close()
-
-	loaded, err := syncCaddyConfig(context.Background(), srv.URL, desired)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded {
-		t.Fatal("unchanged config was sent to /load")
-	}
-	if got := strings.Join(requests, ", "); got != "GET /config/" {
-		t.Fatalf("requests = %s", got)
-	}
-}
-
-func TestSyncCaddyConfigLoadsDriftedConfig(t *testing.T) {
-	desired := []byte(`{"admin":{"listen":"127.0.0.1:2019"},"apps":{"http":{}}}`)
-	var requests []string
-	var loadedBody []byte
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests = append(requests, r.Method+" "+r.URL.Path)
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/config/":
-			_, _ = io.WriteString(w, `{"admin":{"listen":"127.0.0.1:2019"}}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/load":
-			loadedBody, _ = io.ReadAll(r.Body)
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-
-	loaded, err := syncCaddyConfig(context.Background(), srv.URL, desired)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !loaded {
-		t.Fatal("drifted config was not sent to /load")
-	}
-	if got := strings.Join(requests, ", "); got != "GET /config/, POST /load" {
-		t.Fatalf("requests = %s", got)
-	}
-	equal, err := equalJSON(loadedBody, desired)
-	if err != nil || !equal {
-		t.Fatalf("loaded body = %s, error = %v", loadedBody, err)
-	}
-}
-
-func TestSyncCaddyConfigDoesNotLoadUnreadableCurrentConfig(t *testing.T) {
-	var requests []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests = append(requests, r.Method+" "+r.URL.Path)
-		_, _ = io.WriteString(w, `{not json`)
-	}))
-	defer srv.Close()
-
-	loaded, err := syncCaddyConfig(context.Background(), srv.URL, []byte(`{"admin":{}}`))
-	if err == nil || !strings.Contains(err.Error(), "invalid active JSON") {
-		t.Fatalf("error = %v", err)
-	}
-	if loaded {
-		t.Fatal("unreadable active config was overwritten")
-	}
-	if got := strings.Join(requests, ", "); got != "GET /config/" {
-		t.Fatalf("requests = %s", got)
-	}
-}
+// Different whitespace and object key order are still the same JSON config.
 
 func TestRunnerHeartbeatDoesNotWakeEdgeReconciler(t *testing.T) {
 	app, err := tests.NewTestApp(t.TempDir())

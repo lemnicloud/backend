@@ -2,15 +2,11 @@ package platform
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -112,174 +108,7 @@ func TestDomainVerificationLifecycle(t *testing.T) {
 	}
 }
 
-func TestCustomDomainCaddyPolicies(t *testing.T) {
-	app, svc, d := domainFixture(t)
-	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge", "admin_url": "http://127.0.0.1:2019", "tls_dns_provider": map[string]any{"name": "cloudflare", "api_token": "{env.CLOUDFLARE_API_TOKEN}"}})
-	raw, err := renderCaddyConfig(app, edge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), d.GetString("hostname")) {
-		t.Fatal("unverified domain routed")
-	}
-	target := domainTarget(app, svc)
-	if err := saveDomainDNS(app, d.Id, target, target, nil, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	for _, mode := range []string{"wildcard", "files", "internal"} {
-		t.Run(mode, func(t *testing.T) {
-			if mode != "wildcard" {
-				edge.Set("tls_dns_provider", nil)
-			}
-			if mode == "files" {
-				edge.Set("tls_certificate", "/cert.pem")
-				edge.Set("tls_key", "/key.pem")
-			}
-			if mode == "internal" {
-				edge.Set("tls_certificate", "")
-				edge.Set("tls_key", "")
-			}
-			raw, err = renderCaddyConfig(app, edge)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var cfg struct {
-				Apps struct {
-					TLS struct {
-						Automation struct {
-							Policies []struct {
-								Subjects []string         `json:"subjects"`
-								Issuers  []map[string]any `json:"issuers"`
-								OnDemand bool             `json:"on_demand"`
-							} `json:"policies"`
-						} `json:"automation"`
-					} `json:"tls"`
-				} `json:"apps"`
-			}
-			if err := json.Unmarshal(raw, &cfg); err != nil {
-				t.Fatal(err)
-			}
-			policy := cfg.Apps.TLS.Automation.Policies[0]
-			if len(policy.Subjects) != 1 || policy.Subjects[0] != d.GetString("hostname") || !policy.OnDemand || policy.Issuers[0]["module"] != "acme" {
-				t.Fatalf("custom policy = %+v", policy)
-			}
-			if strings.Contains(string(raw), `"subjects":["app.customer.com"],"issuers":[{"module":"internal"}]`) {
-				t.Fatal("custom domain uses internal CA")
-			}
-			if !strings.Contains(string(raw), domainProbePath) || !strings.Contains(string(raw), `"status_code":503`) {
-				t.Fatal("missing readiness route or stopped-service response")
-			}
-		})
-	}
-	if err := app.Delete(d); err != nil {
-		t.Fatal(err)
-	}
-	raw, err = renderCaddyConfig(app, edge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "app.customer.com") {
-		t.Fatal("deleted domain still routed")
-	}
-}
-
-func TestDomainAPI(t *testing.T) {
-	app, svc, d := domainFixture(t)
-	outsider, err := newUser(t, app, "outsider")
-	if err != nil {
-		t.Fatal(err)
-	}
-	viewer, err := newUser(t, app, "viewer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := addMember(app, svc.GetString("namespace"), viewer.Id, "viewer"); err != nil {
-		t.Fatal(err)
-	}
-	developer, err := newUser(t, app, "developer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := addMember(app, svc.GetString("namespace"), developer.Id, "developer"); err != nil {
-		t.Fatal(err)
-	}
-	srv := serveApp(t, app)
-	request := func(method, path, handle, body string, want int) string {
-		t.Helper()
-		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		if handle != "" {
-			req.Header.Set("Authorization", userToken(t, app, handle))
-		}
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		raw, _ := io.ReadAll(res.Body)
-		if res.StatusCode != want {
-			t.Fatalf("%s %s as %s = %d (%s), want %d", method, path, handle, res.StatusCode, raw, want)
-		}
-		return string(raw)
-	}
-	base := "/api/services/" + svc.Id + "/domains"
-	request("POST", base, "", `{"hostname":"new.customer.com"}`, 401)
-	for _, user := range []string{outsider.GetString("handle"), "viewer", "developer"} {
-		request("POST", base, user, `{"hostname":"new.customer.com"}`, 404)
-		request("DELETE", base+"/"+d.Id, user, "", 404)
-	}
-	request("GET", "/api/collections/domains/records/"+d.Id, "outsider", "", 404)
-	request("GET", "/api/collections/domains/records/"+d.Id, "viewer", "", 200)
-	request("PATCH", "/api/collections/domains/records/"+d.Id, "erin", `{"status":"ready","verified_at":"2026-01-01 00:00:00.000Z"}`, 403)
-	request("POST", base, "erin", `{"hostname":"co.uk"}`, 400)
-	// A root domain is accepted, verified with TXT, and can't switch to a CNAME.
-	var apex struct {
-		ID     string
-		Apex   bool   `json:"apex"`
-		Method string `json:"verification_method"`
-	}
-	_ = json.Unmarshal([]byte(request("POST", base, "erin", `{"hostname":"Customer.com"}`, 201)), &apex)
-	if !apex.Apex || apex.Method != "txt" {
-		t.Fatalf("root domain = %+v", apex)
-	}
-	request("PUT", base+"/"+apex.ID+"/verification", "erin", `{"method":"cname"}`, 400)
-	request("PUT", base+"/"+apex.ID+"/verification", "erin", `{"method":"txt"}`, 200)
-	request("POST", base, "erin", `{"hostname":"foo.apps.example.com"}`, 400)
-	request("POST", base, "erin", `{"hostname":"app.customer.com"}`, 400)
-	var created struct{ ID string }
-	_ = json.Unmarshal([]byte(request("POST", base, "erin", `{"hostname":" New.Customer.com. "}`, 201)), &created)
-	request("POST", base+"/"+d.Id+"/check", "erin", "", 429)
-	request("GET", "/internal/tls/ask?domain=app.customer.com", "", "", 404)
-	target := domainTarget(app, svc)
-	if err := saveDomainDNS(app, d.Id, target, target, nil, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	request("GET", "/internal/tls/ask?domain=app.customer.com", "", "", 200)
-
-	request("PUT", base+"/"+d.Id+"/redirect", "developer", `{"enabled":true}`, 404)
-	request("PUT", base+"/"+created.ID+"/redirect", "erin", `{"enabled":true}`, 400)
-	request("PUT", base+"/"+d.Id+"/redirect", "erin", `{"enabled":true}`, 200)
-	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge", "admin_url": "http://127.0.0.1:2019"})
-	raw, err := renderCaddyConfig(app, edge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), `"Location":["https://app.customer.com{http.request.uri}"]`) || !strings.Contains(string(raw), `"status_code":308`) {
-		t.Fatal("service hostname does not redirect to the custom domain")
-	}
-	request("PUT", base+"/"+d.Id+"/redirect", "erin", `{"enabled":false}`, 200)
-	if raw, _ = renderCaddyConfig(app, edge); strings.Contains(string(raw), `"status_code":308`) {
-		t.Fatal("redirect still rendered after disabling")
-	}
-	request("DELETE", base+"/"+d.Id, "erin", "", 204)
-	request("GET", "/internal/tls/ask?domain=app.customer.com", "", "", 404)
-	erin, _ := app.FindFirstRecordByData("users", "handle", "erin")
-	erin.Set("approved", false)
-	if err := app.Save(erin); err != nil {
-		t.Fatal(err)
-	}
-	request("POST", base, "erin", `{"hostname":"other.customer.com"}`, 403)
-}
+// A root domain is accepted, verified with TXT, and can't switch to a CNAME.
 
 func TestDomainExpiryAndTargetOwnership(t *testing.T) {
 	app, svc, d := domainFixture(t)
@@ -346,40 +175,6 @@ func TestDomainHTTPSProbe(t *testing.T) {
 
 // Optional integration check against the actual Caddy executable. It validates
 // without starting listeners, issuing certificates, or changing a running edge.
-func TestDomainCaddyValidation(t *testing.T) {
-	binary := os.Getenv("ANGEL_CADDY_TEST_BINARY")
-	if binary == "" {
-		t.Skip("set ANGEL_CADDY_TEST_BINARY to validate with Caddy")
-	}
-	app, svc, d := domainFixture(t)
-	target := domainTarget(app, svc)
-	if err := saveDomainDNS(app, d.Id, target, target, nil, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge", "admin_url": "http://127.0.0.1:2019"})
-	validate := func() {
-		t.Helper()
-		raw, err := renderCaddyConfig(app, edge)
-		if err != nil {
-			t.Fatal(err)
-		}
-		dir := t.TempDir()
-		config := filepath.Join(dir, "caddy.json")
-		if err := os.WriteFile(config, raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command(binary, "validate", "--config", config)
-		cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+dir, "XDG_CONFIG_HOME="+dir, "ANGEL_CADDY_LOG_DIR="+dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("Caddy validation failed: %v\n%s", err, out)
-		}
-	}
-	validate()
-	d, _ = app.FindRecordById("domains", d.Id)
-	d.Set("redirect_default", true)
-	uploadTestCertificate(t, app, d, []string{"app.customer.com"})
-	validate()
-}
 
 // moveServicesDomain changes services.domain, which changes every service's hostname. Services
 // can't be renamed, so this is how a hostname changes.

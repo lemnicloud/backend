@@ -19,7 +19,7 @@ var watchedCollections = []string{
 // An update that only touches these does not bump the revision.
 var revisionIgnoredFields = map[string][]string{
 	"runners": {"last_heartbeat", "applied_revision", "status", "repo_usage", "repo_orphans", "storage_revision", "storage_last_contact", "storage_session"},
-	"edges":   {"applied_revision", "last_contact", "last_error"},
+	"edges":   {"applied_config", "last_contact", "last_error"},
 	// What a runner reports about a cell. The edge reconciler separately watches the
 	// routing fields among these, but runners don't get a new revision.
 	"cells": {"actual_state", "ip", "ready_at", "restarts", "last_exit_reason"},

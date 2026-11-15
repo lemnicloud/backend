@@ -35,7 +35,7 @@ func kproxyEdge(t *testing.T, app core.App) *core.Record {
 	t.Helper()
 	token := strings.Repeat("test-token-", 4)
 	hash := sha256.Sum256([]byte(token))
-	return mustCreate(t, app, "edges", map[string]any{"name": "kproxy-test", "driver": "kproxy", "token_hash": hex.EncodeToString(hash[:])})
+	return mustCreate(t, app, "edges", map[string]any{"name": "kproxy-test", "token_hash": hex.EncodeToString(hash[:])})
 }
 func TestKproxyAuthenticationAndStatus(t *testing.T) {
 	app, _, _ := domainFixture(t)
@@ -607,7 +607,7 @@ func TestKproxyProvisionImportsNamespaceCertificates(t *testing.T) {
 		t.Fatal("credential missing")
 	}
 	fresh, _ := app.FindRecordById("edges", edge.Id)
-	if fresh.GetString("driver") != "kproxy" || len(fresh.GetString("token_hash")) != 64 {
+	if len(fresh.GetString("token_hash")) != 64 {
 		t.Fatal("edge not provisioned")
 	}
 	material, err := managedCertificatePEM(context.Background(), app, fresh, host)

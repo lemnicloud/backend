@@ -36,7 +36,7 @@ func (s *edgeServer) authenticate(ctx context.Context, id string) (*core.Record,
 	edge, err := s.p.app.FindRecordById("edges", id)
 	token := bearerToken(ctx)
 	digest := sha256.Sum256([]byte(token))
-	if err != nil || edge.GetString("driver") != "kproxy" || len(token) < 32 || subtle.ConstantTimeCompare([]byte(edge.GetString("token_hash")), []byte(hex.EncodeToString(digest[:]))) != 1 {
+	if err != nil || len(token) < 32 || subtle.ConstantTimeCompare([]byte(edge.GetString("token_hash")), []byte(hex.EncodeToString(digest[:]))) != 1 {
 		return nil, status.Error(codes.Unauthenticated, "edge authentication required")
 	}
 	return edge, nil

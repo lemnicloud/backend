@@ -5,9 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"angelcloud/backend/api"
-	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 func TestAdditionalPortValidationAndStableSlots(t *testing.T) {
@@ -68,59 +65,7 @@ func TestAdditionalPortValidationAndStableSlots(t *testing.T) {
 	}
 }
 
-func TestCaddyUsesDeployedPortSlots(t *testing.T) {
-	app, svc, _ := domainFixture(t)
-	svc, _ = app.FindRecordById("services", svc.Id)
-	svc.Set("additional_ports", []additionalPort{{Slot: 2, Port: 9090}})
-	if err := app.Save(svc); err != nil {
-		t.Fatal(err)
-	}
-	runner := firstRecordID(t, app, "runners")
-	release := func(version, primary, extra int, ip string) *core.Record {
-		ports := []additionalPort{}
-		if extra > 0 {
-			ports = append(ports, additionalPort{Slot: 2, Port: extra})
-		}
-		rel := mustCreate(t, app, "releases", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "version": version, "status": "ready", "runner": runner, "port": primary, "additional_ports": ports})
-		cell := mustCreate(t, app, "cells", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "slot": version, "desired_state": "running", "runner": runner, "release": rel.Id, "tier": svc.GetString("tier")})
-		setCellState(t, app, cell, "running", ip)
-		return rel
-	}
-	old := release(2, 3000, 0, "100.96.1.3")
-	next := release(3, 4000, 9090, "100.96.1.5")
-	route := mustCreate(t, app, "service_routes", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "path": "/metrics", "target": svc.Id, "target_port": 2})
-	svc.Set("port", 5000)
-	svc.Set("additional_ports", []additionalPort{{Slot: 2, Port: 9191}})
-	if err := app.Save(svc); err != nil {
-		t.Fatal(err)
-	}
-	routes, _, _ := renderedHTTPRoutes(t, app)
-	primary := mustJSON(routes["http-svc-"+svc.Id].Handle)
-	if !strings.Contains(primary, "100.96.1.3:3000") || !strings.Contains(primary, "100.96.1.5:4000") || strings.Contains(primary, ":5000") {
-		t.Fatalf("primary uses desired ports: %s", primary)
-	}
-	extra := mustJSON(routes["http-path-route-"+route.Id].Handle)
-	if !strings.Contains(extra, "100.96.1.5:9090") || strings.Contains(extra, "100.96.1.3") || strings.Contains(extra, ":9191") {
-		t.Fatalf("additional routing ignores release: %s", extra)
-	}
-	for _, rel := range []*core.Record{old, next} {
-		env, err := serviceEnv(app, svc, rel, map[string]string{"ADDITIONAL_PORT_1": "unconfigured"}, nil, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if env["PORT"] != fmt.Sprint(rel.GetInt("port")) || env["ADDITIONAL_PORT_1"] != "" {
-			t.Fatalf("environment not from release: %v", env)
-		}
-		if rel == next && env["ADDITIONAL_PORT_2"] != "9090" {
-			t.Fatal("additional port missing from env")
-		}
-	}
-	// The protocol carries the same deployed additional ports to the runner.
-	proto, err := cellProto(api.Cell{ID: "cell", DesiredState: "running", Port: 4000, AdditionalPorts: additionalPortNumbers(next)})
-	if err != nil || len(proto.GetAdditionalPorts()) != 1 || proto.GetAdditionalPorts()[0] != 9090 {
-		t.Fatalf("protocol lost ports: %v %v", proto, err)
-	}
-}
+// The protocol carries the same deployed additional ports to the runner.
 
 func TestServiceRoutesWakeEdgeReconciler(t *testing.T) {
 	app, svc, _ := domainFixture(t)

@@ -131,7 +131,7 @@ func renderStoragePolicy(app core.App, runner, instance, session string) (*stora
 			}
 			p.Credentials = append(p.Credentials, &storagev1.Credential{AccessKeyId: secret.GetString("access_key_id"), NamespaceId: secret.GetString("namespace"), Secret: value})
 		}
-		edges, err := tx.FindRecordsByFilter("edges", "driver='kproxy'", "id", 0, 0)
+		edges, err := tx.FindRecordsByFilter("edges", "", "id", 0, 0)
 		if err != nil {
 			return err
 		}

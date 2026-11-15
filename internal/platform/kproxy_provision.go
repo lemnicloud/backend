@@ -181,7 +181,7 @@ func ProvisionKproxy(app core.App, edgeID, source, envFile, backendURL string) (
 		if err != nil {
 			return err
 		}
-		record.Set("driver", "kproxy")
+
 		record.Set("token_hash", hex.EncodeToString(digest[:]))
 		if err = tx.Save(record); err != nil {
 			return err

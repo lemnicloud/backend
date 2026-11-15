@@ -198,7 +198,7 @@ func newEdgeCertificateManager() *edgeCertificateManager {
 func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope string) (*certmagic.Config, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	sum := sha256.Sum256([]byte(edge.GetString("acme_email") + edge.GetString("tls_dns_provider") + configString(app, "edge.acme_ca")))
+	sum := sha256.Sum256([]byte(edge.GetString("acme_email") + edge.GetString("dns_provider") + edge.GetString("dns_token_env") + configString(app, "edge.acme_ca")))
 	key := edge.Id + "/" + scope + fmt.Sprintf("/%x", sum[:8])
 	if cfg := m.configs[key]; cfg != nil {
 		return cfg, nil
@@ -208,20 +208,9 @@ func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope s
 	cfg = certmagic.New(cache, certmagic.Config{Storage: edgeAssetStorage{app, scope}})
 	iss := certmagic.NewACMEIssuer(cfg, certmagic.ACMEIssuer{CA: configString(app, "edge.acme_ca"), Email: edge.GetString("acme_email"), Agreed: true, DisableTLSALPNChallenge: true, ListenHost: "127.0.0.1", AltHTTPPort: 9089})
 	// DNS credentials remain backend environment references, as with the old edge.
-	var provider struct {
-		Name  string `json:"name"`
-		Token string `json:"api_token"`
-	}
-	_ = edge.UnmarshalJSONField("tls_dns_provider", &provider)
-	if provider.Name != "" {
-		if provider.Name != "cloudflare" {
-			cache.Stop()
-			return nil, fmt.Errorf("kproxy DNS provider must be cloudflare")
-		}
-		token := provider.Token
-		if strings.HasPrefix(token, "{env.") && strings.HasSuffix(token, "}") {
-			token = os.Getenv(strings.TrimSuffix(strings.TrimPrefix(token, "{env."), "}"))
-		}
+	provider := edge.GetString("dns_provider")
+	if provider != "" {
+		token := os.Getenv(edge.GetString("dns_token_env"))
 		if token == "" {
 			cache.Stop()
 			return nil, fmt.Errorf("backend DNS token environment is missing")
@@ -313,13 +302,9 @@ func certificateScope(app core.App, host string) string {
 }
 
 // DNS-capable platform edges issue one wildcard per namespace, matching the
-// existing Caddy setup and covering the not-found page for unknown service names.
+// namespace hostnames, including unknown service names.
 func certificateSubject(app core.App, edge *core.Record, host string) string {
-	var provider struct {
-		Name string `json:"name"`
-	}
-	_ = edge.UnmarshalJSONField("tls_dns_provider", &provider)
-	if provider.Name != "" {
+	if edge.GetString("dns_provider") != "" {
 		if svc, err := webServiceByHost(app, host, configString(app, "services.domain")); err == nil && svc != nil {
 			if ns, err := app.FindRecordById("namespaces", svc.GetString("namespace")); err == nil {
 				return "*." + ns.GetString("slug") + "." + configString(app, "services.domain")
@@ -365,17 +350,17 @@ func managedCertificatePEM(ctx context.Context, app core.App, edge *core.Record,
 	return nil, nil
 }
 func appendKproxyCertificates(app core.App, edge *core.Record, snap *edgev1.Snapshot) error {
-	if edge.GetString("tls_certificate") != "" && edge.GetString("tls_key") != "" {
+	if edge.GetString("certificate_file") != "" && edge.GetString("private_key_file") != "" {
 		storage := edgeAssetStorage{app, "platform"}
 		path := "imported/" + edge.Id
 		chain, err := storage.Load(context.Background(), path+".crt")
 		var key []byte
 		if errors.Is(err, fs.ErrNotExist) {
-			chain, err = os.ReadFile(edge.GetString("tls_certificate"))
+			chain, err = os.ReadFile(edge.GetString("certificate_file"))
 			if err != nil {
 				return err
 			}
-			key, err = os.ReadFile(edge.GetString("tls_key"))
+			key, err = os.ReadFile(edge.GetString("private_key_file"))
 			if err != nil {
 				return err
 			}
@@ -457,9 +442,12 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		wanted := map[*certmagic.Config]map[string]bool{}
-		edges, err := p.app.FindAllRecords("edges", dbx.HashExp{"driver": "kproxy"})
+		edges, err := p.app.FindAllRecords("edges", dbx.HashExp{})
 		if err == nil {
 			for _, edge := range edges {
+				if len(edge.GetString("token_hash")) != 64 {
+					continue
+				}
 				snap, err := renderKproxySnapshot(p.app, edge)
 				if err != nil {
 					continue
@@ -479,7 +467,7 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 							continue
 						}
 						host = certificateSubject(p.app, edge, host)
-						if seen[host] || uploaded[host] || edge.GetString("tls_certificate") != "" {
+						if seen[host] || uploaded[host] || edge.GetString("certificate_file") != "" {
 							continue
 						}
 						seen[host] = true

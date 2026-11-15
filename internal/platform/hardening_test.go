@@ -129,22 +129,6 @@ func TestPublicRepoHost(t *testing.T) {
 	}
 }
 
-func TestOversizedActiveEdgeConfigIsReplaced(t *testing.T) {
-	loaded := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			_, _ = io.WriteString(w, `{"x":"`+strings.Repeat("y", 17<<20)+`"}`)
-			return
-		}
-		loaded = true
-	}))
-	defer srv.Close()
-	changed, err := syncCaddyConfig(t.Context(), srv.URL, []byte(`{}`))
-	if err != nil || !changed || !loaded {
-		t.Fatalf("changed=%v loaded=%v err=%v", changed, loaded, err)
-	}
-}
-
 func TestChargeKeepsTopUpMadeDuringQueries(t *testing.T) {
 	app := newApp(t)
 	svc, _, _ := deployFixture(t, app, 1)
@@ -178,35 +162,7 @@ func TestChargeKeepsTopUpMadeDuringQueries(t *testing.T) {
 	}
 }
 
-func TestEdgeDoesNotProxyBackendWithTrustedCertificate(t *testing.T) {
-	app := newApp(t)
-	setConfig(t, app, "services.domain", "apps.test")
-	setConfig(t, app, "console.host", "console.test")
-	edge := mustCreate(t, app, "edges", map[string]any{"name": "e1", "admin_url": "http://127.0.0.1:2019", "tls_certificate": "/c.pem", "tls_key": "/k.pem"})
-	raw, err := renderCaddyConfig(app, edge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, unwanted := range []string{`"dial":"127.0.0.1:3000"`, `"@id":"http-console"`, `https://{http.request.host}{http.request.uri}`} {
-		if strings.Contains(string(raw), unwanted) {
-			t.Errorf("config still includes backend proxy behavior: %s", unwanted)
-		}
-	}
-
-	// Without a certificate browsers trust, plain HTTP keeps serving.
-	edge.Set("tls_certificate", "")
-	edge.Set("tls_key", "")
-	if err := app.Save(edge); err != nil {
-		t.Fatal(err)
-	}
-	raw, err = renderCaddyConfig(app, edge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "Strict-Transport-Security") || strings.Contains(string(raw), "{http.request.uri}\"]") {
-		t.Error("redirected without a trusted certificate")
-	}
-}
+// Without a certificate browsers trust, plain HTTP keeps serving.
 
 func TestCertificateNamesStayOffPlatformHosts(t *testing.T) {
 	app := newApp(t)

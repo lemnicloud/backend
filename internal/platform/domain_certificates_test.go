@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"encoding/pem"
 	"math/big"
 	"strings"
@@ -121,73 +120,4 @@ func uploadTestCertificate(t testing.TB, app core.App, d *core.Record, names []s
 	}
 }
 
-func TestUploadedCertificateCaddyConfig(t *testing.T) {
-	app, svc, d := domainFixture(t)
-	if err := saveDomainDNS(app, d.Id, domainTarget(app, svc), domainTarget(app, svc), nil, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	d, _ = app.FindRecordById("domains", d.Id)
-	uploadTestCertificate(t, app, d, []string{"*.customer.com"})
-	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge", "admin_url": "http://127.0.0.1:2019"})
-	raw, err := renderCaddyConfig(app, edge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cfg struct {
-		Apps struct {
-			TLS struct {
-				Certificates struct {
-					Automate []string `json:"automate"`
-					LoadPEM  []struct {
-						Key  string   `json:"key"`
-						Tags []string `json:"tags"`
-					} `json:"load_pem"`
-				} `json:"certificates"`
-			} `json:"tls"`
-			HTTP struct {
-				Servers map[string]struct {
-					Policies []struct {
-						Match     map[string][]string `json:"match"`
-						Selection map[string][]string `json:"certificate_selection"`
-					} `json:"tls_connection_policies"`
-				} `json:"servers"`
-			} `json:"http"`
-		} `json:"apps"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		t.Fatal(err)
-	}
-	tag := "angelcloud-domain-" + d.Id
-	certs := cfg.Apps.TLS.Certificates
-	if len(certs.LoadPEM) != 1 || certs.LoadPEM[0].Tags[0] != tag || !strings.Contains(certs.LoadPEM[0].Key, "PRIVATE KEY") || len(certs.Automate) != 0 {
-		t.Fatalf("certificates = %+v", certs)
-	}
-	policies := cfg.Apps.HTTP.Servers["https"].Policies
-	if len(policies) != 2 || policies[0].Match["sni"][0] != "app.customer.com" || policies[0].Selection["any_tag"][0] != tag {
-		t.Fatalf("connection policies = %+v", policies)
-	}
-
-	// Another service verifies a name the wildcard covers: the upload must stop loading.
-	shop := mustCreate(t, app, "services", map[string]any{
-		"namespace": svc.GetString("namespace"), "name": "shop", "type": "web", "repo_url": "https://git.example.com/shop.git",
-		"runtime": svc.GetString("runtime"), "entrypoint": "./shop", "tier": svc.GetString("tier"),
-	})
-	other := mustCreate(t, app, "domains", map[string]any{"hostname": "shop.customer.com", "namespace": svc.GetString("namespace"), "service": shop.Id, "status": "pending"})
-	other.Set("verification_method", "txt")
-	other.Set("verified_at", time.Now().UTC().Format("2006-01-02 15:04:05.000Z"))
-	if err := app.Save(other); err != nil {
-		t.Fatal(err)
-	}
-	if conflict := uploadedCertificateConflict(app, d); !strings.Contains(conflict, "shop.customer.com") {
-		t.Fatalf("conflict = %q", conflict)
-	}
-	if raw, err = renderCaddyConfig(app, edge); err != nil || strings.Contains(string(raw), "load_pem") {
-		t.Fatalf("overlapping certificate still loaded: %v", err)
-	}
-	for _, names := range [][]string{{"app.customer.com", "*.apps.example.com"}, {"apps.example.com"}} {
-		if domainCertificateConflict(app, d, names) == "" {
-			t.Errorf("accepted platform names %v", names)
-		}
-	}
-
-}
+// Another service verifies a name the wildcard covers: the upload must stop loading.

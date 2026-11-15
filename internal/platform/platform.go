@@ -131,8 +131,6 @@ func Register(app core.App) *Platform {
 		se.Router.POST("/api/monitoring/services/{id}", p.openMonitoring)
 		se.Router.GET("/api/monitoring/verify", p.verifyMonitoring)
 
-		internal := se.Router.Group("/internal")
-		internal.GET("/tls/ask", p.tlsAsk)
 		if err := p.serveGRPC(); err != nil {
 			return err
 		}
@@ -142,11 +140,6 @@ func Register(app core.App) *Platform {
 		go func() { defer close(certDone); p.runEdgeCertificates(ctx) }()
 		domainDone := make(chan struct{})
 		go func() { defer close(domainDone); p.runDomainChecks(ctx) }()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			p.runEdgeReconciler(ctx)
-		}()
 		app.OnTerminate().BindFunc(func(te *core.TerminateEvent) error {
 			p.stopGRPC()
 			p.files.mu.Lock()
@@ -160,7 +153,6 @@ func Register(app core.App) *Platform {
 			cancel()
 			// PocketBase clears its database handles downstream of this hook.
 			// Cancellation alone doesn't stop an in-flight reconciliation.
-			<-done
 			<-domainDone
 			<-certDone
 			return te.Next()
