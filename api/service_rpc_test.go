@@ -130,9 +130,9 @@ func TestPostgreSQLSetupDescriptor(t *testing.T) {
 	if err = d.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	op := d.Operations["database.initialize"]
-	if op == nil || !op.PostInstall || op.Fields["username"].Default != "postgres" || op.Fields["username"].Placeholder != "postgres" {
-		t.Fatal("PostgreSQL username fallback/placeholder missing")
+	op := d.Operations["admin.password"]
+	if op == nil || !op.PostInstall || len(op.Fields) != 1 || op.Fields["password"] == nil || op.Title != "Set admin password" {
+		t.Fatal("PostgreSQL password action must only customize the password")
 	}
 	if err = op.ValidateValues(map[string]any{"password": "example-generated-password12!"}); err != nil {
 		t.Fatal(err)
@@ -140,7 +140,10 @@ func TestPostgreSQLSetupDescriptor(t *testing.T) {
 	if RPCDescriptorFromProto(d.Proto()).Hash() != d.Hash() {
 		t.Fatal("PostgreSQL descriptor changed across transport")
 	}
-	op.Fields["username"].Placeholder = strings.Repeat("x", 2001)
+	if op.ValidateValues(map[string]any{"username": "custom", "password": "example-generated-password12!"}) == nil {
+		t.Fatal("removed username customization accepted")
+	}
+	op.Fields["password"].Placeholder = strings.Repeat("x", 2001)
 	if d.Validate() == nil {
 		t.Fatal("unbounded placeholder accepted")
 	}
