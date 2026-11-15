@@ -222,10 +222,17 @@ func TestStayCurrentWaitsForRuntimeReadyReport(t *testing.T) {
 	if err := applyRuntimeVersionStatus(context.Background(), app, runner.Id, rv, RuntimeVersionStatus{Status: "ready"}); err != nil {
 		t.Fatal(err)
 	}
+	rel := newestRelease(t, app, svc.Id)
+	if rel.GetString("runtime_version") != rv.Id {
+		t.Fatal("ready runtime did not start Stay Current")
+	}
 	if err := reconcileRuntimeUpdates(app); err != nil {
 		t.Fatal(err)
 	}
-	rel := newestRelease(t, app, svc.Id)
+	if newestRelease(t, app, svc.Id).Id != rel.Id {
+		t.Fatal("Stay Current queued a second upgrade for the same runtime")
+	}
+	rel = newestRelease(t, app, svc.Id)
 	if rel.GetString("runtime_version") != rv.Id {
 		t.Fatal("ready runtime not picked up")
 	}
@@ -315,5 +322,75 @@ func TestStayCurrentYieldsToChangesDuringBuild(t *testing.T) {
 				t.Fatal("superseded automatic deployment remained in flight")
 			}
 		})
+	}
+}
+
+func TestStayCurrentUsesCopiedRuntimeAfterVersionDeleted(t *testing.T) {
+	app, svc, current, _ := reuseFixture(t, "/", "")
+	saveRecord(t, app, svc, map[string]any{"stay_current": true})
+	old, err := app.FindRecordById("runtime_versions", current.GetString("runtime_version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rv := nextRuntime(t, app, current, "ready")
+	saveRecord(t, app, current, map[string]any{
+		"runtime": old.GetString("runtime"), "pool": old.GetString("pool"),
+		"runtime_version_number": old.GetInt("version"), "runtime_version": "",
+	})
+	if err := app.Delete(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileRuntimeUpdates(app); err != nil {
+		t.Fatal(err)
+	}
+	rel := newestRelease(t, app, svc.Id)
+	if rel.GetString("runtime_version") != rv.Id || rel.GetString("runtime") != rv.GetString("runtime") || rel.GetString("pool") != rv.GetString("pool") || rel.GetInt("runtime_version_number") != rv.GetInt("version") {
+		t.Fatalf("copied pin not used: %v", rel.FieldsData())
+	}
+}
+
+func TestStayCurrentRecoversBlankRelease(t *testing.T) {
+	app, svc, current, _ := reuseFixture(t, "/", "")
+	saveRecord(t, app, svc, map[string]any{"stay_current": true})
+	old, err := app.FindRecordById("runtime_versions", current.GetString("runtime_version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rv := nextRuntime(t, app, current, "ready")
+	saveRecord(t, app, current, map[string]any{
+		"runtime_version": "", "runtime": "", "pool": "", "runtime_version_number": 0,
+	})
+	if err := app.Delete(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileRuntimeUpdates(app); err != nil {
+		t.Fatal(err)
+	}
+	if newestRelease(t, app, svc.Id).GetString("runtime_version") != rv.Id {
+		t.Fatal("blank release was not recovered")
+	}
+}
+
+func TestStayCurrentSkipsCopiedRuntimeChange(t *testing.T) {
+	app, svc, current, _ := reuseFixture(t, "/", "")
+	saveRecord(t, app, svc, map[string]any{"stay_current": true})
+	old, err := app.FindRecordById("runtime_versions", current.GetString("runtime_version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextRuntime(t, app, current, "ready")
+	other := mustCreate(t, app, "runtimes", map[string]any{
+		"name": "other", "base_packages": []string{"FreeBSD-set-minimal-jail"},
+		"pools": []string{old.GetString("pool")}, "enabled": true,
+	})
+	saveRecord(t, app, current, map[string]any{
+		"runtime_version": "", "runtime": other.Id, "pool": old.GetString("pool"),
+		"runtime_version_number": old.GetInt("version"),
+	})
+	if err := reconcileRuntimeUpdates(app); err != nil {
+		t.Fatal(err)
+	}
+	if newestRelease(t, app, svc.Id).Id != current.Id {
+		t.Fatal("upgraded onto a different runtime")
 	}
 }

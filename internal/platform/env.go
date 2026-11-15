@@ -290,28 +290,31 @@ func envRelease(app core.App, serviceID, userID string, changed []string) (*core
 			tree = current.Id
 		}
 		rel, err := newRecord(tx, "releases", map[string]any{
-			"service":          svc.Id,
-			"namespace":        svc.GetString("namespace"),
-			"version":          version + 1,
-			"ref":              current.GetString("ref"),
-			"commit_sha":       current.GetString("commit_sha"),
-			"pinned":           current.GetBool("pinned"),
-			"source_filename":  current.GetString("source_filename"),
-			"runtime_version":  current.GetString("runtime_version"),
-			"entrypoint":       current.GetString("entrypoint"),
-			"build_script":     current.GetString("build_script"), // same commit, same build: nothing to rebuild
-			"compiled":         current.GetBool("compiled"),
-			"target_binary":    current.GetString("target_binary"),
-			"root_dir":         current.GetString("root_dir"),
-			"port":             current.GetInt("port"),
-			"additional_ports": additionalPorts(current),
-			"status":           "ready",
-			"runner":           current.GetString("runner"),
-			"env_version":      svc.GetInt("env_version"),
-			"reason":           "env",
-			"tree":             tree,
-			"dataset":          "none", // same checkout as the release it was copied from
-			"checked_out_at":   types.NowDateTime(),
+			"service":                svc.Id,
+			"namespace":              svc.GetString("namespace"),
+			"version":                version + 1,
+			"ref":                    current.GetString("ref"),
+			"commit_sha":             current.GetString("commit_sha"),
+			"pinned":                 current.GetBool("pinned"),
+			"source_filename":        current.GetString("source_filename"),
+			"runtime_version":        current.GetString("runtime_version"),
+			"runtime":                current.GetString("runtime"),
+			"pool":                   current.GetString("pool"),
+			"runtime_version_number": current.GetInt("runtime_version_number"),
+			"entrypoint":             current.GetString("entrypoint"),
+			"build_script":           current.GetString("build_script"), // same commit, same build: nothing to rebuild
+			"compiled":               current.GetBool("compiled"),
+			"target_binary":          current.GetString("target_binary"),
+			"root_dir":               current.GetString("root_dir"),
+			"port":                   current.GetInt("port"),
+			"additional_ports":       additionalPorts(current),
+			"status":                 "ready",
+			"runner":                 current.GetString("runner"),
+			"env_version":            svc.GetInt("env_version"),
+			"reason":                 "env",
+			"tree":                   tree,
+			"dataset":                "none", // same checkout as the release it was copied from
+			"checked_out_at":         types.NowDateTime(),
 		})
 		if err != nil {
 			return err

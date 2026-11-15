@@ -310,6 +310,7 @@ func applyRuntimeVersionStatus(ctx context.Context, app core.App, runnerID strin
 	if !slices.Contains([]string{"building", "ready", "failed"}, s.Status) {
 		return apis.NewBadRequestError("Invalid status.", nil)
 	}
+	previous := v.GetString("status")
 	v.Set("built_by", runnerID)
 	v.Set("status", s.Status)
 	if s.ParentVersion != "" && s.ParentVersion != v.GetString("parent_version") {
@@ -331,9 +332,13 @@ func applyRuntimeVersionStatus(ctx context.Context, app core.App, runnerID strin
 	if err := app.Save(v); err != nil {
 		return err
 	}
-	// A new ready version means older templates may no longer be needed.
-	if s.Status == "ready" {
+	// A new ready version can retire unused templates, then Stay Current moves
+	// services that are still pinned to an older version of this runtime.
+	if s.Status == "ready" && previous != "ready" {
 		retireUnusedRuntimeVersions(app)
+		if err := reconcileRuntimeUpdates(app); err != nil {
+			app.Logger().Error("updating service runtimes", "runtime_version", v.Id, "error", err)
+		}
 	}
 	return nil
 }
