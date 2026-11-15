@@ -114,3 +114,34 @@ func TestPocketBaseRandomPasswordDescriptor(t *testing.T) {
 		t.Fatal("symbols missing")
 	}
 }
+
+func TestPostgreSQLSetupDescriptor(t *testing.T) {
+	raw, err := os.ReadFile("../../runtime-assets/catalog/postgresql/rootfs/usr/local/share/angelcloud/postgresql/descriptor.json")
+	if os.IsNotExist(err) {
+		t.Skip("runtime-assets catalog not checked out beside backend")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d RPCDescriptor
+	if err = DecodeRPC(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	op := d.Operations["database.initialize"]
+	if op == nil || !op.PostInstall || op.Fields["username"].Default != "postgres" || op.Fields["username"].Placeholder != "postgres" {
+		t.Fatal("PostgreSQL username fallback/placeholder missing")
+	}
+	if err = op.ValidateValues(map[string]any{"password": "example-generated-password12!"}); err != nil {
+		t.Fatal(err)
+	}
+	if RPCDescriptorFromProto(d.Proto()).Hash() != d.Hash() {
+		t.Fatal("PostgreSQL descriptor changed across transport")
+	}
+	op.Fields["username"].Placeholder = strings.Repeat("x", 2001)
+	if d.Validate() == nil {
+		t.Fatal("unbounded placeholder accepted")
+	}
+}

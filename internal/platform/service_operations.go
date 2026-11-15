@@ -66,7 +66,9 @@ func (p *Platform) operationTarget(e *core.RequestEvent) (*rpcTarget, error) {
 	if s.GetInt("cell_count") != 1 {
 		return nil, apis.NewBadRequestError("Operations currently require a single-cell service.", nil)
 	}
-	cells, err := e.App.FindAllRecords("cells", dbx.HashExp{"service": s.Id, "desired_state": "running", "actual_state": "running"})
+	// A runtime may need its setup action before opening its listening port.
+	// Keep release/version/generation pinning, but allow the current starting jail.
+	cells, err := serviceInteractiveCells(e.App, s)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +80,7 @@ func (p *Platform) operationTarget(e *core.RequestEvent) (*rpcTarget, error) {
 		}
 	}
 	if cell == nil {
-		return nil, apis.NewApiError(409, "Waiting for a running cell on the current release.", nil)
+		return nil, apis.NewApiError(409, "Waiting for a starting or running cell on the current release.", nil)
 	}
 	rel, err := e.App.FindRecordById("releases", cell.GetString("release"))
 	if err != nil {

@@ -27,7 +27,7 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	cells, _ := app.FindAllRecords("cells")
-	setCellState(t, app, cells[0], "running", "100.96.1.3")
+	setCellState(t, app, cells[0], "starting", "100.96.1.3")
 	srv := serveApp(t, app)
 	client := dialRunner(t, p)
 	auth, err := client.Authenticate(context.Background(), &rv.AuthenticateRequest{Name: "vm1", Secret: "0123456789abcdef"})

@@ -20,7 +20,7 @@ const (
 	shellTicketTTL = 30 * time.Second
 )
 
-// A shell is a pty on one running cell, bridged to the console. The ticket is the
+// A shell is a pty on one starting or running cell, bridged to the console. The ticket is the
 // console's credential. The runner that hosts the cell attaches with its own auth.
 // Bytes are copied and not stored.
 type shellHub struct {
@@ -146,18 +146,16 @@ func (p *Platform) openShellTicket(ctx context.Context, app core.App, userID, se
 	if !shellPath(shell) {
 		return "", apis.NewBadRequestError("This runtime has no shell.", nil)
 	}
-	cells, err := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "desired_state": "running", "actual_state": "running"})
+	cells, err := serviceInteractiveCells(app, svc)
 	if err != nil {
 		return "", err
 	}
 	var cell *core.Record
-	for _, c := range cells {
-		if cell == nil || c.GetInt("slot") < cell.GetInt("slot") {
-			cell = c
-		}
+	if len(cells) > 0 {
+		cell = cells[0]
 	}
 	if cell == nil {
-		return "", apis.NewBadRequestError("The service isn't running.", nil)
+		return "", apis.NewBadRequestError("Waiting for a starting or running cell on the current release.", nil)
 	}
 	dir := "/srv"
 	if root := strings.Trim(svc.GetString("root_dir"), "/"); root != "" {
@@ -171,6 +169,12 @@ func (p *Platform) openShellTicket(ctx context.Context, app core.App, userID, se
 		return "", err
 	}
 	return ticket, nil
+}
+
+// Prefer a running cell, then a starting one, using the lowest slot within each
+// state. Never attach an interactive session to a superseded or stopped release.
+func serviceInteractiveCells(app core.App, svc *core.Record) ([]*core.Record, error) {
+	return app.FindRecordsByFilter("cells", "service={:s} && release={:r} && desired_state='running' && (actual_state='running' || actual_state='starting')", "actual_state,slot", 0, 0, dbx.Params{"s": svc.Id, "r": svc.GetString("release")})
 }
 
 func (p *Platform) shellUser(e *core.RequestEvent) error {

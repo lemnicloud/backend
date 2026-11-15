@@ -51,7 +51,7 @@ func TestShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, body = post(user)
-	if res.StatusCode != 400 || !strings.Contains(body, "isn't running") {
+	if res.StatusCode != 400 || !strings.Contains(body, "Waiting for a starting or running cell") {
 		t.Fatalf("stopped service: %d %s", res.StatusCode, body)
 	}
 
@@ -61,7 +61,7 @@ func TestShell(t *testing.T) {
 	}
 	var low *core.Record
 	for _, c := range cells {
-		setCellState(t, app, c, "running", "100.96.1.3")
+		setCellState(t, app, c, "starting", "100.96.1.3")
 		if low == nil || c.GetInt("slot") < low.GetInt("slot") {
 			low = c
 		}
@@ -174,4 +174,30 @@ func serveApp(t *testing.T, app core.App) *httptest.Server {
 
 func wsURL(httpURL string) string {
 	return "ws" + strings.TrimPrefix(httpURL, "http")
+}
+
+func TestServiceInteractiveCellsCurrentReleaseAndState(t *testing.T) {
+	app, _ := newRPCApp(t)
+	svc, rel, _ := deployFixture(t, app, 2)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	svc, _ = app.FindRecordById("services", svc.Id)
+	cells, _ := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id})
+	setCellState(t, app, cells[0], "starting", "100.96.1.3")
+	setCellState(t, app, cells[1], "running", "100.96.1.4")
+	eligible, err := serviceInteractiveCells(app, svc)
+	if err != nil || len(eligible) != 2 || eligible[0].Id != cells[1].Id {
+		t.Fatalf("prefer running cell: %v %v", eligible, err)
+	}
+	setCellState(t, app, cells[1], "stopped", "")
+	eligible, err = serviceInteractiveCells(app, svc)
+	if err != nil || len(eligible) != 1 || eligible[0].Id != cells[0].Id {
+		t.Fatalf("starting cell excluded: %v %v", eligible, err)
+	}
+	svc.Set("release", "superseding-release")
+	eligible, err = serviceInteractiveCells(app, svc)
+	if err != nil || len(eligible) != 0 {
+		t.Fatalf("superseded release selected: %v %v", eligible, err)
+	}
 }
