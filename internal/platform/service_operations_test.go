@@ -46,6 +46,8 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	d := &api.RPCDescriptor{Protocol: 1, Operations: map[string]*api.RPCOperation{"admin.upsert": {Title: "Save administrator", PostInstall: true, Read: true, Fields: map[string]*api.RPCField{"email": {Type: "email", Label: "Email"}, "password": {Type: "password_random", PasswordCharset: "abcABC123!@", Label: "Password", Required: true}}}}}
 	var invokes atomic.Int32
 	var leakRead atomic.Bool
+	var descriptorFailure atomic.Value
+	descriptorFailure.Store("")
 	go func() {
 		for {
 			m, err := stream.Recv()
@@ -60,6 +62,10 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 			switch req.Method {
 			case rv.ServiceRPCMethod_SERVICE_RPC_DESCRIBE:
 				res.Descriptor_ = d.Proto()
+				if code := descriptorFailure.Load().(string); code != "" {
+					res.Descriptor_ = nil
+					res.Event = &rv.RPCEvent{Type: "error", Code: code, Message: "descriptor_secret_canary"}
+				}
 			case rv.ServiceRPCMethod_SERVICE_RPC_INSPECT:
 				res.Inspection = &rv.RPCInspection{Protocol: 1, Status: "ready", Operations: map[string]*rv.RPCAvailability{"admin.upsert": {Available: true}}}
 			case rv.ServiceRPCMethod_SERVICE_RPC_READ:
@@ -96,6 +102,17 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	}
 	call(stranger, "GET", "/operations", "", 404)
 	call(stranger, "POST", "/operations/admin.upsert/invoke", `{}`, 404)
+	descriptorFailure.Store("invalid_descriptor")
+	diagnostic := string(call(token, "GET", "/operations", "", 503))
+	if !strings.Contains(diagnostic, `"code":"invalid_descriptor"`) || !strings.Contains(diagnostic, "Rebuild and restart the runner") || strings.Contains(diagnostic, "descriptor_secret_canary") {
+		t.Fatalf("unsafe or missing descriptor diagnostic: %s", diagnostic)
+	}
+	descriptorFailure.Store("untrusted_secret_code")
+	diagnostic = string(call(token, "GET", "/operations", "", 503))
+	if !strings.Contains(diagnostic, `"code":"rpc_failed"`) || strings.Contains(diagnostic, "untrusted_secret_code") || strings.Contains(diagnostic, "descriptor_secret_canary") {
+		t.Fatalf("untrusted diagnostic escaped: %s", diagnostic)
+	}
+	descriptorFailure.Store("")
 	call(token, "GET", "/operations", "", 200)
 	call(token, "POST", "/operations/inspect", `{}`, 200)
 	call(token, "POST", "/operations/admin.upsert/read", `{}`, 200)

@@ -31,6 +31,37 @@ type rpcTarget struct {
 	generation               uint64
 }
 
+type serviceRPCFailure struct{ code string }
+
+func (*serviceRPCFailure) Error() string { return "application RPC failed" }
+
+// Never expose application messages or transport errors: they may contain inputs.
+// Only runner codes with fixed, actionable explanations cross the API boundary.
+func serviceRPCReadError(err error, fallback string) error {
+	code, message := "rpc_unavailable", fallback
+	var failure *serviceRPCFailure
+	if errors.Is(err, context.DeadlineExceeded) {
+		code, message = "rpc_timeout", "The runner timed out while loading runtime operations. Check that the service jail and RPC script are available."
+	} else if errors.As(err, &failure) {
+		code = failure.code
+		switch code {
+		case "invalid_descriptor":
+			message = "The runner could not load the runtime operation descriptor. Rebuild and restart the runner if descriptor fields were recently added; otherwise check the runtime RPC script and Lua library."
+		case "stale_cell":
+			message = "The service cell changed or is not available on the runner yet. Refresh Actions once the current release has started."
+		case "cell_unavailable":
+			message = "The runner could not access the service jail. Check the current deployment and retry."
+		case "missing_service_account":
+			message = "The runtime has no valid UID 1000 service account. Rebuild the runtime and redeploy the service."
+		default:
+			code = "rpc_failed"
+		}
+	}
+	result := apis.NewApiError(503, message, nil)
+	result.Data = map[string]any{"code": code}
+	return result
+}
+
 func (p *Platform) bindServiceOperationRoutes(se *core.ServeEvent) error {
 	// Interrupted mutations cannot safely be replayed after backend restart.
 	if _, err := se.App.DB().NewQuery("UPDATE service_operation_runs SET status='unknown', error_code='backend_restarted' WHERE status IN ('queued','running')").Execute(); err != nil {
@@ -154,7 +185,7 @@ func (p *Platform) callServiceRPC(ctx context.Context, t *rpcTarget, method rv.S
 			}
 			if r.Done {
 				if r.Event != nil && r.Event.Type == "error" && method != rv.ServiceRPCMethod_SERVICE_RPC_INVOKE {
-					return nil, errors.New("application RPC failed")
+					return nil, &serviceRPCFailure{code: r.Event.Code}
 				}
 				return r, nil
 			}
@@ -168,7 +199,7 @@ func (p *Platform) operationDescriptor(ctx context.Context, t *rpcTarget) (*api.
 	defer cancel()
 	r, err := p.callServiceRPC(ctx, t, rv.ServiceRPCMethod_SERVICE_RPC_DESCRIBE, "", nil, "", nil)
 	if err != nil {
-		return nil, apis.NewApiError(503, "Could not load management operations.", nil)
+		return nil, serviceRPCReadError(err, "Could not load management operations. Check the runner connection and retry.")
 	}
 	t.generation = r.CellGeneration
 	d := api.RPCDescriptorFromProto(r.GetDescriptor_())
@@ -197,7 +228,10 @@ func (p *Platform) inspectServiceOperation(e *core.RequestEvent) error {
 	ctx, cancel := context.WithTimeout(e.Request.Context(), 30*time.Second)
 	defer cancel()
 	r, err := p.callServiceRPC(ctx, t, rv.ServiceRPCMethod_SERVICE_RPC_INSPECT, "", nil, "", nil)
-	if err != nil || r.Inspection == nil {
+	if err != nil {
+		return serviceRPCReadError(err, "Application state could not be read. Check the runner connection and retry.")
+	}
+	if r.Inspection == nil {
 		return apis.NewApiError(503, "Application state could not be read.", nil)
 	}
 	e.Response.Header().Set("Cache-Control", "no-store")
@@ -236,7 +270,10 @@ func (p *Platform) readServiceOperation(e *core.RequestEvent) error {
 	ctx, cancel := context.WithTimeout(e.Request.Context(), 30*time.Second)
 	defer cancel()
 	r, err := p.callServiceRPC(ctx, t, rv.ServiceRPCMethod_SERVICE_RPC_READ, key, nil, d.Hash(), nil)
-	if err != nil || r.Read == nil {
+	if err != nil {
+		return serviceRPCReadError(err, "Current values could not be read. Check the runner connection and retry.")
+	}
+	if r.Read == nil {
 		return apis.NewApiError(503, "Current values could not be read.", nil)
 	}
 	values := api.RPCValuesFromProto(r.Read.Values)
