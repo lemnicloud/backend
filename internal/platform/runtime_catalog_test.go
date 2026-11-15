@@ -10,10 +10,17 @@ import (
 // Validate the actual catalog payload, not a separately maintained approximation.
 // This catches fields that pass local file-shape validation but violate runtime
 // kind rules at record creation (for example smoke_tests on a base).
-func TestCatalogBaseR2PassesBackendValidation(t *testing.T) {
+func TestCatalogRPCBasesPassBackendValidation(t *testing.T) {
+	for _, name := range []string{"base-15-1-r2", "base-15-1-r3"} {
+		t.Run(name, func(t *testing.T) { validateCatalogBase(t, name) })
+	}
+}
+
+func validateCatalogBase(t *testing.T, name string) {
+	t.Helper()
 	app := newApp(t)
 	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "x", "cpu_overcommit": 1, "memory_overcommit": 1})
-	tree := filepath.Join("..", "..", "..", "runtime-assets", "catalog", "base-15-1-r2")
+	tree := filepath.Join("..", "..", "..", "runtime-assets", "catalog", name)
 	raw, err := os.ReadFile(filepath.Join(tree, "runtime.json"))
 	if os.IsNotExist(err) {
 		t.Skip("runtime-assets catalog not checked out beside backend")
@@ -42,7 +49,7 @@ func TestCatalogBaseR2PassesBackendValidation(t *testing.T) {
 	manifest.Runtime["pools"] = []string{pool.Id}
 	base, err := create(t, app, "runtimes", manifest.Runtime)
 	if err != nil {
-		t.Fatalf("catalog r2 rejected by backend: %v", err)
+		t.Fatalf("catalog %s rejected by backend: %v", name, err)
 	}
 	if base.GetString("definition_hash") == "" {
 		t.Fatal("base definition not hashed")
