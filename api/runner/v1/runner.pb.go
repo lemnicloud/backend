@@ -6321,19 +6321,20 @@ func (*RPCValue_Strings) isRPCValue_Value() {}
 func (*RPCValue_Null) isRPCValue_Value() {}
 
 type RPCField struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Type          string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
-	Label         string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
-	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	Required      bool                   `protobuf:"varint,4,opt,name=required,proto3" json:"required,omitempty"`
-	Default       *RPCValue              `protobuf:"bytes,5,opt,name=default,proto3" json:"default,omitempty"`
-	MinLength     *int32                 `protobuf:"varint,6,opt,name=min_length,json=minLength,proto3,oneof" json:"min_length,omitempty"`
-	MaxLength     *int32                 `protobuf:"varint,7,opt,name=max_length,json=maxLength,proto3,oneof" json:"max_length,omitempty"`
-	Minimum       *float64               `protobuf:"fixed64,8,opt,name=minimum,proto3,oneof" json:"minimum,omitempty"`
-	Maximum       *float64               `protobuf:"fixed64,9,opt,name=maximum,proto3,oneof" json:"maximum,omitempty"`
-	Options       map[string]string      `protobuf:"bytes,10,rep,name=options,proto3" json:"options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Type            string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	Label           string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	Description     string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	Required        bool                   `protobuf:"varint,4,opt,name=required,proto3" json:"required,omitempty"`
+	Default         *RPCValue              `protobuf:"bytes,5,opt,name=default,proto3" json:"default,omitempty"`
+	MinLength       *int32                 `protobuf:"varint,6,opt,name=min_length,json=minLength,proto3,oneof" json:"min_length,omitempty"`
+	MaxLength       *int32                 `protobuf:"varint,7,opt,name=max_length,json=maxLength,proto3,oneof" json:"max_length,omitempty"`
+	Minimum         *float64               `protobuf:"fixed64,8,opt,name=minimum,proto3,oneof" json:"minimum,omitempty"`
+	Maximum         *float64               `protobuf:"fixed64,9,opt,name=maximum,proto3,oneof" json:"maximum,omitempty"`
+	Options         map[string]string      `protobuf:"bytes,10,rep,name=options,proto3" json:"options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	PasswordCharset string                 `protobuf:"bytes,11,opt,name=password_charset,json=passwordCharset,proto3" json:"password_charset,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *RPCField) Reset() {
@@ -6434,6 +6435,13 @@ func (x *RPCField) GetOptions() map[string]string {
 		return x.Options
 	}
 	return nil
+}
+
+func (x *RPCField) GetPasswordCharset() string {
+	if x != nil {
+		return x.PasswordCharset
+	}
+	return ""
 }
 
 type RPCOperation struct {
@@ -7570,7 +7578,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\aboolean\x18\x03 \x01(\bH\x00R\aboolean\x12<\n" +
 	"\astrings\x18\x04 \x01(\v2 .angelcloud.runner.v1.RPCStringsH\x00R\astrings\x12\x14\n" +
 	"\x04null\x18\x05 \x01(\bH\x00R\x04nullB\a\n" +
-	"\x05value\"\xeb\x03\n" +
+	"\x05value\"\x96\x04\n" +
 	"\bRPCField\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12 \n" +
@@ -7584,7 +7592,8 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\aminimum\x18\b \x01(\x01H\x02R\aminimum\x88\x01\x01\x12\x1d\n" +
 	"\amaximum\x18\t \x01(\x01H\x03R\amaximum\x88\x01\x01\x12E\n" +
 	"\aoptions\x18\n" +
-	" \x03(\v2+.angelcloud.runner.v1.RPCField.OptionsEntryR\aoptions\x1a:\n" +
+	" \x03(\v2+.angelcloud.runner.v1.RPCField.OptionsEntryR\aoptions\x12)\n" +
+	"\x10password_charset\x18\v \x01(\tR\x0fpasswordCharset\x1a:\n" +
 	"\fOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\r\n" +

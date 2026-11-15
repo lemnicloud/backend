@@ -23,16 +23,17 @@ const RPCMaxBytes = 256 << 10
 var RPCKey = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$`)
 
 type RPCField struct {
-	Type        string            `json:"type"`
-	Label       string            `json:"label"`
-	Description string            `json:"description,omitempty"`
-	Required    bool              `json:"required,omitempty"`
-	Default     any               `json:"default,omitempty"`
-	MinLength   *int32            `json:"min_length,omitempty"`
-	MaxLength   *int32            `json:"max_length,omitempty"`
-	Minimum     *float64          `json:"minimum,omitempty"`
-	Maximum     *float64          `json:"maximum,omitempty"`
-	Options     map[string]string `json:"options,omitempty"`
+	Type            string            `json:"type"`
+	PasswordCharset string            `json:"password_charset,omitempty"`
+	Label           string            `json:"label"`
+	Description     string            `json:"description,omitempty"`
+	Required        bool              `json:"required,omitempty"`
+	Default         any               `json:"default,omitempty"`
+	MinLength       *int32            `json:"min_length,omitempty"`
+	MaxLength       *int32            `json:"max_length,omitempty"`
+	Minimum         *float64          `json:"minimum,omitempty"`
+	Maximum         *float64          `json:"maximum,omitempty"`
+	Options         map[string]string `json:"options,omitempty"`
 }
 type RPCOperation struct {
 	Title       string               `json:"title"`
@@ -129,7 +130,7 @@ func (d *RPCDescriptor) Validate() error {
 			if !RPCKey.MatchString(key) || f == nil || f.Label == "" || len(f.Label) > 160 || len(f.Description) > 2000 {
 				return errors.New("invalid field")
 			}
-			if !slices.Contains([]string{"text", "textarea", "password", "email", "url", "integer", "number", "boolean", "select", "multiselect"}, f.Type) {
+			if !slices.Contains([]string{"text", "textarea", "password", "password_random", "email", "url", "integer", "number", "boolean", "select", "multiselect"}, f.Type) {
 				return errors.New("unsupported field type")
 			}
 			if f.MinLength != nil && *f.MinLength < 0 || f.MaxLength != nil && *f.MaxLength < 0 || f.MinLength != nil && f.MaxLength != nil && *f.MinLength > *f.MaxLength {
@@ -144,8 +145,28 @@ func (d *RPCDescriptor) Validate() error {
 			if (f.Type == "select" || f.Type == "multiselect") && len(f.Options) == 0 {
 				return errors.New("choices required")
 			}
-			if f.Type == "password" && f.Default != nil {
+			if f.IsPassword() && f.Default != nil {
 				return errors.New("password defaults are forbidden")
+			}
+			if f.Type == "password_random" {
+				charset := map[rune]bool{}
+				if !utf8.ValidString(f.PasswordCharset) || len(f.PasswordCharset) > 4096 {
+					return errors.New("invalid password charset")
+				}
+				for _, c := range f.PasswordCharset {
+					if c == 0 {
+						return errors.New("invalid password charset")
+					}
+					charset[c] = true
+				}
+				if len(charset) < 2 || len(charset) > 256 {
+					return errors.New("password_random needs 2 to 256 distinct charset characters")
+				}
+				if f.MaxLength != nil && *f.MaxLength < 1 || f.MinLength != nil && *f.MinLength > 1024 {
+					return errors.New("unsupported generated password length")
+				}
+			} else if f.PasswordCharset != "" {
+				return errors.New("password_charset is only valid for password_random")
 			}
 			if f.Default != nil {
 				if err := f.validate(f.Default); err != nil {
@@ -178,6 +199,10 @@ func validOrder(order, keys []string) bool {
 	}
 	return true
 }
+func (f *RPCField) IsPassword() bool {
+	return f != nil && (f.Type == "password" || f.Type == "password_random")
+}
+
 func (f *RPCField) validate(value any) error {
 	if value == nil {
 		if f.Required {
@@ -330,7 +355,7 @@ func (d *RPCDescriptor) Proto() *rv.RPCDescriptor {
 	for k, o := range d.Operations {
 		op := &rv.RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Fields: map[string]*rv.RPCField{}}
 		for key, f := range o.Fields {
-			v := &rv.RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Required: f.Required, MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options}
+			v := &rv.RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Required: f.Required, MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset}
 			if f.Default != nil {
 				v.Default = RPCValueToProto(f.Default)
 			}
@@ -348,7 +373,7 @@ func RPCDescriptorFromProto(p *rv.RPCDescriptor) *RPCDescriptor {
 	for k, o := range p.Operations {
 		op := &RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Fields: map[string]*RPCField{}}
 		for key, f := range o.Fields {
-			op.Fields[key] = &RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Required: f.Required, Default: RPCValueFromProto(f.Default), MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options}
+			op.Fields[key] = &RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Required: f.Required, Default: RPCValueFromProto(f.Default), MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset}
 		}
 		d.Operations[k] = op
 	}

@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -40,5 +42,64 @@ func TestRPCFieldsAndTypedTransport(t *testing.T) {
 	d.Operations["settings"].Fields["password"].Default = "secret"
 	if d.Validate() == nil {
 		t.Fatal("password default allowed")
+	}
+}
+
+func TestRPCRandomPasswordDescriptor(t *testing.T) {
+	f := &RPCField{Type: "password_random", Label: "Password", PasswordCharset: "abcABC123!@", Required: true}
+	d := &RPCDescriptor{Protocol: 1, Operations: map[string]*RPCOperation{"create": {Title: "Create", Fields: map[string]*RPCField{"password": f}}}}
+	if err := d.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	roundtrip := RPCDescriptorFromProto(d.Proto())
+	if roundtrip.Hash() != d.Hash() || roundtrip.Operations["create"].Fields["password"].PasswordCharset != f.PasswordCharset {
+		t.Fatal("password charset lost over transport")
+	}
+	if !f.IsPassword() {
+		t.Fatal("random password not treated as a secret")
+	}
+	// Charset controls generation, not what a user may type into a password field.
+	if err := d.Operations["create"].ValidateValues(map[string]any{"password": "manually typed outside the generator alphabet"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, charset := range []string{"", "aaaa", "ab\x00"} {
+		f.PasswordCharset = charset
+		if d.Validate() == nil {
+			t.Fatalf("invalid charset accepted: %q", charset)
+		}
+	}
+	f.PasswordCharset = "abcABC123!@"
+	f.Default = "secret"
+	if d.Validate() == nil {
+		t.Fatal("random password default allowed")
+	}
+}
+
+func TestPocketBaseRandomPasswordDescriptor(t *testing.T) {
+	raw, err := os.ReadFile("../../runtime-assets/catalog/pocketbase/rootfs/usr/local/share/angelcloud/pocketbase/descriptor.json")
+	if os.IsNotExist(err) {
+		t.Skip("runtime-assets catalog not checked out beside backend")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d RPCDescriptor
+	if err = DecodeRPC(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	f := d.Operations["superuser.create"].Fields["password"]
+	if f.Type != "password_random" {
+		t.Fatal("PocketBase does not offer generated passwords")
+	}
+	for _, c := range "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" {
+		if !strings.ContainsRune(f.PasswordCharset, c) {
+			t.Fatal("missing character class member")
+		}
+	}
+	if !strings.ContainsAny(f.PasswordCharset, "!@#$%^&*()-_=+[]{}:,.?") {
+		t.Fatal("symbols missing")
 	}
 }

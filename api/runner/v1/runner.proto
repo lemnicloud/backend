@@ -765,6 +765,7 @@ message RPCField {
   optional double minimum = 8;
   optional double maximum = 9;
   map<string, string> options = 10;
+  string password_charset = 11;
 }
 message RPCOperation {
   string title = 1;

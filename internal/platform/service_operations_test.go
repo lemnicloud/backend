@@ -43,8 +43,9 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	_ = stream.Send(&rv.RunnerToBackend{Body: &rv.RunnerToBackend_Hello{Hello: &rv.Hello{ProtocolVersions: []uint32{1}, Capabilities: []rv.Capability{rv.Capability_CAPABILITY_SERVICE_RPC}}}})
 	recvControl(t, ctx, stream, func(m *rv.BackendToRunner) bool { return m.GetWelcome() != nil })
 	recvControl(t, ctx, stream, func(m *rv.BackendToRunner) bool { return m.GetSnapshot() != nil })
-	d := &api.RPCDescriptor{Protocol: 1, Operations: map[string]*api.RPCOperation{"admin.upsert": {Title: "Save administrator", PostInstall: true, Read: true, Fields: map[string]*api.RPCField{"email": {Type: "email", Label: "Email"}, "password": {Type: "password", Label: "Password", Required: true}}}}}
+	d := &api.RPCDescriptor{Protocol: 1, Operations: map[string]*api.RPCOperation{"admin.upsert": {Title: "Save administrator", PostInstall: true, Read: true, Fields: map[string]*api.RPCField{"email": {Type: "email", Label: "Email"}, "password": {Type: "password_random", PasswordCharset: "abcABC123!@", Label: "Password", Required: true}}}}}
 	var invokes atomic.Int32
+	var leakRead atomic.Bool
 	go func() {
 		for {
 			m, err := stream.Recv()
@@ -63,6 +64,9 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 				res.Inspection = &rv.RPCInspection{Protocol: 1, Status: "ready", Operations: map[string]*rv.RPCAvailability{"admin.upsert": {Available: true}}}
 			case rv.ServiceRPCMethod_SERVICE_RPC_READ:
 				res.Read = &rv.RPCRead{Protocol: 1, Values: api.RPCValuesToProto(map[string]any{"email": "owner@example.com"})}
+				if leakRead.Load() {
+					res.Read.Values["password"] = api.RPCValueToProto("secret_read_canary")
+				}
 			case rv.ServiceRPCMethod_SERVICE_RPC_INVOKE:
 				invokes.Add(1)
 				res.Event = &rv.RPCEvent{Type: "result", Success: true, Message: "saved secret_canary and owner@example.com"}
@@ -95,6 +99,12 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	call(token, "GET", "/operations", "", 200)
 	call(token, "POST", "/operations/inspect", `{}`, 200)
 	call(token, "POST", "/operations/admin.upsert/read", `{}`, 200)
+	leakRead.Store(true)
+	leaked := call(token, "POST", "/operations/admin.upsert/read", `{}`, 400)
+	if strings.Contains(string(leaked), "secret_read_canary") {
+		t.Fatal("random password leaked through read")
+	}
+	leakRead.Store(false)
 	events, _ := app.FindAllRecords("activity_events")
 	if len(events) != 0 {
 		t.Fatal("read or unauthorized operation entered activity")

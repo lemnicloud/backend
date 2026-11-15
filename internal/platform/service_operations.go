@@ -240,13 +240,13 @@ func (p *Platform) readServiceOperation(e *core.RequestEvent) error {
 	values := api.RPCValuesFromProto(r.Read.Values)
 	for k := range values {
 		f := op.Fields[k]
-		if f == nil || f.Type == "password" {
+		if f == nil || f.IsPassword() {
 			return apis.NewBadRequestError("Invalid current-value response.", nil)
 		}
 	}
 	fields := map[string]any{}
 	for k, v := range r.Read.SecretsSet {
-		if f := op.Fields[k]; f != nil && f.Type == "password" {
+		if f := op.Fields[k]; f != nil && f.IsPassword() {
 			fields[k] = map[string]bool{"is_set": v}
 		}
 	}
