@@ -26,6 +26,7 @@ enum Capability {
   // Native snapshots, independent restores, and namespace volume quotas.
   CAPABILITY_VOLUME_SNAPSHOTS = 6;
   CAPABILITY_SERVICE_RPC = 7;
+  CAPABILITY_SERVICE_RPC_TABLES = 8;
 }
 
 enum ErrorReason {
@@ -743,6 +744,7 @@ enum ServiceRPCMethod {
   SERVICE_RPC_INSPECT = 2;
   SERVICE_RPC_READ = 3;
   SERVICE_RPC_INVOKE = 4;
+  SERVICE_RPC_TABLE_READ = 5;
 }
 message RPCStrings { repeated string values = 1; }
 message RPCValue {
@@ -777,17 +779,60 @@ message RPCOperation {
   map<string, RPCField> fields = 5;
   repeated string field_order = 6;
   string submit_label = 7;
+  bool table_only = 8;
+  bool destructive = 9;
+}
+message RPCTableColumn {
+  string label = 1;
+  string type = 2;
+}
+message RPCTableAction {
+  string label = 1;
+  map<string, string> bind = 2;
+}
+message RPCTable {
+  string title = 1;
+  string row_key = 2;
+  map<string, RPCTableColumn> columns = 3;
+  repeated string column_order = 4;
+  map<string, RPCTableAction> actions = 5;
+  map<string, RPCTableAction> row_actions = 6;
+}
+message RPCTableQuery {
+  int32 limit = 1;
+  string cursor = 2;
+  string row_key = 3;
+}
+message RPCInvocationContext {
+  string table = 1;
+  string action = 2;
+  string row_key = 3;
+  string row_revision = 4;
+}
+message RPCTableRow {
+  string id = 1;
+  string revision = 2;
+  map<string, RPCValue> values = 3;
+  map<string, RPCAvailability> actions = 4;
+}
+message RPCTableRead {
+  int32 protocol = 1;
+  repeated RPCTableRow rows = 2;
+  string next_cursor = 3;
 }
 message RPCDescriptor {
   int32 protocol = 1;
   map<string, RPCOperation> operations = 2;
   repeated string operation_order = 3;
+  map<string, RPCTable> tables = 4;
+  repeated string table_order = 5;
 }
 message RPCAvailability { bool available = 1; string reason = 2; }
 message RPCInspection {
   int32 protocol = 1;
   string status = 2;
   map<string, RPCAvailability> operations = 3;
+  map<string, RPCAvailability> tables = 4;
 }
 message RPCRead {
   int32 protocol = 1;
@@ -812,6 +857,9 @@ message ServiceRPCRequest {
   string operation = 8;
   map<string, RPCValue> values = 9;
   string descriptor_hash = 10;
+  string table = 11;
+  RPCTableQuery table_query = 12;
+  RPCInvocationContext context = 13;
 }
 message ServiceRPCResponse {
   string request_id = 1;
@@ -821,4 +869,5 @@ message ServiceRPCResponse {
   RPCEvent event = 5;
   bool done = 6;
   uint64 cell_generation = 7;
+  RPCTableRead table_read = 8;
 }

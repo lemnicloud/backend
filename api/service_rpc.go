@@ -38,6 +38,8 @@ type RPCField struct {
 	Options         map[string]string `json:"options,omitempty"`
 }
 type RPCOperation struct {
+	TableOnly   bool                 `json:"table_only,omitempty"`
+	Destructive bool                 `json:"destructive,omitempty"`
 	Title       string               `json:"title"`
 	Description string               `json:"description,omitempty"`
 	PostInstall bool                 `json:"post_install,omitempty"`
@@ -47,6 +49,8 @@ type RPCOperation struct {
 	SubmitLabel string               `json:"submit_label,omitempty"`
 }
 type RPCDescriptor struct {
+	Tables         map[string]*RPCTable     `json:"tables,omitempty"`
+	TableOrder     []string                 `json:"table_order,omitempty"`
 	Protocol       int32                    `json:"protocol"`
 	Operations     map[string]*RPCOperation `json:"operations"`
 	OperationOrder []string                 `json:"operation_order,omitempty"`
@@ -117,7 +121,7 @@ func DecodeRPC(data []byte, dst any) error {
 	return d.Decode(dst)
 }
 func (d *RPCDescriptor) Validate() error {
-	if d == nil || d.Protocol != 1 || len(d.Operations) == 0 || len(d.Operations) > 32 {
+	if d == nil || d.Protocol != 1 || len(d.Operations) == 0 && len(d.Tables) == 0 || len(d.Operations) > 32 {
 		return errors.New("unsupported RPC descriptor")
 	}
 	keys := []string{}
@@ -192,7 +196,7 @@ func (d *RPCDescriptor) Validate() error {
 	if !validOrder(d.OperationOrder, keys) {
 		return errors.New("invalid operation order")
 	}
-	return nil
+	return d.validateTables()
 }
 func validOrder(order, keys []string) bool {
 	if len(order) == 0 {
@@ -364,7 +368,7 @@ func RPCValuesFromProto(values map[string]*rv.RPCValue) map[string]any {
 func (d *RPCDescriptor) Proto() *rv.RPCDescriptor {
 	p := &rv.RPCDescriptor{Protocol: d.Protocol, OperationOrder: d.OperationOrder, Operations: map[string]*rv.RPCOperation{}}
 	for k, o := range d.Operations {
-		op := &rv.RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Fields: map[string]*rv.RPCField{}}
+		op := &rv.RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, TableOnly: o.TableOnly, Destructive: o.Destructive, Fields: map[string]*rv.RPCField{}}
 		for key, f := range o.Fields {
 			v := &rv.RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Placeholder: f.Placeholder, Required: f.Required, MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
 			if f.Default != nil {
@@ -374,6 +378,8 @@ func (d *RPCDescriptor) Proto() *rv.RPCDescriptor {
 		}
 		p.Operations[k] = op
 	}
+	p.Tables = tablesToProto(d.Tables)
+	p.TableOrder = d.TableOrder
 	return p
 }
 func RPCDescriptorFromProto(p *rv.RPCDescriptor) *RPCDescriptor {
@@ -382,11 +388,13 @@ func RPCDescriptorFromProto(p *rv.RPCDescriptor) *RPCDescriptor {
 	}
 	d := &RPCDescriptor{Protocol: p.Protocol, OperationOrder: p.OperationOrder, Operations: map[string]*RPCOperation{}}
 	for k, o := range p.Operations {
-		op := &RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Fields: map[string]*RPCField{}}
+		op := &RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, TableOnly: o.TableOnly, Destructive: o.Destructive, Fields: map[string]*RPCField{}}
 		for key, f := range o.Fields {
 			op.Fields[key] = &RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Placeholder: f.Placeholder, Required: f.Required, Default: RPCValueFromProto(f.Default), MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
 		}
 		d.Operations[k] = op
 	}
+	d.Tables = tablesFromProto(p.Tables)
+	d.TableOrder = p.TableOrder
 	return d
 }
