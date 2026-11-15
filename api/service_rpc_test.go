@@ -148,3 +148,40 @@ func TestPostgreSQLSetupDescriptor(t *testing.T) {
 		t.Fatal("unbounded placeholder accepted")
 	}
 }
+
+func TestMariaDBPasswordDescriptor(t *testing.T) {
+	raw, err := os.ReadFile("../../runtime-assets/catalog/mariadb/rootfs/usr/local/share/angelcloud/mariadb/descriptor.json")
+	if os.IsNotExist(err) {
+		t.Skip("runtime-assets catalog not checked out beside backend")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d RPCDescriptor
+	if err = DecodeRPC(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	op := d.Operations["admin.password"]
+	if op == nil || !op.PostInstall || len(op.Fields) != 1 || op.Fields["password"] == nil || op.Title != "Set admin password" {
+		t.Fatal("MariaDB must expose a reusable password-only action")
+	}
+	field := op.Fields["password"]
+	if field.Type != "password_random" || field.RandomLength == nil || *field.RandomLength != 20 || !strings.Contains(op.Description, "root administrator") {
+		t.Fatal("MariaDB root password metadata missing")
+	}
+	if err = op.ValidateValues(map[string]any{"password": "example-generated-password12!"}); err != nil {
+		t.Fatal(err)
+	}
+	if op.ValidateValues(map[string]any{}) == nil {
+		t.Fatal("missing password accepted")
+	}
+	if op.ValidateValues(map[string]any{"username": "custom", "password": "example-generated-password12!"}) == nil {
+		t.Fatal("username customization accepted")
+	}
+	if RPCDescriptorFromProto(d.Proto()).Hash() != d.Hash() {
+		t.Fatal("MariaDB descriptor changed across transport")
+	}
+}
