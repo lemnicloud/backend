@@ -46,13 +46,14 @@ func TestRPCFieldsAndTypedTransport(t *testing.T) {
 }
 
 func TestRPCRandomPasswordDescriptor(t *testing.T) {
-	f := &RPCField{Type: "password_random", Label: "Password", PasswordCharset: "abcABC123!@", Required: true}
+	min, max, length := int32(12), int32(72), int32(32)
+	f := &RPCField{Type: "password_random", Label: "Password", PasswordCharset: "abcABC123!@", Required: true, MinLength: &min, MaxLength: &max, RandomLength: &length}
 	d := &RPCDescriptor{Protocol: 1, Operations: map[string]*RPCOperation{"create": {Title: "Create", Fields: map[string]*RPCField{"password": f}}}}
 	if err := d.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	roundtrip := RPCDescriptorFromProto(d.Proto())
-	if roundtrip.Hash() != d.Hash() || roundtrip.Operations["create"].Fields["password"].PasswordCharset != f.PasswordCharset {
+	if roundtrip.Hash() != d.Hash() || roundtrip.Operations["create"].Fields["password"].PasswordCharset != f.PasswordCharset || *roundtrip.Operations["create"].Fields["password"].RandomLength != length {
 		t.Fatal("password charset lost over transport")
 	}
 	if !f.IsPassword() {
@@ -69,6 +70,13 @@ func TestRPCRandomPasswordDescriptor(t *testing.T) {
 		}
 	}
 	f.PasswordCharset = "abcABC123!@"
+	for _, bad := range []int32{0, -1, 8, 73, 1025} {
+		f.RandomLength = &bad
+		if d.Validate() == nil {
+			t.Fatalf("invalid random_length accepted: %d", bad)
+		}
+	}
+	f.RandomLength = &length
 	f.Default = "secret"
 	if d.Validate() == nil {
 		t.Fatal("random password default allowed")
@@ -91,6 +99,9 @@ func TestPocketBaseRandomPasswordDescriptor(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := d.Operations["superuser.create"].Fields["password"]
+	if f.RandomLength == nil || *f.RandomLength != 20 {
+		t.Fatal("PocketBase generation length not set")
+	}
 	if f.Type != "password_random" {
 		t.Fatal("PocketBase does not offer generated passwords")
 	}

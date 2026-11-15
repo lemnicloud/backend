@@ -6333,6 +6333,7 @@ type RPCField struct {
 	Maximum         *float64               `protobuf:"fixed64,9,opt,name=maximum,proto3,oneof" json:"maximum,omitempty"`
 	Options         map[string]string      `protobuf:"bytes,10,rep,name=options,proto3" json:"options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	PasswordCharset string                 `protobuf:"bytes,11,opt,name=password_charset,json=passwordCharset,proto3" json:"password_charset,omitempty"`
+	RandomLength    *int32                 `protobuf:"varint,12,opt,name=random_length,json=randomLength,proto3,oneof" json:"random_length,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -6442,6 +6443,13 @@ func (x *RPCField) GetPasswordCharset() string {
 		return x.PasswordCharset
 	}
 	return ""
+}
+
+func (x *RPCField) GetRandomLength() int32 {
+	if x != nil && x.RandomLength != nil {
+		return *x.RandomLength
+	}
+	return 0
 }
 
 type RPCOperation struct {
@@ -7578,7 +7586,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\aboolean\x18\x03 \x01(\bH\x00R\aboolean\x12<\n" +
 	"\astrings\x18\x04 \x01(\v2 .angelcloud.runner.v1.RPCStringsH\x00R\astrings\x12\x14\n" +
 	"\x04null\x18\x05 \x01(\bH\x00R\x04nullB\a\n" +
-	"\x05value\"\x96\x04\n" +
+	"\x05value\"\xd2\x04\n" +
 	"\bRPCField\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12 \n" +
@@ -7593,7 +7601,8 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\amaximum\x18\t \x01(\x01H\x03R\amaximum\x88\x01\x01\x12E\n" +
 	"\aoptions\x18\n" +
 	" \x03(\v2+.angelcloud.runner.v1.RPCField.OptionsEntryR\aoptions\x12)\n" +
-	"\x10password_charset\x18\v \x01(\tR\x0fpasswordCharset\x1a:\n" +
+	"\x10password_charset\x18\v \x01(\tR\x0fpasswordCharset\x12(\n" +
+	"\rrandom_length\x18\f \x01(\x05H\x04R\frandomLength\x88\x01\x01\x1a:\n" +
 	"\fOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\r\n" +
@@ -7602,7 +7611,8 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\n" +
 	"\b_minimumB\n" +
 	"\n" +
-	"\b_maximum\"\xe4\x02\n" +
+	"\b_maximumB\x10\n" +
+	"\x0e_random_length\"\xe4\x02\n" +
 	"\fRPCOperation\x12\x14\n" +
 	"\x05title\x18\x01 \x01(\tR\x05title\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12!\n" +

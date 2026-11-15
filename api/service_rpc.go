@@ -25,6 +25,7 @@ var RPCKey = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$`)
 type RPCField struct {
 	Type            string            `json:"type"`
 	PasswordCharset string            `json:"password_charset,omitempty"`
+	RandomLength    *int32            `json:"random_length,omitempty"`
 	Label           string            `json:"label"`
 	Description     string            `json:"description,omitempty"`
 	Required        bool              `json:"required,omitempty"`
@@ -165,8 +166,14 @@ func (d *RPCDescriptor) Validate() error {
 				if f.MaxLength != nil && *f.MaxLength < 1 || f.MinLength != nil && *f.MinLength > 1024 {
 					return errors.New("unsupported generated password length")
 				}
-			} else if f.PasswordCharset != "" {
-				return errors.New("password_charset is only valid for password_random")
+				if f.RandomLength != nil {
+					length := *f.RandomLength
+					if length < 1 || length > 1024 || f.MinLength != nil && length < *f.MinLength || f.MaxLength != nil && length > *f.MaxLength {
+						return errors.New("random_length must fit the password length bounds and be between 1 and 1024")
+					}
+				}
+			} else if f.PasswordCharset != "" || f.RandomLength != nil {
+				return errors.New("password_charset and random_length are only valid for password_random")
 			}
 			if f.Default != nil {
 				if err := f.validate(f.Default); err != nil {
@@ -355,7 +362,7 @@ func (d *RPCDescriptor) Proto() *rv.RPCDescriptor {
 	for k, o := range d.Operations {
 		op := &rv.RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Fields: map[string]*rv.RPCField{}}
 		for key, f := range o.Fields {
-			v := &rv.RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Required: f.Required, MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset}
+			v := &rv.RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Required: f.Required, MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
 			if f.Default != nil {
 				v.Default = RPCValueToProto(f.Default)
 			}
@@ -373,7 +380,7 @@ func RPCDescriptorFromProto(p *rv.RPCDescriptor) *RPCDescriptor {
 	for k, o := range p.Operations {
 		op := &RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Fields: map[string]*RPCField{}}
 		for key, f := range o.Fields {
-			op.Fields[key] = &RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Required: f.Required, Default: RPCValueFromProto(f.Default), MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset}
+			op.Fields[key] = &RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Required: f.Required, Default: RPCValueFromProto(f.Default), MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
 		}
 		d.Operations[k] = op
 	}
