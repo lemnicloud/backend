@@ -16,11 +16,11 @@ PROTOC_GEN_GO_GRPC := google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
 proto:
 	GOBIN=$(CURDIR)/.bin go install $(PROTOC_GEN_GO)
 	GOBIN=$(CURDIR)/.bin go install $(PROTOC_GEN_GO_GRPC)
-	PATH=$(CURDIR)/.bin:$$PATH protoc --go_out=. --go_opt=module=angelcloud/backend --go-grpc_out=. --go-grpc_opt=module=angelcloud/backend api/runner/v1/runner.proto
+	PATH=$(CURDIR)/.bin:$$PATH protoc --go_out=. --go_opt=module=angelcloud/backend --go-grpc_out=. --go-grpc_opt=module=angelcloud/backend api/runner/v1/runner.proto api/edge/v1/edge.proto api/storage/v1/storage.proto
 	rm -rf .bin
 
 proto-check: proto
-	git diff --exit-code -- api/runner/v1/runner.pb.go api/runner/v1/runner_grpc.pb.go
+	git diff --exit-code -- api/runner/v1/runner.pb.go api/runner/v1/runner_grpc.pb.go api/edge/v1/edge.pb.go api/edge/v1/edge_grpc.pb.go api/storage/v1/storage.pb.go api/storage/v1/storage_grpc.pb.go
 
 all:
 	GOOS=$(GOOS) GOARCH=$(GOARCH) CGO_ENABLED=0 go build -o $(BIN) .

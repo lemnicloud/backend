@@ -258,3 +258,22 @@ func OpenField(aead cipher.AEAD, namespaceID, collection, recordID, field, seale
 	value, err := Open(aead, body, fieldAdditional(namespaceID, collection, recordID, field))
 	return string(value), err
 }
+
+// CertificateCipher separates a namespace's TLS assets from its other secrets.
+func CertificateCipher(dataDir, namespaceID, wrapped string) (cipher.AEAD, error) {
+	key, err := namespaceDerived(dataDir, namespaceID, wrapped, "angelcloud/certificates/v1")
+	if err != nil {
+		return nil, err
+	}
+	return NewGCM(key)
+}
+
+// StorageSessionKey derives the backend-only key used to scope edge credentials
+// to a particular runner process and edge credential generation.
+func StorageSessionKey(dataDir string) ([]byte, error) {
+	key, err := read(Location(dataDir))
+	if err != nil {
+		return nil, err
+	}
+	return hkdf.Key(sha256.New, key, nil, "angelcloud/storage-session/v1", 32)
+}

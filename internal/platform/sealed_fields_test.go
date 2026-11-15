@@ -118,16 +118,15 @@ func TestSealedValueMovedToAnotherRecordFails(t *testing.T) {
 	}
 }
 
-func TestStorageSecretAfterRestart(t *testing.T) {
+func TestSealedStorageCredentialCanBeReloaded(t *testing.T) {
 	app, svc, _ := domainFixture(t)
 	row := mustCreate(t, app, "secrets", map[string]any{"namespace": svc.GetString("namespace"), "name": "k", "kind": "s3", "access_key_id": "acabc", "secret": "s3cret-key"})
 	loaded, _ := app.FindRecordById("secrets", row.Id)
 	if s := loaded.GetString("secret_sealed"); s == "" || strings.Contains(s, "s3cret") {
 		t.Fatalf("secret isn't sealed: %q", s)
 	}
-	// A new Platform has an empty cache, as after a restart.
-	key, ok := (&Platform{app: app}).storageSecret("acabc")
-	if !ok || key.secret != "s3cret-key" || key.namespace != svc.GetString("namespace") {
-		t.Fatalf("key = %+v, %v", key, ok)
+	secret, err := sealedValue(app, loaded, "secret")
+	if err != nil || secret != "s3cret-key" || loaded.GetString("namespace") != svc.GetString("namespace") {
+		t.Fatal("persisted credential cannot be decrypted", err)
 	}
 }

@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"angelcloud/backend/api"
+	edgev1 "angelcloud/backend/api/edge/v1"
 	runnerv1 "angelcloud/backend/api/runner/v1"
+	storagev1 "angelcloud/backend/api/storage/v1"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/security"
@@ -34,7 +36,7 @@ const (
 )
 
 // GRPCConfig is the runner control listener. An empty Listen leaves gRPC off.
-// Plaintext is accepted only for a loopback address. Any other address needs a certificate and key.
+// TLS is optional. Supplying a certificate and key enables TLS on the listener.
 type GRPCConfig struct {
 	Listen   string
 	CertFile string
@@ -79,7 +81,7 @@ func (p *Platform) serveGRPC() error {
 	if cfg.Listen == "" {
 		return nil
 	}
-	loopback, err := loopbackListen(cfg.Listen)
+	_, err := loopbackListen(cfg.Listen)
 	if err != nil {
 		return err
 	}
@@ -93,8 +95,6 @@ func (p *Platform) serveGRPC() error {
 		if err != nil {
 			return fmt.Errorf("grpc certificate: %w", err)
 		}
-	case !loopback:
-		return errors.New("grpc plaintext is only allowed on a loopback address")
 	}
 	return p.runnerRPC().serve(cfg.Listen, creds)
 }
@@ -142,6 +142,8 @@ func (s *runnerServer) serve(addr string, creds credentials.TransportCredentials
 	}
 	gs := grpc.NewServer(opts...)
 	runnerv1.RegisterRunnerServer(gs, s)
+	edgev1.RegisterEdgeServer(gs, &edgeServer{p: s.p})
+	storagev1.RegisterStorageControlServer(gs, &storageControl{p: s.p})
 	s.mu.Lock()
 	s.gs = gs
 	s.mu.Unlock()
@@ -177,6 +179,9 @@ func (s *runnerServer) shutdown() {
 }
 
 func (s *runnerServer) unary(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	if strings.HasPrefix(info.FullMethod, "/angelcloud.edge.v1.Edge/") {
+		return handler(ctx, req)
+	}
 	if isPublicRPC(info.FullMethod) {
 		if !s.limit.allow(info.FullMethod+" "+peerAddr(ctx), runnerAuthAttempts, time.Minute) {
 			return nil, status.Error(codes.ResourceExhausted, "too many attempts")
@@ -191,6 +196,9 @@ func (s *runnerServer) unary(ctx context.Context, req any, info *grpc.UnaryServe
 }
 
 func (s *runnerServer) stream(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+	if strings.HasPrefix(info.FullMethod, "/angelcloud.edge.v1.Edge/") {
+		return handler(srv, ss)
+	}
 	ctx, err := s.authenticate(ss.Context())
 	if err != nil {
 		return err

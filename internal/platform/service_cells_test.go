@@ -26,6 +26,7 @@ func TestServiceCellMetric(t *testing.T) {
 		(&tests.ApiScenario{
 			Method: http.MethodGet, URL: "/metrics", ExpectedStatus: http.StatusOK,
 			ExpectedContent:       []string{"# TYPE angelcloud_service_cells gauge", line(n)},
+			NotExpectedContent:    []string{"angelcloud_s3_"},
 			TestAppFactory:        func(testing.TB) *tests.TestApp { return app },
 			DisableTestAppCleanup: true,
 		}).Test(t)

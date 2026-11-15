@@ -123,9 +123,6 @@ func TestSecretsAPI(t *testing.T) {
 	}
 	call("rename onto another", "PATCH", url+"/"+github.Id, token, `{"name":"LAPTOP"}`, 400, "already exists")
 	call("delete", "DELETE", url+"/"+created.ID, token, "", 204)
-	if _, ok := (&Platform{app: app}).storageSecret("anything"); ok {
-		t.Fatal("found an S3 key that doesn't exist")
-	}
 }
 
 func plainSecret(t *testing.T, app core.App, r *core.Record, field string) string {

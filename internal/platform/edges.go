@@ -50,14 +50,16 @@ var (
 	edgeConfigFields       = map[string][]string{
 		"edges": {
 			"admin_url", "admin_block", "tls_certificate", "tls_key",
-			"console_upstream", "tls_dns_provider", "acme_email", "caddy_apps",
+			"tls_dns_provider", "acme_email", "caddy_apps", "driver", "token_hash", "trusted_proxy_cidrs", "client_ip_headers",
 		},
 		"domains":        {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
 		"services":       {"namespace", "name", "type", "port", "additional_ports", "edge_configs"},
 		"edge_configs":   {"name", "config", "hidden"},
-		"cells":          {"service", "desired_state", "actual_state", "ip", "ready_at"},
+		"cells":          {"service", "desired_state", "actual_state", "ip", "ready_at", "release"},
 		"namespaces":     {"slug", "logs_account_id"},
-		"volumes":        {"namespace", "name", "s3"},
+		"volumes":        {"namespace", "name", "s3", "public", "status", "runner", "desired_state"},
+		"runners":        {"grpc_endpoint", "storage_instance", "storage_revision"},
+		"kproxy_assets":  {"scope", "path", "ciphertext"},
 		"service_routes": {"service", "namespace", "path", "target", "strip_path", "exact", "target_port"},
 	}
 )
@@ -123,7 +125,7 @@ func (p *Platform) bindEdges() {
 		}
 		return e.Next()
 	}
-	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs", "volumes", "service_routes"}
+	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs", "volumes", "service_routes", "kproxy_assets"}
 	p.app.OnRecordAfterCreateSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterDeleteSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterUpdateSuccess(collections...).BindFunc(updated)
@@ -134,7 +136,7 @@ func edgeRecordAffectsConfig(app core.App, r *core.Record) bool {
 	switch r.Collection().Name {
 	case "platform_config":
 		return edgePlatformConfigRecord(r) || edgePlatformConfigRecord(orig)
-	case "edges", "namespaces", "domains", "edge_configs", "service_routes":
+	case "edges", "namespaces", "domains", "edge_configs", "service_routes", "kproxy_assets":
 		return true
 	case "services":
 		return r.GetString("type") == "web" || (orig != nil && orig.GetString("type") == "web")
@@ -295,6 +297,9 @@ func (p *Platform) reconcileEdges(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if edge.GetString("driver") == "kproxy" {
+			continue
+		}
 		rev, _ := CurrentRevision(p.app)
 		cfg, err := renderCaddyConfig(p.app, edge)
 		if err == nil {
@@ -423,6 +428,7 @@ func edgePageResponse(status any, page string) map[string]any {
 // The edge's own admin block is always included: /load replaces everything, and
 // leaving it out would switch the admin endpoint off.
 func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
+	consoleHost := configString(app, "console.host")
 	domain := configString(app, "services.domain")
 	if domain == "" {
 		return nil, errors.New("platform_config services.domain is not set")
@@ -695,36 +701,6 @@ func renderCaddyConfig(app core.App, edge *core.Record) ([]byte, error) {
 			"handle":   chain,
 			"terminal": true,
 		})
-	}
-	// The console, on its own hostname. It comes first, so no service name can shadow it.
-	consoleHost := configString(app, "console.host")
-	if upstream := edge.GetString("console_upstream"); consoleHost != "" && upstream != "" {
-		routes = append([]any{map[string]any{
-			"@id":   "console",
-			"match": []any{map[string]any{"host": []string{consoleHost}}},
-			"handle": []any{
-				map[string]any{"handler": "log_append", "key": "logs_account_id", "value": "0"},
-				map[string]any{"handler": "reverse_proxy", "upstreams": []any{map[string]string{"dial": upstream}}},
-			},
-			"terminal": true,
-		}}, routes...)
-	}
-	if upstream := edge.GetString("console_upstream"); upstream != "" {
-		if storageDomain != "" {
-			hosts := []string{"*." + storageDomain}
-			for _, slug := range storageSlugs {
-				hosts = append(hosts, "*."+slug+"."+storageDomain)
-			}
-			routes = append([]any{map[string]any{
-				"@id":   "storage",
-				"match": []any{map[string]any{"host": hosts}},
-				"handle": []any{
-					map[string]any{"handler": "log_append", "key": "logs_account_id", "value": "0"},
-					map[string]any{"handler": "reverse_proxy", "upstreams": []any{map[string]string{"dial": upstream}}},
-				},
-				"terminal": true,
-			}}, routes...)
-		}
 	}
 
 	admin := map[string]any{"listen": "127.0.0.1:2019"}

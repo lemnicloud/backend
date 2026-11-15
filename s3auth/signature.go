@@ -1,4 +1,4 @@
-package platform
+package s3auth
 
 import (
 	"crypto/hmac"
@@ -166,4 +166,17 @@ func hmacSHA256(key []byte, data string) []byte {
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(data))
 	return mac.Sum(nil)
+}
+
+// Verify authenticates original request metadata without retaining the secret.
+func Verify(r *http.Request, secret string, now time.Time) bool {
+	s, ok := parseSigV4(r)
+	return ok && s.valid(r, secret, now)
+}
+
+// AccessKey returns the presented key and distinguishes absent from malformed auth.
+func AccessKey(r *http.Request) (string, bool, bool) {
+	s, ok := parseSigV4(r)
+	supplied := r.Header.Get("Authorization") != "" || r.URL.Query().Has("X-Amz-Algorithm") || r.URL.Query().Has("X-Amz-Signature") || r.URL.Query().Has("X-Amz-Credential")
+	return s.accessKey, supplied, ok
 }

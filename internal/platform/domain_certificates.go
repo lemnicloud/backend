@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -127,25 +128,62 @@ func checkPlatformKey(app core.App) error {
 	if err != nil {
 		return err
 	}
-	return platformkey.Ensure(app.DataDir(), certificates+namespaces > 0)
+	assets, err := app.CountRecords("kproxy_assets")
+	if err != nil {
+		return err
+	}
+	return platformkey.Ensure(app.DataDir(), certificates+namespaces+assets > 0)
 }
 
 // The domain id is the additional data, so a ciphertext can't be moved to another domain.
-func encryptDomainKey(app core.App, id, key string) (string, error) {
-	aead, err := platformkey.AEAD(app.DataDir(), platformkey.DomainCertificates)
+func domainCertificateCipher(app core.App, id string) (cipher.AEAD, string, error) {
+	d, err := app.FindRecordById("domains", id)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	return platformkey.Seal(aead, []byte(key), []byte(id))
+	svc, err := app.FindRecordById("services", d.GetString("service"))
+	if err != nil {
+		return nil, "", err
+	}
+	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil {
+		return nil, "", err
+	}
+	aead, err := platformkey.CertificateCipher(app.DataDir(), ns.Id, ns.GetString("encryption_key"))
+	return aead, ns.Id, err
 }
-
+func encryptDomainMaterial(app core.App, id, field, value string) (string, error) {
+	aead, ns, err := domainCertificateCipher(app, id)
+	if err != nil {
+		return "", err
+	}
+	sealed, err := platformkey.SealField(aead, ns, "domains", id, field, value)
+	return "ns1:" + sealed, err
+}
+func encryptDomainKey(app core.App, id, key string) (string, error) {
+	return encryptDomainMaterial(app, id, "certificate_key_encrypted", key)
+}
 func decryptDomainKey(app core.App, id, encrypted string) (string, error) {
+	return decryptDomainMaterial(app, id, "certificate_key_encrypted", encrypted)
+}
+func decryptDomainMaterial(app core.App, id, field, encrypted string) (string, error) {
+	if strings.HasPrefix(encrypted, "ns1:") {
+		aead, ns, err := domainCertificateCipher(app, id)
+		if err != nil {
+			return "", err
+		}
+		return platformkey.OpenField(aead, ns, "domains", id, field, strings.TrimPrefix(encrypted, "ns1:"))
+	}
+	// Legacy values are only retained for pre-migration fixtures and rollback reads.
+	if field == "certificate_pem" {
+		return encrypted, nil
+	}
 	aead, err := platformkey.AEAD(app.DataDir(), platformkey.DomainCertificates)
 	if err != nil {
 		return "", err
 	}
-	key, err := platformkey.Open(aead, encrypted, []byte(id))
-	return string(key), err
+	value, err := platformkey.Open(aead, encrypted, []byte(id))
+	return string(value), err
 }
 
 func domainForAdmin(e *core.RequestEvent) (*core.Record, error) {
@@ -253,9 +291,13 @@ func (p *Platform) putDomainCertificate(e *core.RequestEvent) error {
 		e.App.Logger().Error("encrypting domain certificate key", "domain", d.Id, "error", err)
 		return e.InternalServerError("Could not securely store the certificate key.", nil)
 	}
+	chain, err := encryptDomainMaterial(e.App, d.Id, "certificate_pem", body.Certificate)
+	if err != nil {
+		return e.InternalServerError("Could not securely store the certificate.", nil)
+	}
 	return updateDomain(e, d.Id, func(tx core.App, d *core.Record) {
 		d.Set("certificate_mode", "uploaded")
-		d.Set("certificate_pem", body.Certificate)
+		d.Set("certificate_pem", chain)
 		d.Set("certificate_key_encrypted", encrypted)
 		d.Set("certificate_fingerprint", certificateFingerprint(leaf))
 		d.Set("certificate_issuer", leaf.Issuer.String())
@@ -321,10 +363,14 @@ func uploadedCertificateTLS(app core.App, lookup *domainLookup, domains []*core.
 			app.Logger().Warn("decrypting domain certificate key", "domain", d.Id, "error", err)
 			continue
 		}
+		chain, err := decryptDomainMaterial(app, d.Id, "certificate_pem", d.GetString("certificate_pem"))
+		if err != nil {
+			continue
+		}
 		tag := "angelcloud-domain-" + d.Id
 		host := d.GetString("hostname")
 		hosts = append(hosts, host)
-		pairs = append(pairs, map[string]any{"certificate": d.GetString("certificate_pem"), "key": key, "tags": []string{tag}})
+		pairs = append(pairs, map[string]any{"certificate": chain, "key": key, "tags": []string{tag}})
 		policies = append(policies, map[string]any{"match": map[string]any{"sni": []string{host}}, "certificate_selection": map[string]any{"any_tag": []string{tag}}})
 	}
 	return pairs, policies, hosts

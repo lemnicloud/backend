@@ -122,6 +122,24 @@ func TestLoopbackListen(t *testing.T) {
 	}
 }
 
+func TestGRPCOptionalTLS(t *testing.T) {
+	_, p := newRPCApp(t)
+	p.SetGRPC(GRPCConfig{Listen: "0.0.0.0:0"})
+	if err := p.serveGRPC(); err != nil {
+		t.Fatal("plaintext non-loopback listener rejected", err)
+	}
+	t.Cleanup(p.stopGRPC)
+	for _, cfg := range []GRPCConfig{
+		{Listen: "127.0.0.1:0", CertFile: "certificate.pem"},
+		{Listen: "127.0.0.1:0", KeyFile: "key.pem"},
+	} {
+		p.SetGRPC(cfg)
+		if err := p.serveGRPC(); err == nil {
+			t.Fatal("partial TLS configuration accepted")
+		}
+	}
+}
+
 func TestRunnerGRPCEnrollAndAuth(t *testing.T) {
 	_, p := newRPCApp(t)
 	pool := mustCreate(t, p.app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})

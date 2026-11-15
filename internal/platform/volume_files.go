@@ -21,7 +21,6 @@ type fileOperation struct {
 	runner     string
 	claimed    bool
 	attached   bool
-	skipUser   bool
 	done       chan struct{}
 	grpc       bool
 	nonce      string
@@ -159,12 +158,6 @@ func (p *Platform) stageFileOp(volume, user string, req api.FileRequest) (*fileO
 	if err != nil {
 		return nil, err
 	}
-	return p.stageVolumeOp(v, user, req)
-}
-
-// Every S3 and file-browser operation is staged here, so this is where an overdrawn namespace
-// is held to listing and deleting.
-func (p *Platform) stageVolumeOp(v *core.Record, actor string, req api.FileRequest) (*fileOperation, error) {
 	if err := checkVolumeOverdrawn(p.app, v, req.Op); err != nil {
 		return nil, err
 	}
@@ -193,7 +186,7 @@ func (p *Platform) stageVolumeOp(v *core.Record, actor string, req api.FileReque
 		return nil, apis.NewApiError(503, "Server is shutting down.", nil)
 	default:
 	}
-	op := &fileOperation{offer: api.FileOffer{ID: randomHex(24), Volume: v.Id, Namespace: v.GetString("namespace"), Request: req}, user: actor, runner: r, done: make(chan struct{})}
+	op := &fileOperation{offer: api.FileOffer{ID: randomHex(24), Volume: v.Id, Namespace: v.GetString("namespace"), Request: req}, user: user, runner: r, done: make(chan struct{})}
 	h.active.Add(1)
 	h.ops[op.offer.ID] = op
 	return op, nil

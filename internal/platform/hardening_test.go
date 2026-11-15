@@ -1,7 +1,6 @@
 package platform
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -179,18 +178,18 @@ func TestChargeKeepsTopUpMadeDuringQueries(t *testing.T) {
 	}
 }
 
-func TestEdgeRedirectsPlainHTTPWithTrustedCertificate(t *testing.T) {
+func TestEdgeDoesNotProxyBackendWithTrustedCertificate(t *testing.T) {
 	app := newApp(t)
 	setConfig(t, app, "services.domain", "apps.test")
 	setConfig(t, app, "console.host", "console.test")
-	edge := mustCreate(t, app, "edges", map[string]any{"name": "e1", "admin_url": "http://127.0.0.1:2019", "console_upstream": "127.0.0.1:3000", "tls_certificate": "/c.pem", "tls_key": "/k.pem"})
+	edge := mustCreate(t, app, "edges", map[string]any{"name": "e1", "admin_url": "http://127.0.0.1:2019", "tls_certificate": "/c.pem", "tls_key": "/k.pem"})
 	raw, err := renderCaddyConfig(app, edge)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"Strict-Transport-Security"`, `https://{http.request.host}{http.request.uri}`} {
-		if !strings.Contains(string(raw), want) {
-			t.Errorf("config lacks %s", want)
+	for _, unwanted := range []string{`"dial":"127.0.0.1:3000"`, `"@id":"http-console"`, `https://{http.request.host}{http.request.uri}`} {
+		if strings.Contains(string(raw), unwanted) {
+			t.Errorf("config still includes backend proxy behavior: %s", unwanted)
 		}
 	}
 
@@ -280,33 +279,6 @@ func TestHandleCantChange(t *testing.T) {
 	}
 }
 
-func TestStorageDomainFollowsConfig(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(app.Cleanup)
-	p := Register(app)
-	if p.storageHost("a.s3.test") {
-		t.Fatal("no domain is set")
-	}
-	setConfig(t, app, storageDomainKey, "s3.test")
-	if !p.storageHost("a.s3.test:443") {
-		t.Fatal("new domain not seen")
-	}
-	setConfig(t, app, storageDomainKey, "other.test")
-	if p.storageHost("a.s3.test") || !p.storageHost("a.other.test") {
-		t.Fatal("changed domain not seen")
-	}
-	rec, _ := app.FindFirstRecordByData("platform_config", "key", storageDomainKey)
-	if err := app.Delete(rec); err != nil {
-		t.Fatal(err)
-	}
-	if p.storageHost("a.other.test") {
-		t.Fatal("deleted domain still seen")
-	}
-}
-
 func TestPruneReleases(t *testing.T) {
 	app := newApp(t)
 	svc, first, runner := deployFixture(t, app, 0)
@@ -373,45 +345,6 @@ func TestEnvReleaseSharesTreeSource(t *testing.T) {
 	res := jsonRequest(t, srv.URL, "GET", "/api/services/"+svc.Id+"/deployed-source", userToken(t, app, "erin"), "")
 	if res.status != 200 || !strings.Contains(string(res.body), "console.log(1)") {
 		t.Fatalf("deployed-source: %d %s", res.status, res.body)
-	}
-}
-
-func TestContentHashAndCopySource(t *testing.T) {
-	body := "hello"
-	sum := "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
-	read := func(hash string) error {
-		h := http.Header{}
-		h.Set("X-Amz-Content-Sha256", hash)
-		_, err := io.ReadAll(decodeS3Body(strings.NewReader(body), h))
-		return err
-	}
-	if err := read(sum); err != nil {
-		t.Errorf("right hash: %v", err)
-	}
-	if err := read("UNSIGNED-PAYLOAD"); err != nil {
-		t.Errorf("unsigned: %v", err)
-	}
-	if err := read(strings.Repeat("0", 64)); !errors.Is(err, errContentHash) {
-		t.Errorf("wrong hash: %v", err)
-	}
-	if b, k := parseCopySource("/files/dir%20a/%C3%A9.txt?versionId=1"); b != "files" || k != "dir a/é.txt" {
-		t.Errorf("copy source = %q %q", b, k)
-	}
-}
-
-func TestS3UploadsSkipBodyLimit(t *testing.T) {
-	app := newApp(t)
-	setConfig(t, app, storageDomainKey, "s3.test")
-	srv := serveApp(t, app)
-	req, _ := http.NewRequest("PUT", srv.URL+"/bucket/key", bytes.NewReader(make([]byte, 40<<20)))
-	req.Host = "acme.s3.test"
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusRequestEntityTooLarge {
-		t.Fatal("a 40 MiB S3 PUT hit the body limit")
 	}
 }
 

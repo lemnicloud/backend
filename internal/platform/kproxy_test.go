@@ -1,0 +1,620 @@
+package platform
+
+import (
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"github.com/caddyserver/certmagic"
+	"github.com/coder/websocket"
+	"github.com/mholt/acmez/v3/acme"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	edgev1 "angelcloud/backend/api/edge/v1"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+)
+
+func kproxyEdge(t *testing.T, app core.App) *core.Record {
+	t.Helper()
+	token := strings.Repeat("test-token-", 4)
+	hash := sha256.Sum256([]byte(token))
+	return mustCreate(t, app, "edges", map[string]any{"name": "kproxy-test", "driver": "kproxy", "token_hash": hex.EncodeToString(hash[:])})
+}
+func TestKproxyAuthenticationAndStatus(t *testing.T) {
+	app, _, _ := domainFixture(t)
+	edge := kproxyEdge(t, app)
+	s := &edgeServer{p: &Platform{app: app}}
+	if _, err := s.authenticate(context.Background(), edge.Id); status.Code(err) != codes.Unauthenticated {
+		t.Fatal(err)
+	}
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+strings.Repeat("test-token-", 4)))
+	if _, err := s.authenticate(ctx, edge.Id); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := renderKproxySnapshot(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Report(ctx, &edgev1.ReportRequest{EdgeId: edge.Id, Revision: snap.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	fresh, _ := app.FindRecordById("edges", edge.Id)
+	if fresh.GetString("applied_config") != snap.Revision {
+		t.Fatal("acknowledgement missing")
+	}
+	edge.Set("token_hash", strings.Repeat("0", 64))
+	if err = app.Save(edge); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.authenticate(ctx, edge.Id); status.Code(err) != codes.Unauthenticated {
+		t.Fatal("revoked token accepted")
+	}
+}
+func TestKproxyIgnoresEdgeConfigsAndUsesDeployedPorts(t *testing.T) {
+	app, svc, _ := domainFixture(t)
+	edge := kproxyEdge(t, app)
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("additional_ports", []additionalPort{{Slot: 2, Port: 9090}})
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	config := mustCreate(t, app, "edge_configs", map[string]any{"name": "ignored", "config": map[string]any{"handler": "static_response", "body": "MUST_NOT_APPEAR"}})
+	svc.Set("edge_configs", []string{config.Id})
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	runner := firstRecordID(t, app, "runners")
+	rel := mustCreate(t, app, "releases", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "version": 2, "status": "ready", "runner": runner, "port": 4000, "additional_ports": []additionalPort{{Slot: 2, Port: 9091}}})
+	cell := mustCreate(t, app, "cells", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "slot": 2, "desired_state": "running", "runner": runner, "release": rel.Id, "tier": svc.GetString("tier")})
+	setCellState(t, app, cell, "running", "100.96.1.5")
+	mustCreate(t, app, "service_routes", map[string]any{"namespace": svc.GetString("namespace"), "service": svc.Id, "target": svc.Id, "path": "/metrics", "target_port": 2})
+	snap, err := renderKproxySnapshot(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(snap)
+	if strings.Contains(string(raw), "MUST_NOT_APPEAR") {
+		t.Fatal("edge config was applied")
+	}
+	found := false
+	for _, r := range snap.Routes {
+		if r.Path == "/metrics" {
+			found = true
+			if strings.Join(r.Upstreams, ",") != "100.96.1.5:9091" {
+				t.Fatalf("desired port used: %v", r.Upstreams)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("route missing")
+	}
+	again, _ := renderKproxySnapshot(app, edge)
+	if again.Revision != snap.Revision {
+		t.Fatal("unstable configuration revision")
+	}
+}
+func TestKproxyEncryptedAssets(t *testing.T) {
+	app, svc, _ := domainFixture(t)
+	scope := svc.GetString("namespace")
+	storage := edgeAssetStorage{app, scope}
+	ctx := context.Background()
+	value := []byte("PRIVATE_CERTIFICATE_CANARY")
+	if err := storage.Store(ctx, "certificates/a.key", value); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := storage.rows()
+	if len(rows) != 1 || strings.Contains(rows[0].GetString("ciphertext"), string(value)) {
+		t.Fatal("unencrypted asset")
+	}
+	out, err := storage.Load(ctx, "certificates/a.key")
+	if err != nil || string(out) != string(value) {
+		t.Fatalf("roundtrip: %s %v", out, err)
+	}
+	if !storage.Exists(ctx, "certificates") {
+		t.Fatal("directory not found")
+	}
+	keys, err := storage.List(ctx, "", false)
+	if err != nil || len(keys) != 1 || keys[0] != "certificates" {
+		t.Fatalf("listing %v %v", keys, err)
+	}
+	// Additional authenticated data prevents a stored value being moved to another path.
+	rows[0].Set("path", "certificates/b.key")
+	if err = app.Save(rows[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = storage.Load(ctx, "certificates/b.key"); err == nil {
+		t.Fatal("moved ciphertext decrypted")
+	}
+	if err = storage.Delete(ctx, "certificates"); err != nil || storage.Exists(ctx, "certificates") {
+		t.Fatal("delete failed", err)
+	}
+}
+func TestKproxyUploadedMaterialUsesNamespaceKey(t *testing.T) {
+	app, _, d := domainFixture(t)
+	for _, field := range []string{"certificate_pem", "certificate_key_encrypted"} {
+		encrypted, err := encryptDomainMaterial(app, d.Id, field, "CANARY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, err := decryptDomainMaterial(app, d.Id, field, encrypted)
+		if err != nil || value != "CANARY" {
+			t.Fatal("roundtrip failed", err)
+		}
+		if _, err = decryptDomainMaterial(app, d.Id, field+"other", encrypted); err == nil {
+			t.Fatal("cross-field decryption")
+		}
+	}
+}
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := l.Addr().String()
+	l.Close()
+	return address
+}
+
+// Optional real-process interoperability check. The same test can execute a
+// FreeBSD binary through an SSH wrapper supplied as KPROXY_TEST_BINARY.
+func TestKproxyEndToEnd(t *testing.T) {
+	binary := os.Getenv("KPROXY_TEST_BINARY")
+	if binary == "" {
+		t.Skip("set KPROXY_TEST_BINARY to the built proxy")
+	}
+	app, svc, _ := domainFixture(t)
+	edge := kproxyEdge(t, app)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ws" {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.CloseNow()
+			kind, body, err := conn.Read(r.Context())
+			if err == nil {
+				conn.Write(r.Context(), kind, body)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Via", "upstream")
+		if r.URL.Path == "/stream" {
+			w.Write([]byte("first\n"))
+			w.(http.Flusher).Flush()
+			time.Sleep(350 * time.Millisecond)
+			w.Write([]byte("last\n"))
+			return
+		}
+		body := fmt.Sprintf("real=%s service=%s path=%s %s", r.Header.Get("X-Real-IP"), r.Header.Get("X-Angel-Service-Id"), r.URL.String(), strings.Repeat("body ", 400))
+		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		io.WriteString(w, body)
+	}))
+	defer upstream.Close()
+	address := strings.TrimPrefix(upstream.URL, "http://")
+	_, port, _ := net.SplitHostPort(address)
+	runner := firstRecordID(t, app, "runners")
+	rel := mustCreate(t, app, "releases", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "version": 2, "status": "ready", "runner": runner, "port": port})
+	cell := mustCreate(t, app, "cells", map[string]any{"service": svc.Id, "namespace": svc.GetString("namespace"), "slot": 2, "desired_state": "running", "runner": runner, "release": rel.Id, "tier": svc.GetString("tier")})
+	setCellState(t, app, cell, "running", "127.0.0.1")
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	host := serviceHost(svc.GetString("name"), ns.GetString("slug"), "apps.example.com")
+	chain, key := testCertificate(t, []string{host}, time.Now().Add(time.Hour))
+	storage := edgeAssetStorage{app, ns.Id}
+	safe := strings.ReplaceAll(host, "*", "wildcard_")
+	prefix := "certificates/test/" + safe + "/" + safe
+	if err := storage.Store(context.Background(), prefix+".crt", []byte(chain)); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Store(context.Background(), prefix+".key", []byte(key)); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	edgev1.RegisterEdgeServer(server, &edgeServer{p: &Platform{app: app}, challengeLookup: func(name string) (certmagic.Challenge, bool) {
+		return certmagic.Challenge{Challenge: acme.Challenge{Type: "http-01", Token: "test-acme-token", KeyAuthorization: "test-acme-token.thumbprint"}}, name == host
+	}})
+	go server.Serve(listener)
+	defer server.Stop()
+	httpAddr, tlsAddr, bridgeAddr, adminAddr := freeAddress(t), freeAddress(t), freeAddress(t), freeAddress(t)
+	log, err := os.CreateTemp(t.TempDir(), "access-*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	cmd := exec.Command(binary, "--backend", "http://"+listener.Addr().String(), "--edge-id", edge.Id, "--http", httpAddr, "--https", tlsAddr, "--quic", tlsAddr, "--bridge", bridgeAddr, "--admin", adminAddr)
+	cmd.Env = append(os.Environ(), "KPROXY_TOKEN="+strings.Repeat("test-token-", 4))
+	cmd.Stdout = log
+	cmd.Stderr = log
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Signal(syscall.SIGTERM)
+		done := make(chan struct{})
+		go func() { cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			cmd.Process.Kill()
+			<-done
+		}
+	}()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		res, err := http.Get("http://" + adminAddr)
+		if err == nil {
+			res.Body.Close()
+			if res.StatusCode == 200 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			body, _ := os.ReadFile(log.Name())
+			t.Fatalf("proxy not ready: %s", body)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	request := func(path, hostname string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest("GET", "http://"+httpAddr+path, nil)
+		req.Host = hostname
+		req.Header.Set("X-Real-IP", "6.6.6.6")
+		req.Header.Set("X-Forwarded-For", "6.6.6.6")
+		req.Header.Set("Cookie", "DO_NOT_LOG_THIS")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	res := request("/", host)
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.Contains(string(body), "real=127.0.0.1 service="+svc.Id) || res.Header.Get("Server") != "angelcloud" || res.Header.Get("Via") != "" {
+		t.Fatalf("upstream: %d %s %v", res.StatusCode, body, res.Header)
+	}
+	for _, encoding := range []string{"gzip", "br", "zstd"} {
+		req, _ := http.NewRequest("GET", "http://"+httpAddr+"/", nil)
+		req.Host = host
+		req.Header.Set("Accept-Encoding", encoding)
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.Header.Get("Content-Encoding") != encoding {
+			t.Fatalf("%s not applied: %v", encoding, response.Header)
+		}
+		var decoded []byte
+		if encoding == "gzip" {
+			reader, err := gzip.NewReader(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err = io.ReadAll(reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader.Close()
+		} else {
+			decoded, err = io.ReadAll(response.Body)
+			if err != nil || len(decoded) >= len(body) {
+				t.Fatal("compression ineffective", encoding, err)
+			}
+		}
+		response.Body.Close()
+		if encoding == "gzip" && !strings.Contains(string(decoded), "real=127.0.0.1") {
+			t.Fatal("gzip body corrupted")
+		}
+	}
+	wsClient := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", httpAddr)
+	}}}
+	ws, _, err := websocket.Dial(context.Background(), "ws://"+host+"/ws", &websocket.DialOptions{HTTPClient: wsClient})
+	if err != nil {
+		t.Fatal("WebSocket", err)
+	}
+	if err = ws.Write(context.Background(), websocket.MessageText, []byte("echo")); err != nil {
+		t.Fatal(err)
+	}
+	_, echo, err := ws.Read(context.Background())
+	ws.CloseNow()
+	if err != nil || string(echo) != "echo" {
+		t.Fatal("WebSocket echo", err)
+	}
+	res = request("/", "unknown.example.com")
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 404 || !strings.Contains(string(body), "<!doctype html>") {
+		t.Fatal("404 page missing")
+	}
+	res = request("/.well-known/secret.txt", host)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatal("secret missing")
+	}
+	start := time.Now()
+	res = request("/stream", host)
+	buf := make([]byte, 6)
+	io.ReadFull(res.Body, buf)
+	if time.Since(start) > 300*time.Millisecond || string(buf) != "first\n" {
+		t.Fatal("stream buffered")
+	}
+	res.Body.Close()
+	tlsClient := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: host}, ForceAttemptHTTP2: true}, Timeout: 5 * time.Second}
+	req, _ := http.NewRequest("GET", "https://"+tlsAddr+"/h2-check?key=value", nil)
+	req.Host = host
+	res, err = tlsClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.ProtoMajor != 2 || !strings.Contains(string(body), "path=/h2-check?key=value ") {
+		t.Fatalf("HTTP/2 request target: %s %s", res.Proto, body)
+	}
+	if res.Header.Get("Strict-Transport-Security") != "max-age=15768000; preload" || res.Header.Get("Alt-Svc") == "" {
+		t.Fatal("HTTPS defaults missing")
+	}
+	if h3 := os.Getenv("KPROXY_H3_TEST_BINARY"); h3 != "" {
+		ca := filepath.Join(t.TempDir(), "ca.pem")
+		os.WriteFile(ca, []byte(chain), 0600)
+		output, err := exec.Command(h3, tlsAddr, host, "/", ca).CombinedOutput()
+		if err != nil || !strings.Contains(string(output), "real=127.0.0.1") {
+			t.Fatalf("HTTP/3: %s %v", output, err)
+		}
+		output, err = exec.Command(h3, tlsAddr, host, "/.well-known/acme-challenge/test-acme-token", ca).CombinedOutput()
+		if err != nil || string(output) != "test-acme-token.thumbprint" {
+			t.Fatalf("HTTP/3 gRPC challenge: %s %v", output, err)
+		}
+	}
+	mustCreate(t, app, "service_routes", map[string]any{"namespace": ns.Id, "service": svc.Id, "target": svc.Id, "path": "/api", "strip_path": true})
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		res = request("/api/ping?x=1", host)
+		body, _ = io.ReadAll(res.Body)
+		res.Body.Close()
+		if strings.Contains(string(body), "path=/ping?x=1") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("live route update not applied: %s", body)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	setCellState(t, app, cell, "stopped", "")
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		res = request("/", host)
+		body, _ = io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode == 503 && strings.Contains(string(body), "Temporarily unavailable") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("unavailable page not applied: %d %s", res.StatusCode, body)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	setCellState(t, app, cell, "running", "127.0.0.1")
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		res = request("/", host)
+		res.Body.Close()
+		if res.StatusCode == 200 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("upstream did not recover")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	res = request("/.well-known/acme-challenge/test-acme-token", host)
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || string(body) != "test-acme-token.thumbprint" || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("gRPC ACME response: %d %s", res.StatusCode, body)
+	}
+	res = request("/.well-known/acme-challenge/wrong-token", host)
+	res.Body.Close()
+	if res.StatusCode != 404 {
+		t.Fatal("unknown challenge was served")
+	}
+	post, _ := http.NewRequest("POST", "http://"+httpAddr+"/.well-known/acme-challenge/test-acme-token", nil)
+	post.Host = host
+	res, err = client.Do(post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 405 || res.Header.Get("Allow") != "GET" {
+		t.Fatal("challenge method policy missing")
+	}
+	// A stopped backend must not interrupt a proxy with a valid in-memory snapshot.
+	server.Stop()
+	res = request("/", host)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatal("backend outage affected data plane")
+	}
+	res = request("/.well-known/acme-challenge/test-acme-token", host)
+	res.Body.Close()
+	if res.StatusCode != 503 {
+		t.Fatal("backend outage must fail challenge lookup")
+	}
+	time.Sleep(100 * time.Millisecond)
+	raw, _ := os.ReadFile(log.Name())
+	if strings.Contains(string(raw), "DO_NOT_LOG_THIS") {
+		t.Fatal("cookie leaked into access log")
+	}
+	found, foundHTTP2 := false, false
+	for _, line := range strings.Split(string(raw), "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) == nil && record["service_id"] == svc.Id {
+			found = true
+			if _, ok := record["logs_account_id"].(string); !ok {
+				t.Fatal("tenant ID must be a string")
+			}
+			if request, ok := record["request"].(map[string]any); ok && request["proto"] == "HTTP/2.0" {
+				if request["uri"] != "/h2-check?key=value" {
+					t.Fatalf("HTTP/2 log must use path and query: %v", request["uri"])
+				}
+				foundHTTP2 = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("service access record missing: %s", raw)
+	}
+	if !foundHTTP2 {
+		t.Fatal("HTTP/2 access record missing")
+	}
+}
+
+func TestKproxyCertificateManagersRetireRemovedScopes(t *testing.T) {
+	app, svc, _ := domainFixture(t)
+	edge := kproxyEdge(t, app)
+	manager := newEdgeCertificateManager()
+	defer manager.stop()
+	cfg, err := manager.config(app, edge, svc.GetString("namespace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.retain(map[*certmagic.Config]map[string]bool{cfg: {"old.example.com": true}})
+	if len(manager.configs) != 1 {
+		t.Fatal("active manager retired")
+	}
+	manager.retain(map[*certmagic.Config]map[string]bool{})
+	if len(manager.configs) != 0 || len(manager.caches) != 0 || len(manager.issuers) != 0 {
+		t.Fatal("obsolete manager retained")
+	}
+}
+
+func TestKproxyACMEChallengeAuthority(t *testing.T) {
+	app, svc, _ := domainFixture(t)
+	edge := kproxyEdge(t, app)
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	host := serviceHost(svc.GetString("name"), ns.GetString("slug"), "apps.example.com")
+	active := true
+	challengeType := "http-01"
+	server := &edgeServer{p: &Platform{app: app}, challengeLookup: func(name string) (certmagic.Challenge, bool) {
+		return certmagic.Challenge{Challenge: acme.Challenge{Type: challengeType, Token: "valid-token", KeyAuthorization: "valid-token.thumbprint"}}, active && name == host
+	}}
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+strings.Repeat("test-token-", 4)))
+	request := &edgev1.ACMEChallengeRequest{EdgeId: edge.Id, Hostname: host, Token: "valid-token"}
+	if _, err := server.GetACMEChallenge(context.Background(), request); status.Code(err) != codes.Unauthenticated {
+		t.Fatal("unauthenticated challenge lookup", err)
+	}
+	response, err := server.GetACMEChallenge(ctx, request)
+	if err != nil || response.KeyAuthorization != "valid-token.thumbprint" {
+		t.Fatal("active challenge", err)
+	}
+	for _, test := range []struct {
+		host, token string
+		code        codes.Code
+	}{{host, "wrong-token", codes.NotFound}, {"unowned.example.com", "valid-token", codes.NotFound}, {host, "../token", codes.InvalidArgument}, {host + ":80", "valid-token", codes.InvalidArgument}} {
+		_, err := server.GetACMEChallenge(ctx, &edgev1.ACMEChallengeRequest{EdgeId: edge.Id, Hostname: test.host, Token: test.token})
+		if status.Code(err) != test.code {
+			t.Fatalf("challenge validation: %v", err)
+		}
+	}
+	active = false
+	if _, err = server.GetACMEChallenge(ctx, request); status.Code(err) != codes.NotFound {
+		t.Fatal("expired challenge answered")
+	}
+	active = true
+	challengeType = "dns-01"
+	if _, err = server.GetACMEChallenge(ctx, request); status.Code(err) != codes.NotFound {
+		t.Fatal("DNS challenge exposed through HTTP")
+	}
+	events, _ := app.CountRecords("activity_events")
+	if events != 0 {
+		t.Fatal("read-only challenge lookup emitted activity")
+	}
+}
+
+func TestKproxyHasNoBackendUpstream(t *testing.T) {
+	app, _, _ := domainFixture(t)
+	edge := kproxyEdge(t, app)
+	setConfig(t, app, "console.host", "console.example.com")
+	setConfig(t, app, "storage.domain", "storage.example.com")
+	collection, _ := app.FindCollectionByNameOrId("edges")
+	if collection.Fields.GetByName("console_upstream") != nil {
+		t.Fatal("legacy console_upstream field retained")
+	}
+	snapshot, err := renderKproxySnapshot(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range snapshot.Routes {
+		for _, host := range r.Hosts {
+			if host == "console.example.com" || strings.Contains(host, "storage.example.com") {
+				t.Fatal("backend proxy route retained")
+			}
+		}
+	}
+}
+
+func TestKproxyProvisionImportsNamespaceCertificates(t *testing.T) {
+	app, svc, _ := domainFixture(t)
+	edge := kproxyEdge(t, app)
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	host := serviceHost(svc.GetString("name"), ns.GetString("slug"), "apps.example.com")
+	chain, key := testCertificate(t, []string{host}, time.Now().Add(90*24*time.Hour))
+	source := t.TempDir()
+	folder := filepath.Join(source, "certificates", "test", host)
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for ext, value := range map[string]string{".crt": chain, ".key": key, ".json": "{}"} {
+		if err := os.WriteFile(filepath.Join(folder, host+ext), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	environment := filepath.Join(t.TempDir(), "env")
+	count, err := ProvisionKproxy(app, edge.Id, source, environment, "http://127.0.0.1:7443")
+	if err != nil || count != 1 {
+		t.Fatal("provision", count, err)
+	}
+	stat, _ := os.Stat(environment)
+	if stat.Mode().Perm() != 0600 {
+		t.Fatal("credential file permissions")
+	}
+	content, _ := os.ReadFile(environment)
+	if !strings.Contains(string(content), "KPROXY_TOKEN='") {
+		t.Fatal("credential missing")
+	}
+	fresh, _ := app.FindRecordById("edges", edge.Id)
+	if fresh.GetString("driver") != "kproxy" || len(fresh.GetString("token_hash")) != 64 {
+		t.Fatal("edge not provisioned")
+	}
+	material, err := managedCertificatePEM(context.Background(), app, fresh, host)
+	if err != nil || material == nil || material.PrivateKeyPem != key {
+		t.Fatal("imported key unreadable", err)
+	}
+	if _, err = ProvisionKproxy(app, edge.Id, source, environment, "http://127.0.0.1:7443"); err == nil {
+		t.Fatal("existing credential was replaced")
+	}
+}

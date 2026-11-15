@@ -13,7 +13,6 @@ import (
 
 	"angelcloud/backend/api"
 	runnerv1 "angelcloud/backend/api/runner/v1"
-	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -176,7 +175,7 @@ func (s *runnerServer) acceptFileResult(runnerID string, res *runnerv1.FileResul
 }
 
 // streamsBody reports whether an operation carries a request body to the runner over Transfer:
-// a whole-file upload, or one part of a multipart upload (S3, or the file browser's chunks).
+// a whole-file upload, or one chunk of a file-browser multipart upload.
 // A part copied from another file ("part-copy") has no body.
 func streamsBody(op string) bool {
 	return op == "upload" || op == "part"
@@ -280,7 +279,7 @@ func (p *Platform) pipeUpload(e *core.RequestEvent, op *fileOperation, control *
 	body := &fileHTTPReader{ctx: ctx, body: e.Request.Body, control: control}
 	sent := make(chan error, 1)
 	go func() {
-		sent <- copyUpload(ctx, op, body, nil)
+		sent <- copyUpload(ctx, op, body)
 	}()
 	var resp api.FileResponse
 	select {
@@ -302,7 +301,7 @@ func (p *Platform) pipeUpload(e *core.RequestEvent, op *fileOperation, control *
 	return writeFileResult(e, control, resp, outcome)
 }
 
-func copyUpload(ctx context.Context, op *fileOperation, body io.Reader, observe func(int)) error {
+func copyUpload(ctx context.Context, op *fileOperation, body io.Reader) error {
 	buf := make([]byte, api.FileChunk)
 	var off uint64
 	for {
@@ -311,9 +310,6 @@ func copyUpload(ctx context.Context, op *fileOperation, body io.Reader, observe 
 			chunk := append([]byte(nil), buf[:n]...)
 			if sendErr := sendToRunner(ctx, op, &runnerv1.TransferBackend{Body: &runnerv1.TransferBackend_Chunk{Chunk: &runnerv1.TransferChunk{Offset: off, Data: chunk}}}); sendErr != nil {
 				return sendErr
-			}
-			if observe != nil {
-				observe(n)
 			}
 			off += uint64(n)
 		}
@@ -475,16 +471,7 @@ func (p *Platform) takeTransfer(runnerID string, attach *runnerv1.TransferAttach
 		deliverFile(op, api.FileResponse{Status: 400, Error: "Invalid runner response."})
 		return nil, status.Error(codes.InvalidArgument, "wrong transfer direction")
 	}
-	var v *core.Record
-	var err error
-	if op.skipUser {
-		v, err = p.app.FindRecordById("volumes", op.offer.Volume)
-		if err != nil || !v.GetBool("s3") || v.GetString("status") != "ready" {
-			err = apis.NewNotFoundError("", nil)
-		}
-	} else {
-		v, err = p.fileAccess(op.offer.Volume, op.user)
-	}
+	v, err := p.fileAccess(op.offer.Volume, op.user)
 	if err != nil || v.GetString("runner") != runnerID {
 		deliverFile(op, api.FileResponse{Status: 404, Error: "Operation no longer authorized."})
 		return nil, status.Error(codes.NotFound, "operation not found")

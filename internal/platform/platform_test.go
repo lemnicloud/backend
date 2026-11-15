@@ -2015,7 +2015,6 @@ func TestEdgeBehindCloudflare(t *testing.T) {
 	edge := mustCreate(t, app, "edges", map[string]any{
 		"name": "edge1", "admin_url": "http://127.0.0.1:2019",
 		"tls_certificate": "/data/certs/apps.crt", "tls_key": "/data/certs/apps.pem",
-		"console_upstream": "127.0.0.1:3000",
 		"caddy_apps": map[string]any{"http": map[string]any{"servers": map[string]any{"srv0": map[string]any{
 			"trusted_proxies":   map[string]any{"source": "cloudflare", "interval": "12h", "timeout": "15s"},
 			"client_ip_headers": []string{"CF-Connecting-IP"},
@@ -2054,13 +2053,15 @@ func TestEdgeBehindCloudflare(t *testing.T) {
 		if srv.TrustedProxies["source"] != "cloudflare" || len(srv.ClientIPHeaders) != 1 || srv.ClientIPHeaders[0] != "CF-Connecting-IP" {
 			t.Errorf("%s server: trusted proxies %v, headers %v", name, srv.TrustedProxies, srv.ClientIPHeaders)
 		}
-		if first := srv.Routes[0]["@id"]; first != name+"-console" {
-			t.Errorf("%s server: the console route must come first, got %v", name, first)
+		for _, route := range srv.Routes {
+			if route["@id"] == name+"-console" {
+				t.Errorf("%s server still proxies the console", name)
+			}
 		}
 	}
 	host := serviceHost(svc.GetString("name"), slugOf(t, app, svc.GetString("namespace")), "apps.example")
-	if !strings.Contains(string(raw), `"`+host+`"`) || strings.Contains(string(raw), `"hello.apps.example"`) || !strings.Contains(string(raw), `"dial":"127.0.0.1:3000"`) {
-		t.Errorf("missing service or console route: %s", raw)
+	if !strings.Contains(string(raw), `"`+host+`"`) || strings.Contains(string(raw), `"hello.apps.example"`) || strings.Contains(string(raw), `"dial":"127.0.0.1:3000"`) {
+		t.Errorf("missing service route or unexpected backend upstream: %s", raw)
 	}
 
 	// "console" can't be taken by a service.
@@ -2080,7 +2081,7 @@ func TestEdgeWildcardDNS(t *testing.T) {
 		t.Error("a literal API token was saved on an edge")
 	}
 	edge := mustCreate(t, app, "edges", map[string]any{"name": "edge1", "admin_url": "http://127.0.0.1:2019", "acme_email": "ops@example.com",
-		"tls_dns_provider": map[string]any{"name": "cloudflare", "api_token": "{env.CLOUDFLARE_API_TOKEN}"}, "console_upstream": "127.0.0.1:3000"})
+		"tls_dns_provider": map[string]any{"name": "cloudflare", "api_token": "{env.CLOUDFLARE_API_TOKEN}"}})
 	raw, err := renderCaddyConfig(app, edge)
 	if err != nil {
 		t.Fatal(err)

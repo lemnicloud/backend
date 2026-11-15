@@ -12,13 +12,13 @@ import (
 // Every create, update or delete in them bumps the global revision.
 var watchedCollections = []string{
 	"platform_config", "runner_pools", "tiers", "runners", "edges", "runtimes", "runtime_versions",
-	"services", "env_vars", "releases", "cells", "networks", "volumes", "volume_snapshots",
+	"secrets", "services", "env_vars", "releases", "cells", "networks", "volumes", "volume_snapshots",
 }
 
 // Fields that change constantly without changing desired state (heartbeats, status reports).
 // An update that only touches these does not bump the revision.
 var revisionIgnoredFields = map[string][]string{
-	"runners": {"last_heartbeat", "applied_revision", "status", "repo_usage", "repo_orphans"},
+	"runners": {"last_heartbeat", "applied_revision", "status", "repo_usage", "repo_orphans", "storage_revision", "storage_last_contact", "storage_session"},
 	"edges":   {"applied_revision", "last_contact", "last_error"},
 	// What a runner reports about a cell. The edge reconciler separately watches the
 	// routing fields among these, but runners don't get a new revision.

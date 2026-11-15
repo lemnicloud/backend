@@ -7,7 +7,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"strings"
-	"sync"
 	"unicode"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -31,38 +30,6 @@ const (
 	maxSecretPrivateKey = 16384
 	maxSecretPassphrase = 1024
 )
-
-type cachedStorageKey struct {
-	id, namespace, secret string
-}
-
-// storageKeyCache keeps S3 secrets in memory, so a signed request doesn't decrypt one every time.
-type storageKeyCache struct {
-	mu   sync.RWMutex
-	byID map[string]cachedStorageKey
-}
-
-func (c *storageKeyCache) get(id string) (cachedStorageKey, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	k, ok := c.byID[id]
-	return k, ok
-}
-
-func (c *storageKeyCache) put(k cachedStorageKey) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.byID == nil {
-		c.byID = map[string]cachedStorageKey{}
-	}
-	c.byID[k.id] = k
-}
-
-func (c *storageKeyCache) forget(id string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.byID, id)
-}
 
 func (p *Platform) bindSecretRoutes(se *core.ServeEvent) {
 	se.Router.GET("/api/namespaces/{id}/secrets", p.listSecrets).Bind(apis.RequireAuth("users"))
@@ -289,7 +256,6 @@ func (p *Platform) createSecret(e *core.RequestEvent) error {
 	out := secretView(r)
 	if body.Kind == secretS3 {
 		secret, _ := r.GetRaw("secret").(string)
-		p.storageKeys.put(cachedStorageKey{id: r.GetString("access_key_id"), namespace: ns.Id, secret: secret})
 		// The one time it's shown.
 		out["secret"] = secret
 	}
@@ -340,31 +306,8 @@ func (p *Platform) deleteSecret(e *core.RequestEvent) error {
 	if err != nil || r.GetString("namespace") != ns.Id {
 		return apis.NewNotFoundError("Secret not found.", nil)
 	}
-	access := r.GetString("access_key_id")
 	if err := e.App.Delete(r); err != nil {
 		return err
 	}
-	if access != "" {
-		p.storageKeys.forget(access)
-	}
 	return e.NoContent(204)
-}
-
-// storageSecret finds the S3 secret for an access key.
-func (p *Platform) storageSecret(accessKeyID string) (cachedStorageKey, bool) {
-	if k, ok := p.storageKeys.get(accessKeyID); ok {
-		return k, true
-	}
-	row, err := p.app.FindFirstRecordByFilter("secrets", "kind = 's3' && access_key_id = {:a}", dbx.Params{"a": accessKeyID})
-	if err != nil {
-		return cachedStorageKey{}, false
-	}
-	secret, err := sealedValue(p.app, row, "secret")
-	if err != nil {
-		p.app.Logger().Error("reading an S3 key", "secret", row.Id, "error", err)
-		return cachedStorageKey{}, false
-	}
-	k := cachedStorageKey{id: accessKeyID, namespace: row.GetString("namespace"), secret: secret}
-	p.storageKeys.put(k)
-	return k, true
 }

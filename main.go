@@ -26,7 +26,7 @@ func main() {
 	app.RootCmd.PersistentFlags().StringVar(&consoleDir, "consoleDir", "",
 		"directory with the built frontend, served at /app (empty disables it)")
 	app.RootCmd.PersistentFlags().StringVar(&grpcListen, "grpcListen", platform.DefaultGRPCListen,
-		"runner gRPC listen address (default "+platform.DefaultGRPCListen+"). Empty disables it. Plaintext is only allowed on loopback")
+		"runner gRPC listen address (default "+platform.DefaultGRPCListen+"). Empty disables it. TLS is optional with grpcCert and grpcKey")
 	app.RootCmd.PersistentFlags().StringVar(&grpcCert, "grpcCert", "", "TLS certificate for the runner gRPC listener")
 	app.RootCmd.PersistentFlags().StringVar(&grpcKey, "grpcKey", "", "TLS private key for the runner gRPC listener")
 	_ = app.RootCmd.ParseFlags(os.Args[1:])
@@ -38,7 +38,7 @@ func main() {
 		Dir:          "internal/migrations",
 	})
 
-	app.RootCmd.AddCommand(namespaceZFSKeyCommand(app), serviceStateCommand(app))
+	app.RootCmd.AddCommand(namespaceZFSKeyCommand(app), serviceStateCommand(app), provisionKproxyCommand(app))
 
 	p := platform.Register(app)
 	p.SetGRPC(platform.GRPCConfig{Listen: grpcListen, CertFile: grpcCert, KeyFile: grpcKey})
@@ -67,6 +67,24 @@ func main() {
 	if err := app.Start(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func provisionKproxyCommand(app core.App) *cobra.Command {
+	var storage, envFile, backendURL string
+	command := &cobra.Command{Use: "edge-configure-kproxy <edge id>", Short: "Import Caddy TLS assets and provision a stateless kproxy edge", Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: func(command *cobra.Command, args []string) error {
+		count, err := platform.ProvisionKproxy(app, args[0], storage, envFile, backendURL)
+		if err != nil {
+			return err
+		}
+		command.Printf("Configured kproxy edge %s with %d imported certificates; credential written to protected env file.\n", args[0], count)
+		return nil
+	}}
+	command.Flags().StringVar(&storage, "caddy-storage", "", "existing Caddy storage root")
+	command.Flags().StringVar(&envFile, "env-file", "", "new credential environment file (must not exist)")
+	command.Flags().StringVar(&backendURL, "backend-url", "http://127.0.0.1:7443", "edge gRPC URL")
+	_ = command.MarkFlagRequired("caddy-storage")
+	_ = command.MarkFlagRequired("env-file")
+	return command
 }
 
 // namespaceZFSKeyCommand writes a namespace's raw ZFS key to a pipe, for zfs(8) to read when

@@ -10,7 +10,6 @@ import (
 
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
-	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
 )
 
 // Platform carries state shared by hooks and handlers.
@@ -29,21 +28,15 @@ type Platform struct {
 	cellSeriesMu   sync.Mutex
 	cellSeriesSeen map[serviceCellSeries]time.Time
 
-	// Decoded S3 object bytes. Process-local, reset on restart, scraped from /metrics.
-	s3Transfers s3TransferMetrics
-
 	// Repository checks waiting for a runner's answer. probeRepo runs one; tests replace it.
 	gitProbes gitProbes
 	probeRepo gitProbeFunc
 
+	edgeCertificates *edgeCertificateManager
+
 	grpcCfg   GRPCConfig
 	grpcOnce  sync.Once
 	runnerSrv *runnerServer
-
-	storageKeys storageKeyCache
-	// storage.domain, read on every request to tell S3 hosts apart. Set when the server
-	// starts and by a hook whenever the config record changes.
-	storageDomain atomic.Pointer[string]
 
 	// One lock and last setup time per namespace's Grafana org.
 	monitoringMu    sync.Mutex
@@ -61,6 +54,7 @@ func Register(app core.App) *Platform {
 	p := &Platform{app: app, notifier: newNotifier(), edgeNotifier: newNotifier(), shells: newShellHub(), files: newFileHub(),
 		webhookLimits: newTokenBuckets(5, 12*time.Second), webhookFailures: newTokenBuckets(20, 3*time.Second)}
 
+	p.edgeCertificates = newEdgeCertificateManager()
 	p.probeRepo = newGitProbe(p)
 
 	p.bindSealedFields() // before anything else that sees a record being written
@@ -91,23 +85,12 @@ func Register(app core.App) *Platform {
 	p.bindMonitoring()
 	p.bindWebhooks()
 	p.bindActivity()
+	p.bindStorageActivity()
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		if err := checkPlatformKey(se.App); err != nil {
 			return err
 		}
-		p.loadStorageDomain(se.App)
-		// Before PocketBase's body limit: S3 objects can be any size, and uploads are streamed.
-		se.Router.Bind(&hook.Handler[*core.RequestEvent]{
-			Id:       "angelStorageHost",
-			Priority: apis.DefaultBodyLimitMiddlewarePriority - 1,
-			Func: func(e *core.RequestEvent) error {
-				if p.storageHost(e.Request.Host) {
-					return p.serveS3(e)
-				}
-				return e.Next()
-			},
-		})
 		p.bindFileRoutes(se)
 		p.bindVolumeSnapshots(se)
 		p.bindScheduledJobRoutes(se)
@@ -151,6 +134,8 @@ func Register(app core.App) *Platform {
 		}
 
 		ctx, cancel := context.WithCancel(context.Background())
+		certDone := make(chan struct{})
+		go func() { defer close(certDone); p.runEdgeCertificates(ctx) }()
 		domainDone := make(chan struct{})
 		go func() { defer close(domainDone); p.runDomainChecks(ctx) }()
 		done := make(chan struct{})
@@ -173,6 +158,7 @@ func Register(app core.App) *Platform {
 			// Cancellation alone doesn't stop an in-flight reconciliation.
 			<-done
 			<-domainDone
+			<-certDone
 			return te.Next()
 		})
 

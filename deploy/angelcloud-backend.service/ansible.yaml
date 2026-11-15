@@ -63,6 +63,54 @@
         msg: "No console build in {{ acb_console }} yet: copy the frontend's dist/ there (no restart needed)."
       when: not acb_console_stat.stat.exists
 
+    - name: Check backend environment
+      ansible.builtin.stat:
+        path: "{{ acb_root }}/env"
+        checksum_algorithm: sha256
+      register: acb_env
+      no_log: true
+
+    - name: Protect backend environment
+      ansible.builtin.file:
+        path: "{{ acb_root }}/env"
+        owner: root
+        group: wheel
+        mode: "0600"
+      when: acb_env.stat.exists
+
+    - name: Track backend environment changes
+      ansible.builtin.copy:
+        dest: "{{ acb_root }}/env.deployed"
+        content: "{{ acb_env.stat.checksum }}\n"
+        owner: root
+        group: wheel
+        mode: "0600"
+      when: acb_env.stat.exists
+      no_log: true
+      notify: Restart angelcloud_backend
+
+    - name: Track removal of backend environment
+      ansible.builtin.file:
+        path: "{{ acb_root }}/env.deployed"
+        state: absent
+      when: not acb_env.stat.exists
+      notify: Restart angelcloud_backend
+
+    - name: Install backend launcher
+      ansible.builtin.copy:
+        dest: "{{ acb_root }}/run"
+        mode: "0700"
+        content: |
+          #!/bin/sh
+          set -eu
+          if [ -f '{{ acb_root }}/env' ]; then
+            set -a
+            . '{{ acb_root }}/env'
+            set +a
+          fi
+          exec '{{ acb_bin }}' serve "$@"
+      notify: Restart angelcloud_backend
+
     - name: Install rc script
       ansible.builtin.copy:
         dest: /usr/local/etc/rc.d/angelcloud_backend
@@ -99,7 +147,7 @@
           pidfile="/var/run/${name}.pid"
           procname="/usr/sbin/daemon"
           command="/usr/sbin/daemon"
-          command_args="-f -r -R 5 -P ${pidfile} -o ${angelcloud_backend_logfile} -- {{ acb_bin }} serve --http ${angelcloud_backend_http} --dir ${angelcloud_backend_dir} --consoleDir ${angelcloud_backend_console}"
+          command_args="-f -r -R 5 -P ${pidfile} -o ${angelcloud_backend_logfile} -- {{ acb_root }}/run --http ${angelcloud_backend_http} --dir ${angelcloud_backend_dir} --consoleDir ${angelcloud_backend_console}"
 
           required_files="{{ acb_bin }}"
 

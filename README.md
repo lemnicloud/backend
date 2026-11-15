@@ -1,6 +1,6 @@
 # angelcloud backend
 
-Control plane built on PocketBase (used as a Go framework): the source of truth for namespaces, services, their cells (one jail each), releases and builds, environment variables, volumes, networks, runtimes and tiers, plus the internal API runners use. It also drives the Caddy edge.
+Control plane built on PocketBase (used as a Go framework): the source of truth for namespaces, services, their cells (one jail each), releases and builds, environment variables, volumes, networks, runtimes and tiers, plus the internal API runners use. It also supplies kproxy with desired state and TLS assets over gRPC, and supports the legacy Caddy edge.
 
 Design docs live in the `docs` repository (`architecture.md`, `collections.md`, `namespaces.md`).
 
@@ -22,7 +22,7 @@ go run . serve --http 127.0.0.1:8090
 
 The PocketBase dashboard is at `/_/`. Operators edit the platform's own collections there for now: runner pools, tier groups and tiers, runtimes, join tokens and `platform_config`. They also approve users there (`approved`): only approved users can create or change anything.
 
-Runner gRPC listens on `127.0.0.1:7443` unless `--grpcListen` is set. An empty value turns it off. A non-loopback address needs `--grpcCert` and `--grpcKey`. Runners reach this process over gRPC. `GET /internal/tls/ask` stays for Caddy.
+Runner gRPC listens on `127.0.0.1:7443` unless `--grpcListen` is set. An empty value turns it off. TLS is optional: provide both `--grpcCert` and `--grpcKey` to enable it; omit both for plaintext. Runners reach this process over gRPC. `GET /internal/tls/ask` stays for Caddy.
 
 ## Deploy with Ansible
 
@@ -64,3 +64,11 @@ Join tokens are stored as SHA-256 hashes (`token_hash`); create one in the dashb
 ```sh
 go test ./...
 ```
+
+The edge collection no longer has `console_upstream`. Edge processes serve applications; console/API and S3 HTTP traffic are not proxied to the backend. kproxy resolves HTTP-01 challenges using the authenticated `GetACMEChallenge` edge RPC.
+
+The backend has no S3 HTTP handler or object relay. Direct storage is served by
+kproxy and runners. The backend retains credential/policy/routing management,
+private endpoint registration, encrypted certificates, accepted activity ingestion,
+and the authenticated ListBuckets metadata RPC. S3 payload counters are exposed by
+runners. Console file-browser streaming remains on its authenticated backend API.

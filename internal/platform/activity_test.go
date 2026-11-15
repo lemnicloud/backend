@@ -165,7 +165,7 @@ func TestActivityExternalWriteStreamsAndUnknown(t *testing.T) {
 		request := httptest.NewRequest("PUT", "/upload?signature=secret_canary", strings.NewReader("file_content_canary"))
 		response := httptest.NewRecorder()
 		e := &core.RequestEvent{App: app, Event: router.Event{Request: request, Response: response}}
-		event := activityEvent{Namespace: svc.GetString("namespace"), Source: "s3", Action: "s3.object_written", ActorKind: "s3_key", ActorID: "credential", ResourceType: "volume", Details: map[string]any{"key": "notes.txt"}}
+		event := activityEvent{Namespace: svc.GetString("namespace"), Source: "api", Action: "file.written", ActorKind: "user", ActorID: "user", ResourceType: "volume", Details: map[string]any{"key": "notes.txt"}}
 		err := p.externalActivity(e, event, func() error {
 			if e.Response != response {
 				t.Fatal("stream response was buffered")
