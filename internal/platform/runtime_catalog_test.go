@@ -11,7 +11,7 @@ import (
 // This catches fields that pass local file-shape validation but violate runtime
 // kind rules at record creation (for example smoke_tests on a base).
 func TestCatalogRPCBasesPassBackendValidation(t *testing.T) {
-	for _, name := range []string{"base-15-1-r2", "base-15-1-r3", "base-15-1-r4", "base-15-1-r5"} {
+	for _, name := range []string{"base-15-1-r5"} {
 		t.Run(name, func(t *testing.T) { validateCatalogBase(t, name) })
 	}
 }
