@@ -25,6 +25,7 @@ enum Capability {
   CAPABILITY_VOLUME_COPY = 5;
   // Native snapshots, independent restores, and namespace volume quotas.
   CAPABILITY_VOLUME_SNAPSHOTS = 6;
+  CAPABILITY_SERVICE_RPC = 7;
 }
 
 enum ErrorReason {
@@ -155,6 +156,7 @@ message RunnerToBackend {
     StatusReport status_report = 3;
     FileResult file_result = 4;
     GitProbeResult git_probe_result = 5;
+    ServiceRPCResponse service_rpc_response = 6;
   }
 }
 
@@ -169,6 +171,7 @@ message BackendToRunner {
     CancelOperation cancel = 7;
     Drain drain = 8;
     GitProbe git_probe = 9;
+    ServiceRPCRequest service_rpc_request = 10;
   }
 }
 
@@ -383,6 +386,7 @@ message RuntimeVersion {
   string parent_snapshot = 16;
   // service_user is the login for UID 1000. Empty means svc.
   string service_user = 17;
+  string rpc = 18;
 }
 
 message Release {
@@ -729,4 +733,89 @@ message GitProbeResult {
   bool ok = 2;
   // Why not, in the words a checkout uses.
   string message = 3;
+}
+
+// Dedicated application management protocol. JSON is decoded at the jailed
+// executable boundary; these control messages carry typed, bounded data only.
+enum ServiceRPCMethod {
+  SERVICE_RPC_UNSPECIFIED = 0;
+  SERVICE_RPC_DESCRIBE = 1;
+  SERVICE_RPC_INSPECT = 2;
+  SERVICE_RPC_READ = 3;
+  SERVICE_RPC_INVOKE = 4;
+}
+message RPCStrings { repeated string values = 1; }
+message RPCValue {
+  oneof value {
+    string text = 1;
+    double number = 2;
+    bool boolean = 3;
+    RPCStrings strings = 4;
+    bool null = 5;
+  }
+}
+message RPCField {
+  string type = 1;
+  string label = 2;
+  string description = 3;
+  bool required = 4;
+  RPCValue default = 5;
+  optional int32 min_length = 6;
+  optional int32 max_length = 7;
+  optional double minimum = 8;
+  optional double maximum = 9;
+  map<string, string> options = 10;
+}
+message RPCOperation {
+  string title = 1;
+  string description = 2;
+  bool post_install = 3;
+  bool read = 4;
+  map<string, RPCField> fields = 5;
+  repeated string field_order = 6;
+  string submit_label = 7;
+}
+message RPCDescriptor {
+  int32 protocol = 1;
+  map<string, RPCOperation> operations = 2;
+  repeated string operation_order = 3;
+}
+message RPCAvailability { bool available = 1; string reason = 2; }
+message RPCInspection {
+  int32 protocol = 1;
+  string status = 2;
+  map<string, RPCAvailability> operations = 3;
+}
+message RPCRead {
+  int32 protocol = 1;
+  map<string, RPCValue> values = 2;
+  map<string, bool> secrets_set = 3;
+}
+message RPCEvent {
+  string type = 1;
+  string message = 2;
+  bool success = 3;
+  string code = 4;
+  map<string, string> fields = 5;
+}
+message ServiceRPCRequest {
+  string request_id = 1;
+  string cell_id = 2;
+  uint64 cell_generation = 3;
+  string runtime_version = 4;
+  string program = 5;
+  string workdir = 6;
+  ServiceRPCMethod method = 7;
+  string operation = 8;
+  map<string, RPCValue> values = 9;
+  string descriptor_hash = 10;
+}
+message ServiceRPCResponse {
+  string request_id = 1;
+  RPCDescriptor descriptor = 2;
+  RPCInspection inspection = 3;
+  RPCRead read = 4;
+  RPCEvent event = 5;
+  bool done = 6;
+  uint64 cell_generation = 7;
 }

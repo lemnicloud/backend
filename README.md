@@ -72,3 +72,11 @@ kproxy and runners. The backend retains credential/policy/routing management,
 private endpoint registration, encrypted certificates, accepted activity ingestion,
 and the authenticated ListBuckets metadata RPC. S3 payload counters are exposed by
 runners. Console file-browser streaming remains on its authenticated backend API.
+
+## Runtime management operations
+
+Runtime definitions can declare an absolute `rpc` executable path. The backend
+exposes authorized service-operation APIs and records invoke requests in namespace
+Activity; application execution runs on a capable runner as UID 1000. See
+[Service operations](../docs/service-operations.md) for the JSON contract, Manage
+UI, PocketBase adapter, r2 catalog and deployment order.

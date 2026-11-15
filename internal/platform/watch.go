@@ -18,6 +18,7 @@ import (
 func runtimeVersionView(tx core.App, poolID string, v, rt *core.Record) (api.RuntimeVersion, error) {
 	out := api.RuntimeVersion{
 		ID:             v.Id,
+		RPC:            v.GetString("rpc"),
 		Runtime:        rt.GetString("name"),
 		Version:        v.GetInt("version"),
 		Status:         v.GetString("status"),

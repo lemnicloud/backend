@@ -1,0 +1,356 @@
+package api
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/mail"
+	"net/url"
+	"regexp"
+	"slices"
+	"unicode/utf8"
+
+	rv "angelcloud/backend/api/runner/v1"
+)
+
+const RPCMaxBytes = 256 << 10
+
+var RPCKey = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$`)
+
+type RPCField struct {
+	Type        string            `json:"type"`
+	Label       string            `json:"label"`
+	Description string            `json:"description,omitempty"`
+	Required    bool              `json:"required,omitempty"`
+	Default     any               `json:"default,omitempty"`
+	MinLength   *int32            `json:"min_length,omitempty"`
+	MaxLength   *int32            `json:"max_length,omitempty"`
+	Minimum     *float64          `json:"minimum,omitempty"`
+	Maximum     *float64          `json:"maximum,omitempty"`
+	Options     map[string]string `json:"options,omitempty"`
+}
+type RPCOperation struct {
+	Title       string               `json:"title"`
+	Description string               `json:"description,omitempty"`
+	PostInstall bool                 `json:"post_install,omitempty"`
+	Read        bool                 `json:"read,omitempty"`
+	Fields      map[string]*RPCField `json:"fields"`
+	FieldOrder  []string             `json:"field_order,omitempty"`
+	SubmitLabel string               `json:"submit_label,omitempty"`
+}
+type RPCDescriptor struct {
+	Protocol       int32                    `json:"protocol"`
+	Operations     map[string]*RPCOperation `json:"operations"`
+	OperationOrder []string                 `json:"operation_order,omitempty"`
+}
+type RPCRead struct {
+	Protocol int32          `json:"protocol"`
+	Values   map[string]any `json:"values"`
+	Fields   map[string]struct {
+		IsSet bool `json:"is_set"`
+	} `json:"fields,omitempty"`
+}
+
+// DecodeRPC rejects duplicate keys before decoding into a typed object. This is
+// also used at the process boundary; JSON parsers must not disagree on a key.
+func DecodeRPC(data []byte, dst any) error {
+	if len(data) > RPCMaxBytes {
+		return errors.New("RPC document is too large")
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	var walk func(int) error
+	walk = func(depth int) error {
+		if depth > 20 {
+			return errors.New("RPC document is too deep")
+		}
+		token, err := d.Token()
+		if err != nil {
+			return err
+		}
+		if delim, ok := token.(json.Delim); ok {
+			if delim == '{' {
+				seen := map[string]bool{}
+				for d.More() {
+					key, e := d.Token()
+					if e != nil {
+						return e
+					}
+					s, ok := key.(string)
+					if !ok || seen[s] {
+						return errors.New("duplicate JSON key")
+					}
+					seen[s] = true
+					if e = walk(depth + 1); e != nil {
+						return e
+					}
+				}
+			} else if delim == '[' {
+				for d.More() {
+					if e := walk(depth + 1); e != nil {
+						return e
+					}
+				}
+			} else {
+				return errors.New("invalid JSON")
+			}
+			_, err = d.Token()
+			return err
+		}
+		return nil
+	}
+	if err := walk(0); err != nil {
+		return err
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return errors.New("expected one JSON document")
+	}
+	d = json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	return d.Decode(dst)
+}
+func (d *RPCDescriptor) Validate() error {
+	if d == nil || d.Protocol != 1 || len(d.Operations) == 0 || len(d.Operations) > 32 {
+		return errors.New("unsupported RPC descriptor")
+	}
+	keys := []string{}
+	for k, op := range d.Operations {
+		keys = append(keys, k)
+		if !RPCKey.MatchString(k) || op == nil || op.Title == "" || len(op.Title) > 160 || len(op.Description) > 2000 || len(op.Fields) > 64 {
+			return errors.New("invalid operation")
+		}
+		fields := []string{}
+		for key, f := range op.Fields {
+			fields = append(fields, key)
+			if !RPCKey.MatchString(key) || f == nil || f.Label == "" || len(f.Label) > 160 || len(f.Description) > 2000 {
+				return errors.New("invalid field")
+			}
+			if !slices.Contains([]string{"text", "textarea", "password", "email", "url", "integer", "number", "boolean", "select", "multiselect"}, f.Type) {
+				return errors.New("unsupported field type")
+			}
+			if f.MinLength != nil && *f.MinLength < 0 || f.MaxLength != nil && *f.MaxLength < 0 || f.MinLength != nil && f.MaxLength != nil && *f.MinLength > *f.MaxLength {
+				return errors.New("invalid length bounds")
+			}
+			if f.Minimum != nil && f.Maximum != nil && *f.Minimum > *f.Maximum {
+				return errors.New("invalid number bounds")
+			}
+			if len(f.Options) > 128 {
+				return errors.New("too many choices")
+			}
+			if (f.Type == "select" || f.Type == "multiselect") && len(f.Options) == 0 {
+				return errors.New("choices required")
+			}
+			if f.Type == "password" && f.Default != nil {
+				return errors.New("password defaults are forbidden")
+			}
+			if f.Default != nil {
+				if err := f.validate(f.Default); err != nil {
+					return fmt.Errorf("invalid default for %s", key)
+				}
+			}
+		}
+		if !validOrder(op.FieldOrder, fields) {
+			return errors.New("invalid field order")
+		}
+	}
+	if !validOrder(d.OperationOrder, keys) {
+		return errors.New("invalid operation order")
+	}
+	return nil
+}
+func validOrder(order, keys []string) bool {
+	if len(order) == 0 {
+		return true
+	}
+	if len(order) != len(keys) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, k := range order {
+		if seen[k] || !slices.Contains(keys, k) {
+			return false
+		}
+		seen[k] = true
+	}
+	return true
+}
+func (f *RPCField) validate(value any) error {
+	if value == nil {
+		if f.Required {
+			return errors.New("required")
+		}
+		return nil
+	}
+	switch f.Type {
+	case "boolean":
+		if _, ok := value.(bool); !ok {
+			return errors.New("expected boolean")
+		}
+	case "number", "integer":
+		n, ok := value.(float64)
+		if !ok || math.IsNaN(n) || math.IsInf(n, 0) || f.Type == "integer" && math.Trunc(n) != n {
+			return errors.New("expected number")
+		}
+		if f.Minimum != nil && n < *f.Minimum || f.Maximum != nil && n > *f.Maximum {
+			return errors.New("outside permitted range")
+		}
+	case "multiselect":
+		list, ok := value.([]any)
+		if !ok {
+			return errors.New("expected choices")
+		}
+		seen := map[string]bool{}
+		for _, v := range list {
+			s, ok := v.(string)
+			if !ok || seen[s] {
+				return errors.New("invalid choice")
+			}
+			if _, ok = f.Options[s]; !ok {
+				return errors.New("invalid choice")
+			}
+			seen[s] = true
+		}
+	default:
+		s, ok := value.(string)
+		if !ok {
+			return errors.New("expected text")
+		}
+		n := int32(utf8.RuneCountInString(s))
+		if f.Required && s == "" {
+			return errors.New("required")
+		}
+		if f.MinLength != nil && n < *f.MinLength || f.MaxLength != nil && n > *f.MaxLength || len(s) > 65536 {
+			return errors.New("invalid text length")
+		}
+		if s != "" && f.Type == "email" {
+			a, e := mail.ParseAddress(s)
+			if e != nil || a.Address != s {
+				return errors.New("invalid email")
+			}
+		}
+		if s != "" && f.Type == "url" {
+			u, e := url.Parse(s)
+			if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+				return errors.New("invalid URL")
+			}
+		}
+		if f.Type == "select" {
+			if _, ok := f.Options[s]; !ok {
+				return errors.New("invalid choice")
+			}
+		}
+	}
+	return nil
+}
+func (o *RPCOperation) ValidateValues(values map[string]any) error {
+	for key := range values {
+		if o.Fields[key] == nil {
+			return errors.New("unknown field")
+		}
+	}
+	for key, f := range o.Fields {
+		v, ok := values[key]
+		if !ok {
+			if f.Required {
+				return fmt.Errorf("%s: required", key)
+			}
+			continue
+		}
+		if err := f.validate(v); err != nil {
+			return fmt.Errorf("%s: %s", key, err)
+		}
+	}
+	return nil
+}
+func (d *RPCDescriptor) Hash() string {
+	b, _ := json.Marshal(d)
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+func RPCValueToProto(v any) *rv.RPCValue {
+	p := &rv.RPCValue{}
+	switch x := v.(type) {
+	case nil:
+		p.Value = &rv.RPCValue_Null{Null: true}
+	case string:
+		p.Value = &rv.RPCValue_Text{Text: x}
+	case bool:
+		p.Value = &rv.RPCValue_Boolean{Boolean: x}
+	case float64:
+		p.Value = &rv.RPCValue_Number{Number: x}
+	case []any:
+		a := []string{}
+		for _, v := range x {
+			a = append(a, v.(string))
+		}
+		p.Value = &rv.RPCValue_Strings{Strings: &rv.RPCStrings{Values: a}}
+	}
+	return p
+}
+func RPCValueFromProto(v *rv.RPCValue) any {
+	if v == nil {
+		return nil
+	}
+	switch x := v.Value.(type) {
+	case *rv.RPCValue_Text:
+		return x.Text
+	case *rv.RPCValue_Boolean:
+		return x.Boolean
+	case *rv.RPCValue_Number:
+		return x.Number
+	case *rv.RPCValue_Strings:
+		a := []any{}
+		for _, s := range x.Strings.Values {
+			a = append(a, s)
+		}
+		return a
+	}
+	return nil
+}
+func RPCValuesToProto(values map[string]any) map[string]*rv.RPCValue {
+	m := map[string]*rv.RPCValue{}
+	for k, v := range values {
+		m[k] = RPCValueToProto(v)
+	}
+	return m
+}
+func RPCValuesFromProto(values map[string]*rv.RPCValue) map[string]any {
+	m := map[string]any{}
+	for k, v := range values {
+		m[k] = RPCValueFromProto(v)
+	}
+	return m
+}
+func (d *RPCDescriptor) Proto() *rv.RPCDescriptor {
+	p := &rv.RPCDescriptor{Protocol: d.Protocol, OperationOrder: d.OperationOrder, Operations: map[string]*rv.RPCOperation{}}
+	for k, o := range d.Operations {
+		op := &rv.RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Fields: map[string]*rv.RPCField{}}
+		for key, f := range o.Fields {
+			v := &rv.RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Required: f.Required, MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options}
+			if f.Default != nil {
+				v.Default = RPCValueToProto(f.Default)
+			}
+			op.Fields[key] = v
+		}
+		p.Operations[k] = op
+	}
+	return p
+}
+func RPCDescriptorFromProto(p *rv.RPCDescriptor) *RPCDescriptor {
+	if p == nil {
+		return nil
+	}
+	d := &RPCDescriptor{Protocol: p.Protocol, OperationOrder: p.OperationOrder, Operations: map[string]*RPCOperation{}}
+	for k, o := range p.Operations {
+		op := &RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Fields: map[string]*RPCField{}}
+		for key, f := range o.Fields {
+			op.Fields[key] = &RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Required: f.Required, Default: RPCValueFromProto(f.Default), MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options}
+		}
+		d.Operations[k] = op
+	}
+	return d
+}

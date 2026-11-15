@@ -1,0 +1,403 @@
+package platform
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"angelcloud/backend/api"
+	rv "angelcloud/backend/api/runner/v1"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+)
+
+type serviceRPCWait struct {
+	runner  string
+	results chan *rv.ServiceRPCResponse
+}
+type serviceRPCHub struct {
+	mu      sync.Mutex
+	waiting map[string]serviceRPCWait
+}
+type rpcTarget struct {
+	service, cell, version   *core.Record
+	runner, program, workdir string
+	generation               uint64
+}
+
+func (p *Platform) bindServiceOperationRoutes(se *core.ServeEvent) error {
+	// Interrupted mutations cannot safely be replayed after backend restart.
+	if _, err := se.App.DB().NewQuery("UPDATE service_operation_runs SET status='unknown', error_code='backend_restarted' WHERE status IN ('queued','running')").Execute(); err != nil {
+		return err
+	}
+	se.Router.GET("/api/services/{id}/operations", p.serviceOperations).Bind(apis.RequireAuth("users"))
+	se.Router.POST("/api/services/{id}/operations/inspect", p.inspectServiceOperation).Bind(apis.RequireAuth("users"))
+	se.Router.POST("/api/services/{id}/operations/{operation}/read", p.readServiceOperation).Bind(apis.RequireAuth("users"), apis.BodyLimit(api.RPCMaxBytes))
+	se.Router.POST("/api/services/{id}/operations/{operation}/invoke", requireApproved(p.invokeServiceOperation)).Bind(apis.RequireAuth("users"), apis.BodyLimit(api.RPCMaxBytes))
+	se.Router.GET("/api/services/{id}/operation-runs", p.listServiceOperationRuns).Bind(apis.RequireAuth("users"))
+	se.Router.GET("/api/services/{id}/operation-runs/{run}", p.getServiceOperationRun).Bind(apis.RequireAuth("users"))
+	p.app.Cron().MustAdd("pruneServiceOperationRuns", "31 3 * * *", func() {
+		_, _ = p.app.DB().NewQuery("DELETE FROM service_operation_runs WHERE status NOT IN ('queued','running') AND created < datetime('now','-7 days')").Execute()
+	})
+	return nil
+}
+func operationService(e *core.RequestEvent) (*core.Record, error) {
+	s, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
+	if err != nil {
+		return nil, apis.NewNotFoundError("Service not found.", nil)
+	}
+	ns, err := e.App.FindRecordById("namespaces", s.GetString("namespace"))
+	if err != nil || e.Auth == nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+		return nil, apis.NewNotFoundError("Service not found.", nil)
+	}
+	return s, nil
+}
+func (p *Platform) operationTarget(e *core.RequestEvent) (*rpcTarget, error) {
+	s, err := operationService(e)
+	if err != nil {
+		return nil, err
+	}
+	if s.GetInt("cell_count") != 1 {
+		return nil, apis.NewBadRequestError("Operations currently require a single-cell service.", nil)
+	}
+	cells, err := e.App.FindAllRecords("cells", dbx.HashExp{"service": s.Id, "desired_state": "running", "actual_state": "running"})
+	if err != nil {
+		return nil, err
+	}
+	var cell *core.Record
+	for _, c := range cells {
+		if c.GetString("release") == s.GetString("release") {
+			cell = c
+			break
+		}
+	}
+	if cell == nil {
+		return nil, apis.NewApiError(409, "Waiting for a running cell on the current release.", nil)
+	}
+	rel, err := e.App.FindRecordById("releases", cell.GetString("release"))
+	if err != nil {
+		return nil, apis.NewApiError(409, "The deployed release is unavailable.", nil)
+	}
+	v, err := e.App.FindRecordById("runtime_versions", rel.GetString("runtime_version"))
+	if err != nil || !shellPath(v.GetString("rpc")) {
+		return nil, apis.NewBadRequestError("This deployed runtime has no management RPC. Deploy a version with RPC support.", nil)
+	}
+	runner := cell.GetString("runner")
+	if !p.runnerConnected(runner) || !p.runnerCan(runner, rv.Capability_CAPABILITY_SERVICE_RPC) {
+		return nil, apis.NewApiError(503, "The runner does not support service operations yet.", nil)
+	}
+	dir := "/srv"
+	if r := strings.Trim(s.GetString("root_dir"), "/"); r != "" {
+		dir += "/" + r
+	}
+	return &rpcTarget{s, cell, v, runner, v.GetString("rpc"), dir, 0}, nil
+}
+func (p *Platform) acceptServiceRPC(runner string, res *rv.ServiceRPCResponse) {
+	h := &p.rpcHub
+	h.mu.Lock()
+	w, ok := h.waiting[res.RequestId]
+	h.mu.Unlock()
+	if !ok || w.runner != runner {
+		return
+	}
+	if !res.Done {
+		select {
+		case w.results <- res:
+		default:
+		}
+		return
+	}
+	// Progress may be dropped under backpressure; the final result must not be.
+	for {
+		select {
+		case w.results <- res:
+			return
+		default:
+			select {
+			case <-w.results:
+			default:
+			}
+		}
+	}
+}
+func (p *Platform) callServiceRPC(ctx context.Context, t *rpcTarget, method rv.ServiceRPCMethod, operation string, values map[string]any, digest string, onEvent func(*rv.RPCEvent)) (*rv.ServiceRPCResponse, error) {
+	id := randomHex(16)
+	h := &p.rpcHub
+	w := serviceRPCWait{t.runner, make(chan *rv.ServiceRPCResponse, 64)}
+	h.mu.Lock()
+	if h.waiting == nil {
+		h.waiting = map[string]serviceRPCWait{}
+	}
+	h.waiting[id] = w
+	h.mu.Unlock()
+	defer func() { h.mu.Lock(); delete(h.waiting, id); h.mu.Unlock() }()
+	if p.runnerSrv == nil {
+		return nil, errors.New("runner unavailable")
+	}
+	req := &rv.ServiceRPCRequest{RequestId: id, CellId: t.cell.Id, CellGeneration: t.generation, RuntimeVersion: t.version.Id, Program: t.program, Workdir: t.workdir, Method: method, Operation: operation, Values: api.RPCValuesToProto(values), DescriptorHash: digest}
+	if err := p.runnerSrv.push(ctx, t.runner, &rv.BackendToRunner{Body: &rv.BackendToRunner_ServiceRpcRequest{ServiceRpcRequest: req}}); err != nil {
+		return nil, err
+	}
+	for {
+		select {
+		case r := <-w.results:
+			if r.Event != nil && onEvent != nil {
+				onEvent(r.Event)
+			}
+			if r.Done {
+				if r.Event != nil && r.Event.Type == "error" && method != rv.ServiceRPCMethod_SERVICE_RPC_INVOKE {
+					return nil, errors.New("application RPC failed")
+				}
+				return r, nil
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+func (p *Platform) operationDescriptor(ctx context.Context, t *rpcTarget) (*api.RPCDescriptor, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	r, err := p.callServiceRPC(ctx, t, rv.ServiceRPCMethod_SERVICE_RPC_DESCRIBE, "", nil, "", nil)
+	if err != nil {
+		return nil, apis.NewApiError(503, "Could not load management operations.", nil)
+	}
+	t.generation = r.CellGeneration
+	d := api.RPCDescriptorFromProto(r.GetDescriptor_())
+	if d == nil || d.Validate() != nil {
+		return nil, apis.NewBadRequestError("The runtime returned an invalid operation descriptor.", nil)
+	}
+	return d, nil
+}
+func (p *Platform) serviceOperations(e *core.RequestEvent) error {
+	t, err := p.operationTarget(e)
+	if err != nil {
+		return err
+	}
+	d, err := p.operationDescriptor(e.Request.Context(), t)
+	if err != nil {
+		return err
+	}
+	e.Response.Header().Set("Cache-Control", "no-store")
+	return e.JSON(200, map[string]any{"descriptor": d, "descriptor_hash": d.Hash(), "runtime_version": t.version.Id})
+}
+func (p *Platform) inspectServiceOperation(e *core.RequestEvent) error {
+	t, err := p.operationTarget(e)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(e.Request.Context(), 30*time.Second)
+	defer cancel()
+	r, err := p.callServiceRPC(ctx, t, rv.ServiceRPCMethod_SERVICE_RPC_INSPECT, "", nil, "", nil)
+	if err != nil || r.Inspection == nil {
+		return apis.NewApiError(503, "Application state could not be read.", nil)
+	}
+	e.Response.Header().Set("Cache-Control", "no-store")
+	return e.JSON(200, r.Inspection)
+}
+
+type rpcFormRequest struct {
+	RuntimeVersion string         `json:"runtime_version"`
+	Values         map[string]any `json:"values"`
+	DescriptorHash string         `json:"descriptor_hash"`
+	RequestKey     string         `json:"request_key"`
+}
+
+func readRPCBody(e *core.RequestEvent) (rpcFormRequest, error) {
+	var b rpcFormRequest
+	raw, err := io.ReadAll(io.LimitReader(e.Request.Body, api.RPCMaxBytes+1))
+	if err != nil || api.DecodeRPC(raw, &b) != nil {
+		return b, apis.NewBadRequestError("Invalid operation request.", nil)
+	}
+	return b, nil
+}
+func (p *Platform) readServiceOperation(e *core.RequestEvent) error {
+	t, err := p.operationTarget(e)
+	if err != nil {
+		return err
+	}
+	d, err := p.operationDescriptor(e.Request.Context(), t)
+	if err != nil {
+		return err
+	}
+	key := e.Request.PathValue("operation")
+	op := d.Operations[key]
+	if op == nil || !op.Read {
+		return apis.NewBadRequestError("This operation does not provide current values.", nil)
+	}
+	ctx, cancel := context.WithTimeout(e.Request.Context(), 30*time.Second)
+	defer cancel()
+	r, err := p.callServiceRPC(ctx, t, rv.ServiceRPCMethod_SERVICE_RPC_READ, key, nil, d.Hash(), nil)
+	if err != nil || r.Read == nil {
+		return apis.NewApiError(503, "Current values could not be read.", nil)
+	}
+	values := api.RPCValuesFromProto(r.Read.Values)
+	for k := range values {
+		f := op.Fields[k]
+		if f == nil || f.Type == "password" {
+			return apis.NewBadRequestError("Invalid current-value response.", nil)
+		}
+	}
+	fields := map[string]any{}
+	for k, v := range r.Read.SecretsSet {
+		if f := op.Fields[k]; f != nil && f.Type == "password" {
+			fields[k] = map[string]bool{"is_set": v}
+		}
+	}
+	e.Response.Header().Set("Cache-Control", "no-store")
+	return e.JSON(200, map[string]any{"values": values, "fields": fields})
+}
+func (p *Platform) invokeServiceOperation(e *core.RequestEvent) error {
+	t, err := p.operationTarget(e)
+	if err != nil {
+		return err
+	}
+	body, err := readRPCBody(e)
+	if err != nil {
+		return err
+	}
+	key := e.Request.PathValue("operation")
+	if !api.RPCKey.MatchString(body.RequestKey) {
+		return apis.NewBadRequestError("A valid request_key is required.", nil)
+	}
+	// An accepted retry returns the original run before reading application state.
+	old, _ := e.App.FindFirstRecordByFilter("service_operation_runs", "service={:s} && actor={:a} && request_key={:k}", dbx.Params{"s": t.service.Id, "a": e.Auth.Id, "k": body.RequestKey})
+	if old != nil {
+		if old.GetString("operation") != key {
+			return apis.NewApiError(409, "Request key already used.", nil)
+		}
+		return e.JSON(202, old)
+	}
+	d, err := p.operationDescriptor(e.Request.Context(), t)
+	if err != nil {
+		return err
+	}
+	op := d.Operations[key]
+	if op == nil {
+		return apis.NewNotFoundError("Operation not found.", nil)
+	}
+	if body.DescriptorHash != d.Hash() || body.RuntimeVersion != t.version.Id {
+		return apis.NewApiError(409, "Operations changed. Reopen this form.", nil)
+	}
+	if err = op.ValidateValues(body.Values); err != nil {
+		return apis.NewBadRequestError("Check the operation fields.", map[string]any{"values": err.Error()})
+	}
+	col, err := e.App.FindCollectionByNameOrId("service_operation_runs")
+	if err != nil {
+		return err
+	}
+	run := core.NewRecord(col)
+	event := activityEvent{Namespace: t.service.GetString("namespace"), Source: "api", Action: "service.operation_requested", OperationKey: "service-operation:" + t.service.Id + ":" + e.Auth.Id + ":" + body.RequestKey, ResourceType: "service", ResourceID: t.service.Id, ResourceName: activityLabel(t.service), Result: "accepted", Method: "POST", Route: e.Request.Pattern, HTTPStatus: 202}
+	activityUser(e, &event)
+	err = e.App.RunInTransaction(func(tx core.App) error {
+		for k, v := range map[string]any{"namespace": event.Namespace, "service": t.service.Id, "actor": e.Auth.Id, "operation": key, "request_key": body.RequestKey, "runtime_version": t.version.Id, "cell": t.cell.Id, "descriptor_hash": d.Hash(), "status": "queued", "events": []any{}} {
+			run.Set(k, v)
+		}
+		if err := tx.Save(run); err != nil {
+			return apis.NewApiError(409, "Another operation is active, or this request was already accepted.", nil)
+		}
+		event.RequestID = run.Id
+		event.Details = map[string]any{"operation": key, "execution_id": run.Id, "runtime_version": t.version.Id}
+		if err := writeActivity(tx, event); err != nil {
+			return e.InternalServerError("Could not record operation activity.", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	e.Set("service_operation_accepted", true)
+	// Inputs only live in this short-lived dispatch goroutine, never in the record.
+	go p.executeServiceOperation(t, run.Id, key, body.Values, d.Hash())
+	return e.JSON(202, run)
+}
+func (p *Platform) executeServiceOperation(t *rpcTarget, id, key string, values map[string]any, digest string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	events := []*rv.RPCEvent{}
+	size := 0
+	save := func(status, code string) {
+		r, err := p.app.FindRecordById("service_operation_runs", id)
+		if err != nil {
+			return
+		}
+		r.Set("status", status)
+		r.Set("error_code", code)
+		r.Set("events", events)
+		_ = p.app.Save(r)
+	}
+	save("running", "")
+	res, err := p.callServiceRPC(ctx, t, rv.ServiceRPCMethod_SERVICE_RPC_INVOKE, key, values, digest, func(ev *rv.RPCEvent) {
+		// Never persist literal submitted strings in diagnostics or field errors.
+		safe := &rv.RPCEvent{Type: ev.Type, Success: ev.Success, Code: ev.Code, Fields: map[string]string{}}
+		redact := func(s string) string {
+			for _, v := range values {
+				if text, ok := v.(string); ok && text != "" {
+					s = strings.ReplaceAll(s, text, "[redacted]")
+				}
+			}
+			if len(s) > 4000 {
+				s = s[:4000]
+			}
+			return s
+		}
+		safe.Message = redact(ev.Message)
+		for k, v := range ev.Fields {
+			if _, ok := values[k]; ok {
+				safe.Fields[k] = redact(v)
+			}
+		}
+		safe.Code = redact(safe.Code)
+		if !api.RPCKey.MatchString(safe.Code) {
+			safe.Code = ""
+		}
+		b, _ := json.Marshal(safe)
+		size += len(b)
+		if size < 1<<20 {
+			events = append(events, safe)
+		}
+		save("running", "")
+	})
+	if err != nil || res == nil || res.Event == nil {
+		save("unknown", "execution_interrupted")
+		return
+	}
+	ev := res.Event
+	if ev.Type == "result" && ev.Success {
+		save("succeeded", "")
+	} else if ev.Code == "execution_unknown" {
+		save("unknown", ev.Code)
+	} else {
+		save("failed", "operation_failed")
+	}
+}
+func (p *Platform) listServiceOperationRuns(e *core.RequestEvent) error {
+	s, err := operationService(e)
+	if err != nil {
+		return err
+	}
+	runs, err := e.App.FindRecordsByFilter("service_operation_runs", "service={:s}", "-created", 20, 0, dbx.Params{"s": s.Id})
+	if err != nil {
+		return err
+	}
+	e.Response.Header().Set("Cache-Control", "no-store")
+	return e.JSON(200, map[string]any{"items": runs})
+}
+func (p *Platform) getServiceOperationRun(e *core.RequestEvent) error {
+	s, err := operationService(e)
+	if err != nil {
+		return err
+	}
+	r, err := e.App.FindRecordById("service_operation_runs", e.Request.PathValue("run"))
+	if err != nil || r.GetString("service") != s.Id {
+		return apis.NewNotFoundError("Execution not found.", nil)
+	}
+	e.Response.Header().Set("Cache-Control", "no-store")
+	return e.JSON(http.StatusOK, r)
+}

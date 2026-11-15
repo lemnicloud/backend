@@ -41,6 +41,7 @@ type ModelTier struct {
 }
 
 type ModelRuntime struct {
+	RPC         string `json:"rpc,omitempty"`
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -102,6 +103,7 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	}
 	mr.MinCPU = r.GetFloat("min_cpu")
 	mr.MinMemoryMB = r.GetInt("min_memory_mb")
+	mr.RPC = r.GetString("rpc")
 	mr.Shell = strings.TrimSpace(r.GetString("shell"))
 	mr.EnvReference = r.GetString("env_reference")
 	if r.GetBool("application") {

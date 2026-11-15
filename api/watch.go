@@ -212,6 +212,7 @@ type Runner struct {
 
 // RuntimeVersion is a runtime version this runner's pool should have.
 type RuntimeVersion struct {
+    RPC string `json:"rpc,omitempty"`
 	ID             string          `json:"id"`
 	Runtime        string          `json:"runtime"`
 	Version        int             `json:"version"`

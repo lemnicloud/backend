@@ -17,7 +17,8 @@ type activityOperation struct {
 
 // This registry classifies semantic operations, including read-only POST exclusions.
 var activityServiceActions = map[string]string{
-	"POST deploy": "deployment.requested", "POST branches": "service.branch_created",
+	"POST operations/{operation}/invoke": "service.operation_requested",
+	"POST deploy":                        "deployment.requested", "POST branches": "service.branch_created",
 	"POST build-cache/clear": "service.build_cache_clear_requested", "POST repo/reset": "service.repository_reset_requested",
 	"PUT env": "environment.updated", "POST domains": "domain.created", "PUT domains/{domain}/verification": "domain.verification_updated",
 	"PUT domains/{domain}/redirect": "domain.redirect_updated", "PUT domains/{domain}/certificate": "domain.certificate_updated",
@@ -91,7 +92,7 @@ func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 		}
 		suffix := strings.Join(parts[2:], "/")
 		// Replace only registered child ID slots, never store a concrete URL or query.
-		for _, name := range []string{"domain", "route", "webhook", "secret", "job", "snapshot"} {
+		for _, name := range []string{"domain", "route", "webhook", "secret", "job", "snapshot", "operation"} {
 			if id := e.Request.PathValue(name); id != "" {
 				suffix = strings.ReplaceAll(suffix, id, "{"+name+"}")
 			}
@@ -202,7 +203,7 @@ func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 		}
 	}
 
-	if !op.external && !strings.HasPrefix(path, "collections/") {
+	if !op.external && op.event.Action != "service.operation_requested" && !strings.HasPrefix(path, "collections/") {
 		info, err := e.RequestInfo()
 		if err == nil {
 			fields := []string{}
@@ -234,6 +235,17 @@ func (p *Platform) activityMiddleware(e *core.RequestEvent) error {
 	op := p.activityOperation(e)
 	if op == nil {
 		return e.Next()
+	}
+	// Application mutations run outside the database. Their handler commits the
+	// run and accepted event together before dispatch, rather than buffering work
+	// inside the generic record transaction.
+	if op.event.Action == "service.operation_requested" {
+		err := e.Next()
+		if err != nil && e.Get("service_operation_accepted") != true {
+			op.event.Result, op.event.HTTPStatus, op.event.ErrorCode = activityStatus(err, 0)
+			_ = writeActivity(e.App, op.event)
+		}
+		return err
 	}
 	originalApp := e.App
 	originalResponse := e.Response

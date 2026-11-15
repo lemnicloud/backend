@@ -146,6 +146,9 @@ func validateRuntime(app core.App, r *core.Record) error {
 			return validation.Errors{"required_envs": validation.NewError("validation_invalid", key+"'s default is too long.")}
 		}
 	}
+	if rpc := r.GetString("rpc"); rpc != "" && (!shellPath(rpc) || r.GetBool("base")) {
+		return validation.Errors{"rpc": validation.NewError("validation_invalid", "Use an absolute RPC executable path on a child runtime.")}
+	}
 	if shell := strings.TrimSpace(r.GetString("shell")); shell != "" && !shellPath(shell) {
 		return validation.Errors{"shell": validation.NewError("validation_invalid", "Must be an absolute path, for example /bin/sh.")}
 	}
@@ -343,6 +346,9 @@ func definitionHash(r *core.Record) (string, error) {
 	if user := r.GetString("service_user"); user != "" && user != "svc" {
 		def["service_user"] = user
 	}
+	if rpc := r.GetString("rpc"); rpc != "" {
+		def["rpc"] = rpc
+	}
 	// encoding/json sorts map keys, so this is canonical.
 	b, err := json.Marshal(def)
 	if err != nil {
@@ -392,6 +398,7 @@ func queueRuntimeVersions(app core.App, runtime *core.Record) (int, error) {
 			v.Set("pool", pool)
 			v.Set("version", latest+1)
 			v.Set("definition_hash", hash)
+			v.Set("rpc", runtime.GetString("rpc"))
 			v.Set("status", "queued")
 			v.Set("snapshot", fmt.Sprintf("templates/%s/v%d@ready", runtime.Id, latest+1))
 			if err := txApp.Save(v); err != nil {

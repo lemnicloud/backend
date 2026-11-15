@@ -29,6 +29,7 @@ type Platform struct {
 	cellSeriesSeen map[serviceCellSeries]time.Time
 
 	// Repository checks waiting for a runner's answer. probeRepo runs one; tests replace it.
+	rpcHub    serviceRPCHub
 	gitProbes gitProbes
 	probeRepo gitProbeFunc
 
@@ -89,6 +90,9 @@ func Register(app core.App) *Platform {
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		if err := checkPlatformKey(se.App); err != nil {
+			return err
+		}
+		if err := p.bindServiceOperationRoutes(se); err != nil {
 			return err
 		}
 		p.bindFileRoutes(se)

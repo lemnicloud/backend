@@ -177,6 +177,7 @@ func (s *runnerServer) Connect(stream runnerv1.Runner_ConnectServer) error {
 			runnerv1.Capability_CAPABILITY_DESIRED_STATE,
 			runnerv1.Capability_CAPABILITY_FILES,
 			runnerv1.Capability_CAPABILITY_SHELL,
+			runnerv1.Capability_CAPABILITY_SERVICE_RPC,
 		},
 	}}}); err != nil {
 		return err
@@ -308,6 +309,10 @@ func (s *runnerServer) handleControl(ctx context.Context, sess *controlSession, 
 	}
 	if result := msg.GetFileResult(); result != nil {
 		s.acceptFileResult(runner.Id, result)
+		return nil
+	}
+	if result := msg.GetServiceRpcResponse(); result != nil {
+		s.p.acceptServiceRPC(runner.Id, result)
 		return nil
 	}
 	if result := msg.GetGitProbeResult(); result != nil {

@@ -102,7 +102,7 @@ func runtimeProto(rt api.RuntimeVersion) (*runnerv1.RuntimeVersion, error) {
 		return nil, fmt.Errorf("runtime %s version is out of range", rt.ID)
 	}
 	return &runnerv1.RuntimeVersion{
-		Id: rt.ID, Runtime: rt.Runtime, Version: version, Status: status,
+		Rpc: rt.RPC, Id: rt.ID, Runtime: rt.Runtime, Version: version, Status: status,
 		DefinitionHash: rt.DefinitionHash, Snapshot: rt.Snapshot, BuiltBy: rt.BuiltBy,
 		FreebsdRelease: rt.FreeBSDRelease, HasParent: rt.HasParent, ParentVersion: rt.ParentVersion,
 		ParentSnapshot: rt.ParentSnapshot, ServiceUser: rt.ServiceUser,
