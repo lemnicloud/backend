@@ -187,7 +187,9 @@ func TestRunnerGRPCFilesAndShell(t *testing.T) {
 		}
 
 		// A part streams over Transfer like an upload.
-		go func() { done <- call(http.MethodPut, base+"/uploads/up1/parts/1?path=big.zip", token, strings.NewReader("part-one")) }()
+		go func() {
+			done <- call(http.MethodPut, base+"/uploads/up1/parts/1?path=big.zip", token, strings.NewReader("part-one"))
+		}()
 		part := nextOp(runnerv1.FileOp_FILE_OP_PART)
 		if part.GetUploadId() != "up1" || part.GetPartNumber() != 1 || part.GetDestination() != "" {
 			t.Fatalf("part %+v", part)
