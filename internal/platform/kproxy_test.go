@@ -183,6 +183,19 @@ func TestKproxyEndToEnd(t *testing.T) {
 	app, svc, _ := domainFixture(t)
 	edge := kproxyEdge(t, app)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cookies" {
+			value := func(name string) string {
+				cookie, err := r.Cookie(name)
+				if err != nil {
+					return "missing"
+				}
+				return cookie.Value
+			}
+			http.SetCookie(w, &http.Cookie{Name: "one", Value: "RESPONSE_COOKIE_CANARY", Path: "/", HttpOnly: true})
+			http.SetCookie(w, &http.Cookie{Name: "two", Value: "RESPONSE_COOKIE_CANARY", Path: "/", HttpOnly: true})
+			fmt.Fprintf(w, "fields=%d session=%s test=%s", len(r.Header.Values("Cookie")), value("session"), value("wordpress_test_cookie"))
+			return
+		}
 		if r.URL.Path == "/ws" {
 			conn, err := websocket.Accept(w, r, nil)
 			if err != nil {
@@ -378,6 +391,29 @@ func TestKproxyEndToEnd(t *testing.T) {
 	if res.Header.Get("Strict-Transport-Security") != "max-age=15768000; preload" || res.Header.Get("Alt-Svc") == "" {
 		t.Fatal("HTTPS defaults missing")
 	}
+	cookieBody := "fields=1 session=DO_NOT_LOG_THIS test=WP-Cookie-check"
+	for _, tc := range []struct {
+		name, address string
+		client        *http.Client
+		protocol      int
+	}{{"HTTP/1.1", "http://" + httpAddr, client, 1}, {"HTTP/2", "https://" + tlsAddr, tlsClient, 2}} {
+		req, _ := http.NewRequest("GET", tc.address+"/cookies", nil)
+		req.Host = host
+		req.Header.Add("Cookie", "session=DO_NOT_LOG_THIS")
+		req.Header.Add("Cookie", "wordpress_test_cookie=WP-Cookie-check")
+		response, err := tc.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.ProtoMajor != tc.protocol || string(body) != cookieBody {
+			t.Fatalf("%s split Cookie forwarding: %s", tc.name, body)
+		}
+		if len(response.Header.Values("Set-Cookie")) != 2 {
+			t.Fatalf("%s merged response Set-Cookie fields", tc.name)
+		}
+	}
 	if h3 := os.Getenv("KPROXY_H3_TEST_BINARY"); h3 != "" {
 		ca := filepath.Join(t.TempDir(), "ca.pem")
 		os.WriteFile(ca, []byte(chain), 0600)
@@ -388,6 +424,10 @@ func TestKproxyEndToEnd(t *testing.T) {
 		output, err = exec.Command(h3, tlsAddr, host, "/.well-known/acme-challenge/test-acme-token", ca).CombinedOutput()
 		if err != nil || string(output) != "test-acme-token.thumbprint" {
 			t.Fatalf("HTTP/3 gRPC challenge: %s %v", output, err)
+		}
+		output, err = exec.Command(h3, tlsAddr, host, "/cookies", ca, "session=DO_NOT_LOG_THIS", "wordpress_test_cookie=WP-Cookie-check").CombinedOutput()
+		if err != nil || string(output) != cookieBody {
+			t.Fatalf("HTTP/3 split Cookie forwarding: %s %v", output, err)
 		}
 	}
 	mustCreate(t, app, "service_routes", map[string]any{"namespace": ns.Id, "service": svc.Id, "target": svc.Id, "path": "/api", "strip_path": true})
@@ -466,7 +506,7 @@ func TestKproxyEndToEnd(t *testing.T) {
 	}
 	time.Sleep(100 * time.Millisecond)
 	raw, _ := os.ReadFile(log.Name())
-	if strings.Contains(string(raw), "DO_NOT_LOG_THIS") {
+	if strings.Contains(string(raw), "DO_NOT_LOG_THIS") || strings.Contains(string(raw), "RESPONSE_COOKIE_CANARY") {
 		t.Fatal("cookie leaked into access log")
 	}
 	found, foundHTTP2 := false, false
@@ -478,10 +518,11 @@ func TestKproxyEndToEnd(t *testing.T) {
 				t.Fatal("tenant ID must be a string")
 			}
 			if request, ok := record["request"].(map[string]any); ok && request["proto"] == "HTTP/2.0" {
-				if request["uri"] != "/h2-check?key=value" {
+				if request["uri"] == "/h2-check?key=value" {
+					foundHTTP2 = true
+				} else if request["uri"] != "/cookies" {
 					t.Fatalf("HTTP/2 log must use path and query: %v", request["uri"])
 				}
-				foundHTTP2 = true
 			}
 		}
 	}
