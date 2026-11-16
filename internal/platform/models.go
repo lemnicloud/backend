@@ -44,6 +44,7 @@ type ModelRuntime struct {
 	RPC         string `json:"rpc,omitempty"`
 	ID          string `json:"id"`
 	Name        string `json:"name"`
+	Slug        string `json:"slug"`
 	Description string `json:"description"`
 	Icon        string `json:"icon"` // URL path of the uploaded icon, or "" for the console's default
 	// A typical entrypoint on this runtime, for the Entrypoint input's placeholder.
@@ -77,12 +78,14 @@ type ModelRuntime struct {
 	RequiredMountPath string `json:"required_mount_path,omitempty"`
 	// A link to the runtime's own documentation of its environment variables.
 	EnvReference string `json:"env_reference,omitempty"`
+	// Advisory needs for the new-service form. Creation still succeeds without them.
+	Requirements *RuntimeRequirements `json:"requirements,omitempty"`
 }
 
 // modelRuntime is a runtime as users see it: its display name (or name), description and icon.
 func modelRuntime(r *core.Record) ModelRuntime {
 	mr := ModelRuntime{
-		ID: r.Id, Name: r.GetString("display_name"), Description: r.GetString("description"), ExampleEntrypoint: r.GetString("example_entrypoint"),
+		ID: r.Id, Slug: r.GetString("name"), Name: r.GetString("display_name"), Description: r.GetString("description"), ExampleEntrypoint: r.GetString("example_entrypoint"),
 		ExampleSourceFilename: r.GetString("example_source_filename"), ExampleSourceCode: r.GetString("example_source_code"), ExampleBuildScript: r.GetString("example_build_script"),
 		ExampleBuildScriptPrefill: r.GetBool("example_build_script_prefill"),
 		ExampleEntrypointEditor:   r.GetString("example_entrypoint_editor"),
@@ -103,6 +106,9 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	}
 	mr.MinCPU = r.GetFloat("min_cpu")
 	mr.MinMemoryMB = r.GetInt("min_memory_mb")
+	if requirements, err := parseRuntimeRequirements(r.GetString("requirements")); err == nil && requirementActive(requirements) {
+		mr.Requirements = requirements
+	}
 	mr.RPC = r.GetString("rpc")
 	mr.Shell = strings.TrimSpace(r.GetString("shell"))
 	mr.EnvReference = r.GetString("env_reference")

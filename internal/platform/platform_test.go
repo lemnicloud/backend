@@ -277,6 +277,34 @@ func TestRuntimeVersionsQueueOnDefinitionChange(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	rt.Set("requirements", map[string]any{"private_network": true, "services": []any{map[string]any{"runtime": "mariadb"}}})
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	if rt.GetString("definition_hash") != hash || len(versions()) != 1 {
+		t.Error("changing requirements changed the definition or queued a build")
+	}
+	for _, bad := range []string{
+		`{"private_network": true, "services": [{"runtime": "mariadb", "port": 3306}]}`,
+		`{"services": [{"runtime": "mariadb"}]}`,
+		`{"private_network": true, "services": [{"runtime": ""}]}`,
+		`{"private_network": true, "services": [{"runtime": "mariadb"}, {"runtime": "mariadb"}]}`,
+		`{"private_network": true, "note": "x"}`,
+		`[]`,
+	} {
+		rt.Set("requirements", bad)
+		if err := app.Save(rt); err == nil {
+			t.Errorf("accepted requirements %s", bad)
+		}
+	}
+	rt.Set("requirements", map[string]any{"private_network": false, "services": []any{}})
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	if !fieldBlank(rt, "requirements") {
+		t.Fatalf("inactive requirements stored as %s", rt.GetString("requirements"))
+	}
+
 	rt.Set("packages", []string{"ca_root_nss"})
 	if err := app.Save(rt); err != nil {
 		t.Fatal(err)

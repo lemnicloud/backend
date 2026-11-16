@@ -42,7 +42,21 @@ const (
 	requiredEnvDescriptionMax = 200
 	// An environment value is at most this long, so a default has to fit in one.
 	requiredEnvDefaultMax = 65536
+	// Enough for an application that needs a couple of companion services.
+	runtimeRequirementMax = 8
 )
+
+// RuntimeRequirements is advisory metadata for the new-service form. The API does not
+// enforce it when a service is created or deployed.
+type RuntimeRequirements struct {
+	PrivateNetwork bool                        `json:"private_network,omitempty"`
+	Services       []RuntimeRequirementService `json:"services,omitempty"`
+}
+
+// RuntimeRequirementService names a runtime that should already be on the chosen network.
+type RuntimeRequirementService struct {
+	Runtime string `json:"runtime"`
+}
 
 var (
 	freebsdReleasePattern = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
@@ -151,6 +165,13 @@ func validateRuntime(app core.App, r *core.Record) error {
 			return validation.Errors{"required_envs": validation.NewError("validation_invalid", key+"'s default is too long.")}
 		}
 	}
+	requirements, err := parseRuntimeRequirements(r.GetString("requirements"))
+	if err != nil || !runtimeRequirementsValid(requirements) {
+		return validation.Errors{"requirements": validation.NewError("validation_invalid", "Must be an object with private_network and optional services. Each service names one runtime. Service requirements need a private network.")}
+	}
+	if !requirementActive(requirements) && !fieldBlank(r, "requirements") {
+		r.Set("requirements", nil)
+	}
 	if rpc := r.GetString("rpc"); rpc != "" && (!shellPath(rpc) || r.GetBool("base")) {
 		return validation.Errors{"rpc": validation.NewError("validation_invalid", "Use an absolute RPC executable path on a child runtime.")}
 	}
@@ -255,7 +276,7 @@ func validateRuntimeKind(app core.App, r *core.Record) error {
 // baseExtraField is the first field a base is not allowed to set.
 func baseExtraField(r *core.Record) string {
 	for _, f := range []string{
-		"setup_commands", "smoke_tests", "envs", "required_envs",
+		"setup_commands", "smoke_tests", "envs", "required_envs", "requirements",
 	} {
 		if !fieldBlank(r, f) {
 			return f
@@ -301,6 +322,49 @@ func baseExtraField(r *core.Record) string {
 func fieldBlank(r *core.Record, name string) bool {
 	raw := strings.TrimSpace(r.GetString(name))
 	return raw == "" || raw == "null" || raw == "[]" || raw == "{}"
+}
+
+func requirementActive(req *RuntimeRequirements) bool {
+	return req != nil && (req.PrivateNetwork || len(req.Services) > 0)
+}
+
+func runtimeRequirementsValid(req *RuntimeRequirements) bool {
+	if req == nil {
+		return true
+	}
+	if len(req.Services) > runtimeRequirementMax {
+		return false
+	}
+	if len(req.Services) > 0 && !req.PrivateNetwork {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, svc := range req.Services {
+		if svc.Runtime == "" || !api.RPCServiceRuntimeValid(svc.Runtime) || seen[svc.Runtime] {
+			return false
+		}
+		seen[svc.Runtime] = true
+	}
+	return true
+}
+
+// parseRuntimeRequirements reads a runtime's requirements. An empty field means none.
+// Unknown keys are refused, so a typo is not silently ignored.
+func parseRuntimeRequirements(raw string) (*RuntimeRequirements, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var out RuntimeRequirements
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return nil, fmt.Errorf("trailing data")
+	}
+	return &out, nil
 }
 
 // parseRequiredEnvs reads a runtime's required_envs. An empty field means none.

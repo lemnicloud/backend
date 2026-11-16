@@ -95,6 +95,11 @@ func TestRuntimeInheritance(t *testing.T) {
 	if err := app.Save(base); err == nil || !strings.Contains(err.Error(), "Leave this empty") {
 		t.Fatalf("base accepted setup commands: %v", err)
 	}
+	base, _ = app.FindRecordById("runtimes", base.Id)
+	base.Set("requirements", map[string]any{"private_network": true, "services": []any{map[string]any{"runtime": "mariadb"}}})
+	if err := app.Save(base); err == nil || !strings.Contains(err.Error(), "Leave this empty") {
+		t.Fatalf("base accepted requirements: %v", err)
+	}
 	mustCreate(t, app, "runtimes", map[string]any{
 		"name": "basefiles", "base": true, "freebsd_release": "15.1",
 		"base_packages": []string{"FreeBSD-set-minimal-jail"},
