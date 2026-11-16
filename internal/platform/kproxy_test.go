@@ -202,6 +202,12 @@ func TestKproxyEndToEnd(t *testing.T) {
 			w.Write(body)
 			return
 		}
+		if r.URL.Path == "/security-upstream-forbidden" {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(403)
+			io.WriteString(w, "application-forbidden")
+			return
+		}
 		if r.URL.Path == "/cookies" {
 			value := func(name string) string {
 				cookie, err := r.Cookie(name)
@@ -566,6 +572,36 @@ func TestKproxyEndToEnd(t *testing.T) {
 		}
 	}
 	waitStatus("/security-block", 403)
+	assertForbiddenPage := func(address, method, path string, client *http.Client) {
+		t.Helper()
+		req, _ := http.NewRequest(method, address+path, nil)
+		req.Host = host
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != 403 || response.Header.Get("Content-Type") != "text/html; charset=utf-8" || response.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("security forbidden response: status=%d headers=%v error=%v", response.StatusCode, response.Header, err)
+		}
+		if method == "HEAD" {
+			if len(body) != 0 || response.ContentLength <= 0 {
+				t.Fatal("forbidden HEAD response must advertise page length without a body")
+			}
+		} else if !strings.Contains(string(body), "<h1>This request was blocked.</h1>") || !strings.Contains(string(body), "<footer>angelcloud</footer>") {
+			t.Fatal("branded forbidden page missing")
+		}
+	}
+	assertForbiddenPage("http://"+httpAddr, "GET", "/security-block", client)
+	assertForbiddenPage("https://"+tlsAddr, "GET", "/security-block", tlsClient)
+	assertForbiddenPage("https://"+tlsAddr, "HEAD", "/security-block", tlsClient)
+	res = request("/security-upstream-forbidden", host)
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 403 || string(body) != "application-forbidden" || res.Header.Get("Content-Type") != "text/plain" {
+		t.Fatal("application forbidden response was replaced")
+	}
 	for _, tc := range []struct {
 		name, address string
 		client        *http.Client
@@ -662,6 +698,7 @@ func TestKproxyEndToEnd(t *testing.T) {
 	}
 	ipBanned.Store(true)
 	waitStatus("/", 403)
+	assertForbiddenPage("http://"+httpAddr, "GET", "/", client)
 	res = request("/.well-known/acme-challenge/test-acme-token", host)
 	res.Body.Close()
 	if res.StatusCode != 200 {
