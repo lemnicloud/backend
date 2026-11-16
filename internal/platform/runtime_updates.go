@@ -63,6 +63,22 @@ func (p *Platform) bindRuntimeUpdates() {
 }
 
 func reconcileRuntimeUpdates(app core.App) error {
+	// Recover missed runner reports before active deployments block either an
+	// individual service or the global automatic-upgrade concurrency limit.
+	open, err := app.FindRecordsByFilter("deployments", "status = 'checking_out' || status = 'rolling_out'", "", 0, 0)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, dep := range open {
+		id := dep.GetString("service")
+		if !seen[id] {
+			seen[id] = true
+			if err := updateDeployments(app, id); err != nil {
+				return err
+			}
+		}
+	}
 	services, err := app.FindRecordsByFilter("services", "stay_current = true && desired_state = 'running' && cell_count > 0 && release != ''", "updated,id", 0, 0)
 	if err != nil {
 		return err

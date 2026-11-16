@@ -719,9 +719,16 @@ func updateDeployments(app core.App, serviceID string) error {
 	if err != nil {
 		return nil
 	}
+	current, _ := app.FindRecordById("releases", svc.GetString("release"))
 	for _, dep := range deps {
 		rel, err := app.FindRecordById("releases", dep.GetString("release"))
 		if err != nil {
+			continue
+		}
+		// A newer activated release supersedes every deployment kind, including
+		// manual deploys and environment changes still checking out or rolling out.
+		if current != nil && current.Id != rel.Id && current.GetInt("version") > rel.GetInt("version") {
+			finishDeployment(app, dep, "failed", "Deployment superseded by a newer active release")
 			continue
 		}
 		switch {
