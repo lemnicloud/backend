@@ -22,11 +22,12 @@ const (
 )
 
 type WatchRequest struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	EdgeId          string                 `protobuf:"bytes,1,opt,name=edge_id,json=edgeId,proto3" json:"edge_id,omitempty"`
-	ProtocolVersion uint32                 `protobuf:"varint,2,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	EdgeId              string                 `protobuf:"bytes,1,opt,name=edge_id,json=edgeId,proto3" json:"edge_id,omitempty"`
+	ProtocolVersion     uint32                 `protobuf:"varint,2,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
+	TrafficCapabilities []string               `protobuf:"bytes,3,rep,name=traffic_capabilities,json=trafficCapabilities,proto3" json:"traffic_capabilities,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *WatchRequest) Reset() {
@@ -71,6 +72,13 @@ func (x *WatchRequest) GetProtocolVersion() uint32 {
 		return x.ProtocolVersion
 	}
 	return 0
+}
+
+func (x *WatchRequest) GetTrafficCapabilities() []string {
+	if x != nil {
+		return x.TrafficCapabilities
+	}
+	return nil
 }
 
 type ReportRequest struct {
@@ -461,6 +469,7 @@ type Route struct {
 	HttpsOnly      bool                   `protobuf:"varint,8,opt,name=https_only,json=httpsOnly,proto3" json:"https_only,omitempty"`
 	ResponseBody   string                 `protobuf:"bytes,9,opt,name=response_body,json=responseBody,proto3" json:"response_body,omitempty"`
 	ResponseStatus uint32                 `protobuf:"varint,10,opt,name=response_status,json=responseStatus,proto3" json:"response_status,omitempty"`
+	Traffic        *TrafficPolicy         `protobuf:"bytes,11,opt,name=traffic,proto3" json:"traffic,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -563,6 +572,13 @@ func (x *Route) GetResponseStatus() uint32 {
 		return x.ResponseStatus
 	}
 	return 0
+}
+
+func (x *Route) GetTraffic() *TrafficPolicy {
+	if x != nil {
+		return x.Traffic
+	}
+	return nil
 }
 
 type Certificate struct {
@@ -953,14 +969,100 @@ func (x *StorageListResponse) GetLogsAccountId() string {
 	return ""
 }
 
+// Service HTTP policy. Credentials/endpoints stay in the edge environment.
+type TrafficPolicy struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	CrowdsecIp     bool                   `protobuf:"varint,1,opt,name=crowdsec_ip,json=crowdsecIp,proto3" json:"crowdsec_ip,omitempty"`
+	Appsec         bool                   `protobuf:"varint,2,opt,name=appsec,proto3" json:"appsec,omitempty"`
+	BodyLimitBytes uint32                 `protobuf:"varint,3,opt,name=body_limit_bytes,json=bodyLimitBytes,proto3" json:"body_limit_bytes,omitempty"`
+	TimeoutMs      uint32                 `protobuf:"varint,4,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	FailureAction  string                 `protobuf:"bytes,5,opt,name=failure_action,json=failureAction,proto3" json:"failure_action,omitempty"`
+	OversizeAction string                 `protobuf:"bytes,6,opt,name=oversize_action,json=oversizeAction,proto3" json:"oversize_action,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *TrafficPolicy) Reset() {
+	*x = TrafficPolicy{}
+	mi := &file_api_edge_v1_edge_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TrafficPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TrafficPolicy) ProtoMessage() {}
+
+func (x *TrafficPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_api_edge_v1_edge_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TrafficPolicy.ProtoReflect.Descriptor instead.
+func (*TrafficPolicy) Descriptor() ([]byte, []int) {
+	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *TrafficPolicy) GetCrowdsecIp() bool {
+	if x != nil {
+		return x.CrowdsecIp
+	}
+	return false
+}
+
+func (x *TrafficPolicy) GetAppsec() bool {
+	if x != nil {
+		return x.Appsec
+	}
+	return false
+}
+
+func (x *TrafficPolicy) GetBodyLimitBytes() uint32 {
+	if x != nil {
+		return x.BodyLimitBytes
+	}
+	return 0
+}
+
+func (x *TrafficPolicy) GetTimeoutMs() uint32 {
+	if x != nil {
+		return x.TimeoutMs
+	}
+	return 0
+}
+
+func (x *TrafficPolicy) GetFailureAction() string {
+	if x != nil {
+		return x.FailureAction
+	}
+	return ""
+}
+
+func (x *TrafficPolicy) GetOversizeAction() string {
+	if x != nil {
+		return x.OversizeAction
+	}
+	return ""
+}
+
 var File_api_edge_v1_edge_proto protoreflect.FileDescriptor
 
 const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\n" +
-	"\x16api/edge/v1/edge.proto\x12\x12angelcloud.edge.v1\"R\n" +
+	"\x16api/edge/v1/edge.proto\x12\x12angelcloud.edge.v1\"\x85\x01\n" +
 	"\fWatchRequest\x12\x17\n" +
 	"\aedge_id\x18\x01 \x01(\tR\x06edgeId\x12)\n" +
-	"\x10protocol_version\x18\x02 \x01(\rR\x0fprotocolVersion\"Z\n" +
+	"\x10protocol_version\x18\x02 \x01(\rR\x0fprotocolVersion\x121\n" +
+	"\x14traffic_capabilities\x18\x03 \x03(\tR\x13trafficCapabilities\"Z\n" +
 	"\rReportRequest\x12\x17\n" +
 	"\aedge_id\x18\x01 \x01(\tR\x06edgeId\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\tR\brevision\x12\x14\n" +
@@ -988,7 +1090,7 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\n" +
 	"service_id\x18\x02 \x01(\tR\tserviceId\x12!\n" +
 	"\fservice_name\x18\x03 \x01(\tR\vserviceName\x12&\n" +
-	"\x0flogs_account_id\x18\x04 \x01(\tR\rlogsAccountId\"\xd0\x02\n" +
+	"\x0flogs_account_id\x18\x04 \x01(\tR\rlogsAccountId\"\x8d\x03\n" +
 	"\x05Route\x12\x14\n" +
 	"\x05hosts\x18\x01 \x03(\tR\x05hosts\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x14\n" +
@@ -1002,7 +1104,8 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"https_only\x18\b \x01(\bR\thttpsOnly\x12#\n" +
 	"\rresponse_body\x18\t \x01(\tR\fresponseBody\x12'\n" +
 	"\x0fresponse_status\x18\n" +
-	" \x01(\rR\x0eresponseStatus\"t\n" +
+	" \x01(\rR\x0eresponseStatus\x12;\n" +
+	"\atraffic\x18\v \x01(\v2!.angelcloud.edge.v1.TrafficPolicyR\atraffic\"t\n" +
 	"\vCertificate\x12\x14\n" +
 	"\x05names\x18\x01 \x03(\tR\x05names\x12'\n" +
 	"\x0fcertificate_pem\x18\x02 \x01(\tR\x0ecertificatePem\x12&\n" +
@@ -1036,7 +1139,16 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12;\n" +
 	"\abuckets\x18\x03 \x03(\v2!.angelcloud.edge.v1.StorageBucketR\abuckets\x12!\n" +
 	"\fnamespace_id\x18\x04 \x01(\tR\vnamespaceId\x12&\n" +
-	"\x0flogs_account_id\x18\x05 \x01(\tR\rlogsAccountId2\xf2\x02\n" +
+	"\x0flogs_account_id\x18\x05 \x01(\tR\rlogsAccountId\"\xe1\x01\n" +
+	"\rTrafficPolicy\x12\x1f\n" +
+	"\vcrowdsec_ip\x18\x01 \x01(\bR\n" +
+	"crowdsecIp\x12\x16\n" +
+	"\x06appsec\x18\x02 \x01(\bR\x06appsec\x12(\n" +
+	"\x10body_limit_bytes\x18\x03 \x01(\rR\x0ebodyLimitBytes\x12\x1d\n" +
+	"\n" +
+	"timeout_ms\x18\x04 \x01(\rR\ttimeoutMs\x12%\n" +
+	"\x0efailure_action\x18\x05 \x01(\tR\rfailureAction\x12'\n" +
+	"\x0foversize_action\x18\x06 \x01(\tR\x0eoversizeAction2\xf2\x02\n" +
 	"\x04Edge\x12I\n" +
 	"\x05Watch\x12 .angelcloud.edge.v1.WatchRequest\x1a\x1c.angelcloud.edge.v1.Snapshot0\x01\x12O\n" +
 	"\x06Report\x12!.angelcloud.edge.v1.ReportRequest\x1a\".angelcloud.edge.v1.ReportResponse\x12g\n" +
@@ -1055,7 +1167,7 @@ func file_api_edge_v1_edge_proto_rawDescGZIP() []byte {
 	return file_api_edge_v1_edge_proto_rawDescData
 }
 
-var file_api_edge_v1_edge_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_api_edge_v1_edge_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_api_edge_v1_edge_proto_goTypes = []any{
 	(*WatchRequest)(nil),          // 0: angelcloud.edge.v1.WatchRequest
 	(*ReportRequest)(nil),         // 1: angelcloud.edge.v1.ReportRequest
@@ -1070,27 +1182,29 @@ var file_api_edge_v1_edge_proto_goTypes = []any{
 	(*StorageListHeader)(nil),     // 10: angelcloud.edge.v1.StorageListHeader
 	(*StorageListRequest)(nil),    // 11: angelcloud.edge.v1.StorageListRequest
 	(*StorageListResponse)(nil),   // 12: angelcloud.edge.v1.StorageListResponse
+	(*TrafficPolicy)(nil),         // 13: angelcloud.edge.v1.TrafficPolicy
 }
 var file_api_edge_v1_edge_proto_depIdxs = []int32{
 	7,  // 0: angelcloud.edge.v1.Snapshot.routes:type_name -> angelcloud.edge.v1.Route
 	8,  // 1: angelcloud.edge.v1.Snapshot.certificates:type_name -> angelcloud.edge.v1.Certificate
 	9,  // 2: angelcloud.edge.v1.Snapshot.storage_buckets:type_name -> angelcloud.edge.v1.StorageBucket
 	6,  // 3: angelcloud.edge.v1.Route.identity:type_name -> angelcloud.edge.v1.Identity
-	10, // 4: angelcloud.edge.v1.StorageListRequest.headers:type_name -> angelcloud.edge.v1.StorageListHeader
-	9,  // 5: angelcloud.edge.v1.StorageListResponse.buckets:type_name -> angelcloud.edge.v1.StorageBucket
-	0,  // 6: angelcloud.edge.v1.Edge.Watch:input_type -> angelcloud.edge.v1.WatchRequest
-	1,  // 7: angelcloud.edge.v1.Edge.Report:input_type -> angelcloud.edge.v1.ReportRequest
-	3,  // 8: angelcloud.edge.v1.Edge.GetACMEChallenge:input_type -> angelcloud.edge.v1.ACMEChallengeRequest
-	11, // 9: angelcloud.edge.v1.Edge.ListStorageBuckets:input_type -> angelcloud.edge.v1.StorageListRequest
-	5,  // 10: angelcloud.edge.v1.Edge.Watch:output_type -> angelcloud.edge.v1.Snapshot
-	2,  // 11: angelcloud.edge.v1.Edge.Report:output_type -> angelcloud.edge.v1.ReportResponse
-	4,  // 12: angelcloud.edge.v1.Edge.GetACMEChallenge:output_type -> angelcloud.edge.v1.ACMEChallengeResponse
-	12, // 13: angelcloud.edge.v1.Edge.ListStorageBuckets:output_type -> angelcloud.edge.v1.StorageListResponse
-	10, // [10:14] is the sub-list for method output_type
-	6,  // [6:10] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	13, // 4: angelcloud.edge.v1.Route.traffic:type_name -> angelcloud.edge.v1.TrafficPolicy
+	10, // 5: angelcloud.edge.v1.StorageListRequest.headers:type_name -> angelcloud.edge.v1.StorageListHeader
+	9,  // 6: angelcloud.edge.v1.StorageListResponse.buckets:type_name -> angelcloud.edge.v1.StorageBucket
+	0,  // 7: angelcloud.edge.v1.Edge.Watch:input_type -> angelcloud.edge.v1.WatchRequest
+	1,  // 8: angelcloud.edge.v1.Edge.Report:input_type -> angelcloud.edge.v1.ReportRequest
+	3,  // 9: angelcloud.edge.v1.Edge.GetACMEChallenge:input_type -> angelcloud.edge.v1.ACMEChallengeRequest
+	11, // 10: angelcloud.edge.v1.Edge.ListStorageBuckets:input_type -> angelcloud.edge.v1.StorageListRequest
+	5,  // 11: angelcloud.edge.v1.Edge.Watch:output_type -> angelcloud.edge.v1.Snapshot
+	2,  // 12: angelcloud.edge.v1.Edge.Report:output_type -> angelcloud.edge.v1.ReportResponse
+	4,  // 13: angelcloud.edge.v1.Edge.GetACMEChallenge:output_type -> angelcloud.edge.v1.ACMEChallengeResponse
+	12, // 14: angelcloud.edge.v1.Edge.ListStorageBuckets:output_type -> angelcloud.edge.v1.StorageListResponse
+	11, // [11:15] is the sub-list for method output_type
+	7,  // [7:11] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_api_edge_v1_edge_proto_init() }
@@ -1104,7 +1218,7 @@ func file_api_edge_v1_edge_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_edge_v1_edge_proto_rawDesc), len(file_api_edge_v1_edge_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

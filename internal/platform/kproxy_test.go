@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -19,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -183,6 +185,23 @@ func TestKproxyEndToEnd(t *testing.T) {
 	app, svc, _ := domainFixture(t)
 	edge := kproxyEdge(t, app)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/security-echo" {
+			for key := range r.Header {
+				if strings.HasPrefix(strings.ToLower(key), "x-crowdsec-") {
+					w.WriteHeader(500)
+					return
+				}
+			}
+			body, err := io.ReadAll(r.Body)
+			w.Header().Set("X-Received-Bytes", fmt.Sprint(len(body)))
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+			if err != nil {
+				w.WriteHeader(500)
+			}
+			w.Write(body)
+			return
+		}
 		if r.URL.Path == "/cookies" {
 			value := func(name string) string {
 				cookie, err := r.Cookie(name)
@@ -256,8 +275,39 @@ func TestKproxyEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.Close()
+	var ipBanned atomic.Bool
+	lapi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "bouncer-key-canary" {
+			w.WriteHeader(401)
+			return
+		}
+		if ipBanned.Load() {
+			io.WriteString(w, `{"new":[{"id":1,"scope":"Ip","value":"127.0.0.1","type":"ban","duration":"1h"}]}`)
+		} else {
+			io.WriteString(w, `{"deleted":[{"id":1}]}`)
+		}
+	}))
+	defer lapi.Close()
+	appsec := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Crowdsec-Appsec-Api-Key") != "bouncer-key-canary" || r.Header.Get("X-Crowdsec-Appsec-Ip") != "127.0.0.1" || r.Header.Get("X-Crowdsec-Appsec-Host") != host {
+			w.WriteHeader(401)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(r.Header.Get("X-Crowdsec-Appsec-Uri"), "/security-error") {
+			w.WriteHeader(500)
+			return
+		}
+		if strings.Contains(r.Header.Get("X-Crowdsec-Appsec-Uri"), "/security-block") || bytes.Contains(body, []byte("attack_canary")) {
+			w.WriteHeader(403)
+			io.WriteString(w, `{"action":"ban","http_status":403}`)
+			return
+		}
+		io.WriteString(w, `{"action":"allow"}`)
+	}))
+	defer appsec.Close()
 	cmd := exec.Command(binary, "--backend", "http://"+listener.Addr().String(), "--edge-id", edge.Id, "--http", httpAddr, "--https", tlsAddr, "--quic", tlsAddr, "--bridge", bridgeAddr, "--admin", adminAddr)
-	cmd.Env = append(os.Environ(), "KPROXY_TOKEN="+strings.Repeat("test-token-", 4))
+	cmd.Env = append(os.Environ(), "KPROXY_TOKEN="+strings.Repeat("test-token-", 4), "KPROXY_CROWDSEC_KEY=bouncer-key-canary", "KPROXY_CROWDSEC_LAPI="+lapi.URL, "KPROXY_CROWDSEC_APPSEC="+appsec.URL, "KPROXY_CROWDSEC_POLL_SECONDS=1")
 	cmd.Stdout = log
 	cmd.Stderr = log
 	if err = cmd.Start(); err != nil {
@@ -492,6 +542,137 @@ func TestKproxyEndToEnd(t *testing.T) {
 	if res.StatusCode != 405 || res.Header.Get("Allow") != "GET" {
 		t.Fatal("challenge method policy missing")
 	}
+	// Enable native service policy without redeploying the service.
+	ipProfile, _ := app.FindFirstRecordByData("edge_configs", "kind", "crowdsec_ip")
+	wafProfile, _ := app.FindFirstRecordByData("edge_configs", "kind", "appsec")
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("edge_configs", []string{ipProfile.Id, wafProfile.Id})
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus := func(path string, status int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			res := request(path, host)
+			res.Body.Close()
+			if res.StatusCode == status {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s status=%d expected=%d", path, res.StatusCode, status)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	waitStatus("/security-block", 403)
+	for _, tc := range []struct {
+		name, address string
+		client        *http.Client
+	}{{"HTTP/1", "http://" + httpAddr, client}, {"HTTP/2", "https://" + tlsAddr, tlsClient}} {
+		for _, payload := range []string{"exact=bytes&test=%00", strings.Repeat("x", 65536), "attack_canary"} {
+			req, _ := http.NewRequest("POST", tc.address+"/security-echo", strings.NewReader(payload))
+			req.Host = host
+			req.Header.Set("X-Crowdsec-Appsec-Api-Key", "spoofed-security-canary")
+			req.Header.Set("X-Crowdsec-Appsec-Ip", "6.6.6.6")
+			if strings.HasPrefix(payload, "exact=") {
+				req.Header.Set("Expect", "100-continue")
+			}
+			response, err := tc.client.Do(req)
+			if err != nil {
+				t.Fatal(tc.name, err)
+			}
+			body, _ := io.ReadAll(response.Body)
+			response.Body.Close()
+			if payload == "attack_canary" {
+				if response.StatusCode != 403 {
+					t.Fatal("body attack reached upstream")
+				}
+			} else if response.StatusCode != 200 || string(body) != payload {
+				t.Fatalf("%s replay corrupted: status=%d bytes=%d expected=%d headers=%v", tc.name, response.StatusCode, len(body), len(payload), response.Header)
+			}
+		}
+		req, _ := http.NewRequest("POST", tc.address+"/security-echo", strings.NewReader(strings.Repeat("x", 65537)))
+		req.Host = host
+		response, err := tc.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != 413 {
+			t.Fatal("oversize body accepted")
+		}
+	}
+	if h3 := os.Getenv("KPROXY_H3_TEST_BINARY"); h3 != "" {
+		ca := filepath.Join(t.TempDir(), "security-ca.pem")
+		os.WriteFile(ca, []byte(chain), 0600)
+		output, err := exec.Command(h3, tlsAddr, host, "/security-echo", ca, "--body", "exact=quic-body").CombinedOutput()
+		if err != nil || string(output) != "exact=quic-body" {
+			t.Fatalf("HTTP/3 security replay: %s %v", output, err)
+		}
+		output, err = exec.Command(h3, tlsAddr, host, "/security-block", ca).CombinedOutput()
+		if err == nil || !strings.Contains(string(output), "403") {
+			t.Fatalf("HTTP/3 AppSec ban: %s %v", output, err)
+		}
+	}
+	streamed, _ := http.NewRequest("POST", "http://"+httpAddr+"/security-echo", io.NopCloser(strings.NewReader("chunked")))
+	streamed.Host = host
+	res, err = client.Do(streamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 413 {
+		t.Fatal("unknown-length body bypassed reject policy")
+	}
+	// Fail open is explicit; strict profiles fail closed on AppSec errors.
+	waitStatus("/security-error", 200)
+	wafProfile.Set("config", map[string]any{"failure_action": "block", "oversize_action": "headers_only"})
+	if err := app.Save(wafProfile); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus("/security-error", 503)
+	large := strings.Repeat("y", 70000)
+	reqLarge, _ := http.NewRequest("POST", "http://"+httpAddr+"/security-echo", strings.NewReader(large))
+	reqLarge.Host = host
+	res, err = client.Do(reqLarge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeBody, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || string(largeBody) != large {
+		t.Fatal("headers-only upload changed body")
+	}
+	for _, tc := range []struct {
+		address string
+		client  *http.Client
+	}{{"http://" + httpAddr, client}, {"https://" + tlsAddr, tlsClient}} {
+		streamed, _ := http.NewRequest("POST", tc.address+"/security-echo", io.NopCloser(strings.NewReader(large)))
+		streamed.Host = host
+		response, err := tc.client.Do(streamed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.StatusCode != 200 || string(body) != large {
+			t.Fatal("headers-only streaming upload changed body")
+		}
+	}
+	ipBanned.Store(true)
+	waitStatus("/", 403)
+	res = request("/.well-known/acme-challenge/test-acme-token", host)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatal("service IP ban blocked ACME")
+	}
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("edge_configs", []string{})
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus("/", 200)
 	// A stopped backend must not interrupt a proxy with a valid in-memory snapshot.
 	server.Stop()
 	res = request("/", host)
@@ -506,7 +687,7 @@ func TestKproxyEndToEnd(t *testing.T) {
 	}
 	time.Sleep(100 * time.Millisecond)
 	raw, _ := os.ReadFile(log.Name())
-	if strings.Contains(string(raw), "DO_NOT_LOG_THIS") || strings.Contains(string(raw), "RESPONSE_COOKIE_CANARY") {
+	if strings.Contains(string(raw), "DO_NOT_LOG_THIS") || strings.Contains(string(raw), "RESPONSE_COOKIE_CANARY") || strings.Contains(string(raw), "bouncer-key-canary") || strings.Contains(string(raw), "spoofed-security-canary") || strings.Contains(string(raw), "attack_canary") {
 		t.Fatal("cookie leaked into access log")
 	}
 	found, foundHTTP2 := false, false
@@ -520,7 +701,7 @@ func TestKproxyEndToEnd(t *testing.T) {
 			if request, ok := record["request"].(map[string]any); ok && request["proto"] == "HTTP/2.0" {
 				if request["uri"] == "/h2-check?key=value" {
 					foundHTTP2 = true
-				} else if request["uri"] != "/cookies" {
+				} else if request["uri"] != "/cookies" && !strings.HasPrefix(fmt.Sprint(request["uri"]), "/security-") {
 					t.Fatalf("HTTP/2 log must use path and query: %v", request["uri"])
 				}
 			}

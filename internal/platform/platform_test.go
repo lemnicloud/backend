@@ -611,18 +611,23 @@ func routeHandlerNames(t *testing.T, raw []byte, routeID string) []string {
 
 func TestEdgeConfigDefaults(t *testing.T) {
 	app := newApp(t)
+	edge := kproxyEdge(t, app)
+	edge.Set("traffic_capabilities", []string{"crowdsec_ip", "appsec"})
+	if err := app.Save(edge); err != nil {
+		t.Fatal(err)
+	}
 	svc, _, _ := deployFixture(t, app, 1)
 	waf := mustCreate(t, app, "edge_configs", map[string]any{
-		"name": "waf", "default_enabled": true,
-		"config": map[string]any{"handler": "coraza"},
+		"name": "waf", "kind": "appsec", "default_enabled": true,
+		"config": map[string]any{"failure_action": "allow"},
 	})
 	svc, _ = app.FindRecordById("services", svc.Id)
 	if !slices.Contains(svc.GetStringSlice("edge_configs"), waf.Id) {
 		t.Fatal("a new default config was not attached to existing services")
 	}
 	off := mustCreate(t, app, "edge_configs", map[string]any{
-		"name": "off", "default_enabled": false,
-		"config": map[string]any{"handler": "skipme"},
+		"name": "off", "kind": "crowdsec_ip", "default_enabled": false,
+		"config": map[string]any{"failure_action": "allow"},
 	})
 	svc, _ = app.FindRecordById("services", svc.Id)
 	if slices.Contains(svc.GetStringSlice("edge_configs"), off.Id) {

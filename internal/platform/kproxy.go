@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"github.com/caddyserver/certmagic"
 	"net"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -47,6 +49,20 @@ func (s *edgeServer) Watch(req *edgev1.WatchRequest, stream grpc.ServerStreaming
 	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	edge, err := s.authenticate(stream.Context(), req.EdgeId)
+	if err != nil {
+		return err
+	}
+	caps := []string{}
+	for _, kind := range []string{"crowdsec_ip", "appsec"} {
+		if slices.Contains(req.TrafficCapabilities, kind) {
+			caps = append(caps, kind)
+		}
+	}
+	raw, _ := json.Marshal(caps)
+	if _, err = s.p.app.DB().Update("edges", dbx.Params{"traffic_capabilities": string(raw)}, dbx.HashExp{"id": edge.Id}).Execute(); err != nil {
+		return status.Error(codes.Internal, "could not record edge capabilities")
+	}
 	last := ""
 	lastSent := time.Time{}
 	dirty := true
@@ -64,6 +80,9 @@ func (s *edgeServer) Watch(req *edgev1.WatchRequest, stream grpc.ServerStreaming
 			if err != nil {
 				s.p.app.Logger().Error("rendering kproxy snapshot", "edge", edge.Id, "error", err)
 				return status.Error(codes.Unavailable, "edge configuration unavailable")
+			}
+			if err := checkTrafficCapabilities(snap, caps); err != nil {
+				return status.Error(codes.FailedPrecondition, err.Error())
 			}
 			if snap.Revision != last || time.Since(lastSent) > 30*time.Second {
 				if err = stream.Send(snap); err != nil {
@@ -236,6 +255,18 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 		if ns == nil {
 			return nil, fmt.Errorf("service namespace missing")
 		}
+		traffic, err := serviceTrafficPolicy(app, svc, false)
+		if err != nil {
+			return nil, err
+		}
+		routeStart := len(snap.Routes)
+		deferPolicy := func() {
+			for _, route := range snap.Routes[routeStart:] {
+				if route.ResponseStatus == 0 {
+					route.Traffic = traffic
+				}
+			}
+		}
 		host := serviceHost(svc.GetString("name"), ns.GetString("slug"), domain)
 		hosts := []string{host}
 		redirect := ""
@@ -283,6 +314,7 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 			snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: hosts, Path: r.GetString("path"), Exact: r.GetBool("exact"), StripPath: r.GetBool("strip_path"), Upstreams: upstreams(target, slot), Identity: identity(target)})
 		}
 		snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: hosts, Identity: identity(svc), Upstreams: upstreams(svc, 0)})
+		deferPolicy()
 	}
 	if err = appendStorageRoutes(app, edge, snap); err != nil {
 		return nil, err

@@ -59,6 +59,9 @@ func (p *Platform) bindServices() {
 		if err := loadSealedFields(e.App, r); err != nil {
 			return err
 		}
+		if _, err := serviceTrafficPolicy(e.App, r, false); err != nil {
+			return validation.Errors{"edge_configs": validation.NewError("validation_traffic", err.Error())}
+		}
 		setDefault(r, "desired_state", "running")
 		// An application brings its own command and has no repository; its port defaults to
 		// the application's, and whether that port is private is the application's call.

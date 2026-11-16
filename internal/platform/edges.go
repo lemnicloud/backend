@@ -21,7 +21,7 @@ var (
 		"edges":          {"certificate_file", "private_key_file", "dns_provider", "dns_token_env", "acme_email", "token_hash", "trusted_proxy_cidrs", "client_ip_headers"},
 		"domains":        {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
 		"services":       {"namespace", "name", "type", "port", "additional_ports", "edge_configs"},
-		"edge_configs":   {"name", "config", "hidden"},
+		"edge_configs":   {"name", "config", "kind", "hidden"},
 		"cells":          {"service", "desired_state", "actual_state", "ip", "ready_at", "release"},
 		"namespaces":     {"slug", "logs_account_id"},
 		"volumes":        {"namespace", "name", "s3", "public", "status", "runner", "desired_state"},
@@ -43,6 +43,12 @@ func (p *Platform) bindEdges() {
 		return e.Next()
 	})
 	p.app.OnRecordValidate("edge_configs").BindFunc(func(e *core.RecordEvent) error {
+		if nativeTrafficKind(e.Record.GetString("kind")) {
+			if err := validateNativeTraffic(e.App, e.Record); err != nil {
+				return err
+			}
+			return e.Next()
+		}
 		raw := e.Record.GetString("config")
 		if err := validateEdgeConfig(raw); err != nil {
 			if proxyErr := validateServiceProxy(raw); proxyErr != nil {
@@ -57,7 +63,7 @@ func (p *Platform) bindEdges() {
 		if err := e.Next(); err != nil {
 			return err
 		}
-		if !e.Record.GetBool("default_enabled") {
+		if !e.Record.GetBool("default_enabled") || !nativeTrafficKind(e.Record.GetString("kind")) {
 			return nil
 		}
 		return attachEdgeConfigToServices(e.App, e.Record.Id)
@@ -151,12 +157,34 @@ func ServicesDomain(app core.App) string {
 }
 
 func attachDefaultEdgeConfigs(app core.App, rec *core.Record) error {
+	if rec.GetString("type") != "web" {
+		return nil
+	}
 	defaults, err := app.FindAllRecords("edge_configs", dbx.HashExp{"default_enabled": true})
 	if err != nil {
 		return err
 	}
 	ids := rec.GetStringSlice("edge_configs")
+	kinds := map[string]bool{}
+	for _, id := range ids {
+		if cfg, err := app.FindRecordById("edge_configs", id); err == nil {
+			kinds[cfg.GetString("kind")] = true
+		}
+	}
 	for _, cfg := range defaults {
+		if kinds[cfg.GetString("kind")] {
+			continue
+		}
+		if !nativeTrafficKind(cfg.GetString("kind")) {
+			continue
+		}
+		available, err := trafficAvailability(app)
+		if err != nil {
+			return err
+		}
+		if !available[cfg.GetString("kind")] {
+			return errors.New("A default traffic capability is unavailable on the serving edges.")
+		}
 		if slices.Contains(ids, cfg.Id) {
 			continue
 		}
@@ -170,13 +198,30 @@ func attachDefaultEdgeConfigs(app core.App, rec *core.Record) error {
 
 // attachEdgeConfigToServices links a newly created default config onto services that already exist.
 func attachEdgeConfigToServices(app core.App, id string) error {
+	profile, err := app.FindRecordById("edge_configs", id)
+	if err != nil {
+		return err
+	}
 	services, err := app.FindAllRecords("services")
 	if err != nil {
 		return err
 	}
 	for _, svc := range services {
+		if svc.GetString("type") != "web" {
+			continue
+		}
 		ids := svc.GetStringSlice("edge_configs")
 		if slices.Contains(ids, id) {
+			continue
+		}
+		conflict := false
+		for _, selected := range ids {
+			if cfg, err := app.FindRecordById("edge_configs", selected); err == nil && cfg.GetString("kind") == profile.GetString("kind") {
+				conflict = true
+				break
+			}
+		}
+		if conflict {
 			continue
 		}
 		svc.Set("edge_configs", append(ids, id))
