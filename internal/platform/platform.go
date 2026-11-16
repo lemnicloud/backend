@@ -124,6 +124,7 @@ func Register(app core.App) *Platform {
 		se.Router.PUT("/api/services/{id}/env", requireApproved(p.putEnv)).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/shell", requireApproved(p.openShell)).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/shells/{ticket}", p.shellUser)
+		se.Router.GET("/api/namespaces/{id}/service-options", p.serviceOptions).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/namespaces/{id}/usage", p.namespaceUsageHandler).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/namespaces/{id}/members", p.listNamespaceMembers).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/namespaces/{id}/members", requireApproved(p.addNamespaceMember)).Bind(apis.RequireAuth("users"))

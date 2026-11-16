@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"unicode/utf8"
 
 	rv "angelcloud/backend/api/runner/v1"
@@ -24,6 +25,7 @@ var RPCKey = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$`)
 
 type RPCField struct {
 	Type            string            `json:"type"`
+	Runtime         string            `json:"runtime,omitempty"`
 	PasswordCharset string            `json:"password_charset,omitempty"`
 	RandomLength    *int32            `json:"random_length,omitempty"`
 	Label           string            `json:"label"`
@@ -148,8 +150,15 @@ func (d *RPCDescriptor) Validate() error {
 			if len(f.Placeholder) > 2000 {
 				return errors.New("invalid field placeholder")
 			}
-			if !slices.Contains([]string{"text", "textarea", "password", "password_random", "email", "url", "integer", "number", "boolean", "select", "multiselect"}, f.Type) {
+			if !slices.Contains([]string{"text", "textarea", "password", "password_random", "email", "url", "integer", "number", "boolean", "select", "multiselect", "service"}, f.Type) {
 				return errors.New("unsupported field type")
+			}
+			if f.Type == "service" {
+				if !RPCServiceRuntimeValid(f.Runtime) || len(f.Options) != 0 || f.Default != nil && f.Default != "" {
+					return errors.New("invalid service selector metadata")
+				}
+			} else if f.Runtime != "" {
+				return errors.New("runtime is only valid for service fields")
 			}
 			if f.MinLength != nil && *f.MinLength < 0 || f.MaxLength != nil && *f.MaxLength < 0 || f.MinLength != nil && f.MaxLength != nil && *f.MinLength > *f.MaxLength {
 				return errors.New("invalid length bounds")
@@ -275,6 +284,9 @@ func (f *RPCField) validate(value any) error {
 		if f.MinLength != nil && n < *f.MinLength || f.MaxLength != nil && n > *f.MaxLength || len(s) > 65536 {
 			return errors.New("invalid text length")
 		}
+		if s != "" && f.Type == "service" && !RPCServiceEndpointValid(s) {
+			return errors.New("invalid private service endpoint")
+		}
 		if s != "" && f.Type == "email" {
 			a, e := mail.ParseAddress(s)
 			if e != nil || a.Address != s {
@@ -385,7 +397,7 @@ func (d *RPCDescriptor) Proto() *rv.RPCDescriptor {
 			op.Link = &rv.RPCOperationLink{Label: o.Link.Label, Path: o.Link.Path}
 		}
 		for key, f := range o.Fields {
-			v := &rv.RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Placeholder: f.Placeholder, Required: f.Required, MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
+			v := &rv.RPCField{Type: f.Type, Runtime: f.Runtime, Label: f.Label, Description: f.Description, Placeholder: f.Placeholder, Required: f.Required, MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
 			if f.Default != nil {
 				v.Default = RPCValueToProto(f.Default)
 			}
@@ -408,11 +420,35 @@ func RPCDescriptorFromProto(p *rv.RPCDescriptor) *RPCDescriptor {
 			op.Link = &RPCOperationLink{Label: o.Link.Label, Path: o.Link.Path}
 		}
 		for key, f := range o.Fields {
-			op.Fields[key] = &RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Placeholder: f.Placeholder, Required: f.Required, Default: RPCValueFromProto(f.Default), MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
+			op.Fields[key] = &RPCField{Type: f.Type, Runtime: f.Runtime, Label: f.Label, Description: f.Description, Placeholder: f.Placeholder, Required: f.Required, Default: RPCValueFromProto(f.Default), MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
 		}
 		d.Operations[k] = op
 	}
 	d.Tables = tablesFromProto(p.Tables)
 	d.TableOrder = p.TableOrder
 	return d
+}
+
+// Service selectors carry a canonical private DNS endpoint, never a URL or IP.
+var serviceEndpointPattern = regexp.MustCompile(`^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.internal:([1-9][0-9]{0,4})$`)
+var serviceRuntimePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$`)
+
+func RPCServiceRuntimeValid(s string) bool { return s == "" || serviceRuntimePattern.MatchString(s) }
+func RPCServiceEndpointValid(s string) bool {
+	m := serviceEndpointPattern.FindStringSubmatch(s)
+	if m == nil {
+		return false
+	}
+	n, err := strconv.Atoi(m[3])
+	return err == nil && n >= 1 && n <= 65535
+}
+func (d *RPCDescriptor) HasServiceFields() bool {
+	for _, op := range d.Operations {
+		for _, f := range op.Fields {
+			if f.Type == "service" {
+				return true
+			}
+		}
+	}
+	return false
 }

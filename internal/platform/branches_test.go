@@ -117,6 +117,11 @@ func branchFromResult(t *testing.T, app core.App, res fileHTTPResult) *core.Reco
 
 func TestBranchCopiesCompiled(t *testing.T) {
 	f := newBranchFixture(t)
+	rt, _ := f.app.FindRecordById("runtimes", f.parent.GetString("runtime"))
+	rt.Set("compiled_default", true)
+	if err := f.app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
 	f.parent.Set("compiled", true)
 	f.parent.Set("target_binary", "bin/server")
 	if err := f.app.Save(f.parent); err != nil {

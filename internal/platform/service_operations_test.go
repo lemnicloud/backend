@@ -40,10 +40,11 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = stream.Send(&rv.RunnerToBackend{Body: &rv.RunnerToBackend_Hello{Hello: &rv.Hello{ProtocolVersions: []uint32{1}, Capabilities: []rv.Capability{rv.Capability_CAPABILITY_SERVICE_RPC}}}})
+	_ = stream.Send(&rv.RunnerToBackend{Body: &rv.RunnerToBackend_Hello{Hello: &rv.Hello{ProtocolVersions: []uint32{1}, Capabilities: []rv.Capability{rv.Capability_CAPABILITY_SERVICE_RPC, rv.Capability_CAPABILITY_SERVICE_RPC_SERVICES}}}})
 	recvControl(t, ctx, stream, func(m *rv.BackendToRunner) bool { return m.GetWelcome() != nil })
 	recvControl(t, ctx, stream, func(m *rv.BackendToRunner) bool { return m.GetSnapshot() != nil })
 	d := &api.RPCDescriptor{Protocol: 1, Operations: map[string]*api.RPCOperation{"admin.upsert": {Title: "Save administrator", PostInstall: true, Read: true, Fields: map[string]*api.RPCField{"email": {Type: "email", Label: "Email"}, "password": {Type: "password_random", PasswordCharset: "abcABC123!@", Label: "Password", Required: true}}}}}
+	d.Operations["admin.upsert"].Fields["database"] = &api.RPCField{Type: "service", Runtime: "mariadb", Label: "Database"}
 	d.Operations["setup.open"] = &api.RPCOperation{Type: "message", Title: "Finish setup", PostInstall: true, Link: &api.RPCOperationLink{Label: "Open setup", Path: "/setup"}, Fields: map[string]*api.RPCField{}}
 	var invokes atomic.Int32
 	var leakRead atomic.Bool
@@ -129,6 +130,8 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 		t.Fatal("read or unauthorized operation entered activity")
 	}
 	body := `{"request_key":"request-one","runtime_version":"` + v.Id + `","descriptor_hash":"` + d.Hash() + `","values":{"email":"owner@example.com","password":"secret_canary"}}`
+	invalidEndpoint := strings.Replace(body, `"password":"secret_canary"`, `"password":"secret_canary","database":"database.other.internal:3306"`, 1)
+	call(token, "POST", "/operations/admin.upsert/invoke", invalidEndpoint, 400)
 	raw := call(token, "POST", "/operations/admin.upsert/invoke", body, 202)
 	var run map[string]any
 	_ = json.Unmarshal(raw, &run)
@@ -146,9 +149,23 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 		t.Fatalf("invocations %d", invokes.Load())
 	}
 	events, _ = app.FindAllRecords("activity_events")
-	if len(events) != 1 || events[0].GetString("action") != "service.operation_requested" || events[0].GetString("result") != "accepted" {
+	var accepted []*core.Record
+	var rejected int
+	for _, event := range events {
+		if event.GetString("result") == "accepted" {
+			accepted = append(accepted, event)
+		} else if event.GetString("result") == "failed" {
+			rejected++
+		}
+	}
+	if len(accepted) != 1 || rejected != 1 || len(events) != 2 || accepted[0].GetString("action") != "service.operation_requested" {
 		t.Fatal("wrong activity", events)
 	}
+	rawEvents, _ := json.Marshal(events)
+	if strings.Contains(string(rawEvents), "database.other.internal") || strings.Contains(string(rawEvents), "secret_canary") {
+		t.Fatal("service input leaked into activity")
+	}
+	events = accepted
 	owner, _ := app.FindFirstRecordByData("users", "handle", "erin")
 	if events[0].GetString("actor_id") != owner.Id {
 		t.Fatal("wrong actor")

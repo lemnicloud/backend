@@ -29,6 +29,7 @@ func TestCleanTargetBinary(t *testing.T) {
 func TestCompiledService(t *testing.T) {
 	app := newApp(t)
 	svc, rel, runner := deployFixture(t, app, 1)
+	svc, _ = app.FindRecordById("services", svc.Id)
 	runner.Set("last_heartbeat", types.NowDateTime())
 	if err := app.Save(runner); err != nil {
 		t.Fatal(err)

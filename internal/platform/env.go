@@ -353,7 +353,7 @@ func unmetRequiredEnv(app core.App, svc *core.Record) string {
 	for _, v := range vars {
 		have[v.GetString("key")] = v
 	}
-	return unmetRequired(required, func(key string) (string, bool, bool) {
+	return unmetRequiredForService(app, svc, required, func(key string) (string, bool, bool) {
 		v := have[key]
 		// A runtime needs its variables to run, so a build variable doesn't count.
 		if v == nil || recordEnvStage(v) != envStageRun {
@@ -382,7 +382,7 @@ func unmetRequiredInputs(app core.App, svc *core.Record, vars []envVarInput) str
 	for _, v := range vars {
 		incoming[v.Key] = v
 	}
-	return unmetRequired(required, func(key string) (string, bool, bool) {
+	return unmetRequiredForService(app, svc, required, func(key string) (string, bool, bool) {
 		v, ok := incoming[key]
 		if !ok || inputEnvStage(v, byKey[key]) != envStageRun {
 			return "", false, false

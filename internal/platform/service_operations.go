@@ -31,6 +31,7 @@ type rpcTarget struct {
 	generation               uint64
 	invocationContext        *api.RPCInvocationContext
 	redactValues             map[string]any
+	serviceFields            map[string]*api.RPCField
 }
 
 type serviceRPCFailure struct{ code string }
@@ -217,6 +218,9 @@ func (p *Platform) operationDescriptor(ctx context.Context, t *rpcTarget) (*api.
 	if d == nil || d.Validate() != nil {
 		return nil, apis.NewBadRequestError("The runtime returned an invalid operation descriptor.", nil)
 	}
+	if d.HasServiceFields() && !p.runnerCan(t.runner, rv.Capability_CAPABILITY_SERVICE_RPC_SERVICES) {
+		return nil, apis.NewApiError(503, "Rebuild and restart the runner to enable service selectors.", nil)
+	}
 	return d, nil
 }
 func (p *Platform) serviceOperations(e *core.RequestEvent) error {
@@ -343,6 +347,10 @@ func (p *Platform) invokeServiceOperation(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
+	if err := validateRPCServices(e.App, t.service, op.Fields, merged); err != nil {
+		return err
+	}
+	t.serviceFields = op.Fields
 	t.invocationContext = body.Context
 	t.redactValues = merged
 	col, err := e.App.FindCollectionByNameOrId("service_operation_runs")
@@ -388,6 +396,14 @@ func (p *Platform) executeServiceOperation(t *rpcTarget, id, key string, values 
 		r.Set("error_code", code)
 		r.Set("events", events)
 		_ = p.app.Save(r)
+	}
+	if len(t.serviceFields) > 0 {
+		source, err := p.app.FindRecordById("services", t.service.Id)
+		if err != nil || validateRPCServices(p.app, source, t.serviceFields, t.redactValues) != nil {
+			events = append(events, &rv.RPCEvent{Type: "error", Code: "stale_service", Message: "A selected service changed. Reopen the form and choose an eligible service."})
+			save("failed", "stale_service")
+			return
+		}
 	}
 	save("running", "")
 	res, err := p.callServiceRPC(ctx, t, rv.ServiceRPCMethod_SERVICE_RPC_INVOKE, key, values, digest, func(ev *rv.RPCEvent) {

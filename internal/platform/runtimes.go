@@ -30,6 +30,8 @@ type runtimeFile = api.RuntimeFile
 // created and cannot be changed afterwards. Default is the starting value the console
 // fills in when the service is created. The user can change it before the first save.
 type RequiredEnv struct {
+	Type        string `json:"type,omitempty"`
+	Runtime     string `json:"runtime,omitempty"`
 	Secret      bool   `json:"secret"`
 	Immutable   bool   `json:"immutable,omitzero"`
 	Description string `json:"description,omitempty"`
@@ -127,9 +129,12 @@ func validateRuntime(app core.App, r *core.Record) error {
 	}
 	required, err := parseRequiredEnvs(r.GetString("required_envs"))
 	if err != nil {
-		return validation.Errors{"required_envs": validation.NewError("validation_invalid", "Must be an object of {secret, immutable, description, default}, for example {\"POSTGRES_PASSWORD\": {\"secret\": true, \"immutable\": true}}.")}
+		return validation.Errors{"required_envs": validation.NewError("validation_invalid", "Must be an object of {secret, immutable, description, default, type?, runtime?}, for example {\"POSTGRES_PASSWORD\": {\"secret\": true, \"immutable\": true}}.")}
 	}
 	for key, spec := range required {
+		if spec.Type != "" && spec.Type != "service" || spec.Type != "service" && spec.Runtime != "" || !api.RPCServiceRuntimeValid(spec.Runtime) || spec.Type == "service" && (spec.Secret || spec.Default != "") {
+			return validation.Errors{"required_envs": validation.NewError("validation_invalid", "Invalid service selector configuration for "+key)}
+		}
 		if msg := checkEnvKey(key); msg != "" {
 			return validation.Errors{"required_envs": validation.NewError("validation_invalid", msg)}
 		}

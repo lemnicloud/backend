@@ -85,9 +85,10 @@ const (
 	// The runner fills a new volume from copy_from_volume_id before reporting it ready.
 	Capability_CAPABILITY_VOLUME_COPY Capability = 5
 	// Native snapshots, independent restores, and namespace volume quotas.
-	Capability_CAPABILITY_VOLUME_SNAPSHOTS   Capability = 6
-	Capability_CAPABILITY_SERVICE_RPC        Capability = 7
-	Capability_CAPABILITY_SERVICE_RPC_TABLES Capability = 8
+	Capability_CAPABILITY_VOLUME_SNAPSHOTS     Capability = 6
+	Capability_CAPABILITY_SERVICE_RPC          Capability = 7
+	Capability_CAPABILITY_SERVICE_RPC_TABLES   Capability = 8
+	Capability_CAPABILITY_SERVICE_RPC_SERVICES Capability = 9
 )
 
 // Enum value maps for Capability.
@@ -102,17 +103,19 @@ var (
 		6: "CAPABILITY_VOLUME_SNAPSHOTS",
 		7: "CAPABILITY_SERVICE_RPC",
 		8: "CAPABILITY_SERVICE_RPC_TABLES",
+		9: "CAPABILITY_SERVICE_RPC_SERVICES",
 	}
 	Capability_value = map[string]int32{
-		"CAPABILITY_UNSPECIFIED":        0,
-		"CAPABILITY_DESIRED_STATE":      1,
-		"CAPABILITY_FILES":              2,
-		"CAPABILITY_SHELL":              3,
-		"CAPABILITY_GIT_PROBE":          4,
-		"CAPABILITY_VOLUME_COPY":        5,
-		"CAPABILITY_VOLUME_SNAPSHOTS":   6,
-		"CAPABILITY_SERVICE_RPC":        7,
-		"CAPABILITY_SERVICE_RPC_TABLES": 8,
+		"CAPABILITY_UNSPECIFIED":          0,
+		"CAPABILITY_DESIRED_STATE":        1,
+		"CAPABILITY_FILES":                2,
+		"CAPABILITY_SHELL":                3,
+		"CAPABILITY_GIT_PROBE":            4,
+		"CAPABILITY_VOLUME_COPY":          5,
+		"CAPABILITY_VOLUME_SNAPSHOTS":     6,
+		"CAPABILITY_SERVICE_RPC":          7,
+		"CAPABILITY_SERVICE_RPC_TABLES":   8,
+		"CAPABILITY_SERVICE_RPC_SERVICES": 9,
 	}
 )
 
@@ -6341,6 +6344,7 @@ type RPCField struct {
 	PasswordCharset string                 `protobuf:"bytes,11,opt,name=password_charset,json=passwordCharset,proto3" json:"password_charset,omitempty"`
 	RandomLength    *int32                 `protobuf:"varint,12,opt,name=random_length,json=randomLength,proto3,oneof" json:"random_length,omitempty"`
 	Placeholder     string                 `protobuf:"bytes,13,opt,name=placeholder,proto3" json:"placeholder,omitempty"`
+	Runtime         string                 `protobuf:"bytes,14,opt,name=runtime,proto3" json:"runtime,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -6462,6 +6466,13 @@ func (x *RPCField) GetRandomLength() int32 {
 func (x *RPCField) GetPlaceholder() string {
 	if x != nil {
 		return x.Placeholder
+	}
+	return ""
+}
+
+func (x *RPCField) GetRuntime() string {
+	if x != nil {
+		return x.Runtime
 	}
 	return ""
 }
@@ -8184,7 +8195,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\aboolean\x18\x03 \x01(\bH\x00R\aboolean\x12<\n" +
 	"\astrings\x18\x04 \x01(\v2 .angelcloud.runner.v1.RPCStringsH\x00R\astrings\x12\x14\n" +
 	"\x04null\x18\x05 \x01(\bH\x00R\x04nullB\a\n" +
-	"\x05value\"\xf4\x04\n" +
+	"\x05value\"\x8e\x05\n" +
 	"\bRPCField\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12 \n" +
@@ -8201,7 +8212,8 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	" \x03(\v2+.angelcloud.runner.v1.RPCField.OptionsEntryR\aoptions\x12)\n" +
 	"\x10password_charset\x18\v \x01(\tR\x0fpasswordCharset\x12(\n" +
 	"\rrandom_length\x18\f \x01(\x05H\x04R\frandomLength\x88\x01\x01\x12 \n" +
-	"\vplaceholder\x18\r \x01(\tR\vplaceholder\x1a:\n" +
+	"\vplaceholder\x18\r \x01(\tR\vplaceholder\x12\x18\n" +
+	"\aruntime\x18\x0e \x01(\tR\aruntime\x1a:\n" +
 	"\fOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\r\n" +
@@ -8371,7 +8383,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"table_read\x18\b \x01(\v2\".angelcloud.runner.v1.RPCTableReadR\ttableRead*L\n" +
 	"\x0fProtocolVersion\x12 \n" +
 	"\x1cPROTOCOL_VERSION_UNSPECIFIED\x10\x00\x12\x17\n" +
-	"\x13PROTOCOL_VERSION_V1\x10\x01*\x88\x02\n" +
+	"\x13PROTOCOL_VERSION_V1\x10\x01*\xad\x02\n" +
 	"\n" +
 	"Capability\x12\x1a\n" +
 	"\x16CAPABILITY_UNSPECIFIED\x10\x00\x12\x1c\n" +
@@ -8382,7 +8394,8 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x16CAPABILITY_VOLUME_COPY\x10\x05\x12\x1f\n" +
 	"\x1bCAPABILITY_VOLUME_SNAPSHOTS\x10\x06\x12\x1a\n" +
 	"\x16CAPABILITY_SERVICE_RPC\x10\a\x12!\n" +
-	"\x1dCAPABILITY_SERVICE_RPC_TABLES\x10\b*\x97\x03\n" +
+	"\x1dCAPABILITY_SERVICE_RPC_TABLES\x10\b\x12#\n" +
+	"\x1fCAPABILITY_SERVICE_RPC_SERVICES\x10\t*\x97\x03\n" +
 	"\vErrorReason\x12\x1c\n" +
 	"\x18ERROR_REASON_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cERROR_REASON_UNAUTHENTICATED\x10\x01\x12\"\n" +
