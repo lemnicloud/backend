@@ -467,7 +467,9 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 							continue
 						}
 						host = certificateSubject(p.app, edge, host)
-						if seen[host] || uploaded[host] || edge.GetString("certificate_file") != "" {
+						// certificate_file only imports the platform certificate. A new
+						// namespace still needs its own wildcard or hostname certificate.
+						if seen[host] || uploaded[host] {
 							continue
 						}
 						seen[host] = true
