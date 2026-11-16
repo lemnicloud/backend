@@ -11,7 +11,7 @@ import (
 )
 
 func TestCatalogWordPressDescriptor(t *testing.T) {
-	raw, err := os.ReadFile("../../runtime-assets/catalog/wordpress/rootfs/usr/local/share/angelcloud/wordpress/descriptor.json")
+	raw, err := os.ReadFile("../../runtimes/catalog/wordpress/rootfs/usr/local/share/angelcloud/wordpress/descriptor.json")
 	if os.IsNotExist(err) {
 		t.Skip("WordPress catalog not available")
 	}
@@ -49,7 +49,7 @@ func TestCatalogWordPressConnectionPrefill(t *testing.T) {
 	if err != nil {
 		t.Skip("Lua unavailable")
 	}
-	catalog, err := filepath.Abs("../../runtime-assets/catalog")
+	catalog, err := filepath.Abs("../../runtimes/catalog")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,13 +119,37 @@ func TestCatalogWordPressConnectionPrefill(t *testing.T) {
 			}
 			want := 0
 			if saved {
-				want = 4
+				want = 3
 			}
 			if len(read.Values) != want {
 				t.Fatalf("prefill fields = %d, want %d", len(read.Values), want)
 			}
 			if err := read.Validate(op); err != nil {
 				t.Fatalf("runner would reject prefill: %v", err)
+			}
+			addressCmd := exec.Command(php, "-r", "require $argv[1]; echo json_encode(ac_address_read());", helper)
+			addressCmd.Env = cmd.Env
+			body, err = addressCmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			addressTransport := exec.Command(lua, transport.Args[1:]...)
+			addressTransport.Stdin = bytes.NewReader(body)
+			body, err = addressTransport.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var address RPCRead
+			if err := DecodeRPC(body, &address); err != nil || address.Values == nil {
+				t.Fatalf("invalid address prefill: %v", err)
+			}
+			for _, key := range []string{"site.install", "site.settings"} {
+				if err := address.Validate(descriptor.Operations[key]); err != nil {
+					t.Fatalf("runner would reject %s address prefill: %v", key, err)
+				}
+			}
+			if saved && address.Values["site_url"] != "https://blog.example.test" || !saved && len(address.Values) != 0 {
+				t.Fatal("saved address/default precedence changed")
 			}
 		})
 	}

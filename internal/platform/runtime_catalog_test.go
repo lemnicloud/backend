@@ -37,10 +37,10 @@ func validateCatalogBase(t *testing.T, name string) {
 
 func catalogRuntimePayload(t *testing.T, name string) map[string]any {
 	t.Helper()
-	tree := filepath.Join("..", "..", "..", "runtime-assets", "catalog", name)
+	tree := filepath.Join("..", "..", "..", "runtimes", "catalog", name)
 	raw, err := os.ReadFile(filepath.Join(tree, "runtime.json"))
 	if os.IsNotExist(err) {
-		t.Skip("runtime-assets catalog not checked out beside backend")
+		t.Skip("runtimes catalog not checked out beside backend")
 	}
 	if err != nil {
 		t.Fatal(err)
