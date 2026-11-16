@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	rv "angelcloud/backend/api/runner/v1"
@@ -202,7 +203,7 @@ func (d *RPCDescriptor) Validate() error {
 				return errors.New("password_charset and random_length are only valid for password_random")
 			}
 			if f.Default != nil {
-				if err := f.validate(f.Default); err != nil {
+				if err := f.validatePrefill(f.Default); err != nil {
 					return fmt.Errorf("invalid default for %s", key)
 				}
 			}
@@ -234,6 +235,36 @@ func validOrder(order, keys []string) bool {
 }
 func (f *RPCField) IsPassword() bool {
 	return f != nil && (f.Type == "password" || f.Type == "password_random")
+}
+
+// Defaults and reads may reference frontend context. Execution always validates
+// the real submitted value instead, using validate without template expansion.
+func (f *RPCField) validatePrefill(value any) error {
+	if s, ok := value.(string); ok && (f.Type == "text" || f.Type == "textarea" || f.Type == "url") && strings.Contains(s, "{url}") {
+		return f.validate(strings.ReplaceAll(s, "{url}", "https://service.namespace.example"))
+	}
+	return f.validate(value)
+}
+
+func (r *RPCRead) Validate(op *RPCOperation) error {
+	if r.Protocol != 1 || op == nil || op.Type == "message" || op.Hidden || !op.Read {
+		return errors.New("invalid form read")
+	}
+	for key, value := range r.Values {
+		f := op.Fields[key]
+		if f == nil || f.IsPassword() {
+			return errors.New("invalid current-value field")
+		}
+		if err := f.validatePrefill(value); err != nil {
+			return fmt.Errorf("%s: %s", key, err)
+		}
+	}
+	for key := range r.Fields {
+		if f := op.Fields[key]; f == nil || !f.IsPassword() {
+			return errors.New("invalid secret presence field")
+		}
+	}
+	return nil
 }
 
 func (f *RPCField) validate(value any) error {

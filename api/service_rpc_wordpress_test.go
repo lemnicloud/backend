@@ -124,15 +124,8 @@ func TestCatalogWordPressConnectionPrefill(t *testing.T) {
 			if len(read.Values) != want {
 				t.Fatalf("prefill fields = %d, want %d", len(read.Values), want)
 			}
-			for key, value := range read.Values {
-				field := op.Fields[key]
-				if field == nil || field.IsPassword() {
-					t.Fatalf("invalid prefill field %s", key)
-				}
-				single := &RPCOperation{Fields: map[string]*RPCField{key: field}}
-				if err := single.ValidateValues(map[string]any{key: value}); err != nil {
-					t.Fatalf("runner would reject prefill: %v", err)
-				}
+			if err := read.Validate(op); err != nil {
+				t.Fatalf("runner would reject prefill: %v", err)
 			}
 		})
 	}
