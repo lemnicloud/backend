@@ -118,7 +118,7 @@ func (d *RPCDescriptor) validateTables() error {
 		for _, set := range []map[string]*RPCTableAction{t.Actions, t.RowActions} {
 			for op, a := range set {
 				o := d.Operations[op]
-				if o == nil || a == nil || a.Label == "" || len(a.Label) > 160 {
+				if o == nil || o.Type == "message" || a == nil || a.Label == "" || len(a.Label) > 160 {
 					return errors.New("invalid table action")
 				}
 				referenced[op] = true

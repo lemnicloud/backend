@@ -276,7 +276,7 @@ func (p *Platform) readServiceOperation(e *core.RequestEvent) error {
 	}
 	key := e.Request.PathValue("operation")
 	op := d.Operations[key]
-	if op == nil || !op.Read || op.Hidden {
+	if op == nil || op.Type == "message" || !op.Read || op.Hidden {
 		return apis.NewBadRequestError("This operation does not provide current values.", nil)
 	}
 	ctx, cancel := context.WithTimeout(e.Request.Context(), 30*time.Second)
@@ -332,6 +332,9 @@ func (p *Platform) invokeServiceOperation(e *core.RequestEvent) error {
 	op := d.Operations[key]
 	if op == nil {
 		return apis.NewNotFoundError("Operation not found.", nil)
+	}
+	if op.Type == "message" {
+		return apis.NewBadRequestError("Message operations are instructions and cannot be executed.", nil)
 	}
 	if body.DescriptorHash != d.Hash() || body.RuntimeVersion != t.version.Id {
 		return apis.NewApiError(409, "Operations changed. Reopen this form.", nil)

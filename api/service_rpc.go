@@ -37,7 +37,13 @@ type RPCField struct {
 	Maximum         *float64          `json:"maximum,omitempty"`
 	Options         map[string]string `json:"options,omitempty"`
 }
+type RPCOperationLink struct {
+	Label string `json:"label"`
+	Path  string `json:"path"`
+}
 type RPCOperation struct {
+	Type        string               `json:"type,omitempty"`
+	Link        *RPCOperationLink    `json:"link,omitempty"`
 	Hidden      bool                 `json:"hidden,omitempty"`
 	Destructive bool                 `json:"destructive,omitempty"`
 	Title       string               `json:"title"`
@@ -129,6 +135,9 @@ func (d *RPCDescriptor) Validate() error {
 		keys = append(keys, k)
 		if !RPCKey.MatchString(k) || op == nil || op.Title == "" || len(op.Title) > 160 || len(op.Description) > 2000 || len(op.Fields) > 64 {
 			return errors.New("invalid operation")
+		}
+		if err := op.validatePresentation(); err != nil {
+			return err
 		}
 		fields := []string{}
 		for key, f := range op.Fields {
@@ -287,6 +296,9 @@ func (f *RPCField) validate(value any) error {
 	return nil
 }
 func (o *RPCOperation) ValidateValues(values map[string]any) error {
+	if o.Type == "message" {
+		return errors.New("message operations cannot execute")
+	}
 	for key := range values {
 		if o.Fields[key] == nil {
 			return errors.New("unknown field")
@@ -368,7 +380,10 @@ func RPCValuesFromProto(values map[string]*rv.RPCValue) map[string]any {
 func (d *RPCDescriptor) Proto() *rv.RPCDescriptor {
 	p := &rv.RPCDescriptor{Protocol: d.Protocol, OperationOrder: d.OperationOrder, Operations: map[string]*rv.RPCOperation{}}
 	for k, o := range d.Operations {
-		op := &rv.RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Hidden: o.Hidden, Destructive: o.Destructive, Fields: map[string]*rv.RPCField{}}
+		op := &rv.RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Type: o.Type, Hidden: o.Hidden, Destructive: o.Destructive, Fields: map[string]*rv.RPCField{}}
+		if o.Link != nil {
+			op.Link = &rv.RPCOperationLink{Label: o.Link.Label, Path: o.Link.Path}
+		}
 		for key, f := range o.Fields {
 			v := &rv.RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Placeholder: f.Placeholder, Required: f.Required, MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
 			if f.Default != nil {
@@ -388,7 +403,10 @@ func RPCDescriptorFromProto(p *rv.RPCDescriptor) *RPCDescriptor {
 	}
 	d := &RPCDescriptor{Protocol: p.Protocol, OperationOrder: p.OperationOrder, Operations: map[string]*RPCOperation{}}
 	for k, o := range p.Operations {
-		op := &RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Hidden: o.Hidden, Destructive: o.Destructive, Fields: map[string]*RPCField{}}
+		op := &RPCOperation{Title: o.Title, Description: o.Description, PostInstall: o.PostInstall, Read: o.Read, FieldOrder: o.FieldOrder, SubmitLabel: o.SubmitLabel, Type: o.Type, Hidden: o.Hidden, Destructive: o.Destructive, Fields: map[string]*RPCField{}}
+		if o.Link != nil {
+			op.Link = &RPCOperationLink{Label: o.Link.Label, Path: o.Link.Path}
+		}
 		for key, f := range o.Fields {
 			op.Fields[key] = &RPCField{Type: f.Type, Label: f.Label, Description: f.Description, Placeholder: f.Placeholder, Required: f.Required, Default: RPCValueFromProto(f.Default), MinLength: f.MinLength, MaxLength: f.MaxLength, Minimum: f.Minimum, Maximum: f.Maximum, Options: f.Options, PasswordCharset: f.PasswordCharset, RandomLength: f.RandomLength}
 		}

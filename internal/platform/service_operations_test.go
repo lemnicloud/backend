@@ -44,6 +44,7 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	recvControl(t, ctx, stream, func(m *rv.BackendToRunner) bool { return m.GetWelcome() != nil })
 	recvControl(t, ctx, stream, func(m *rv.BackendToRunner) bool { return m.GetSnapshot() != nil })
 	d := &api.RPCDescriptor{Protocol: 1, Operations: map[string]*api.RPCOperation{"admin.upsert": {Title: "Save administrator", PostInstall: true, Read: true, Fields: map[string]*api.RPCField{"email": {Type: "email", Label: "Email"}, "password": {Type: "password_random", PasswordCharset: "abcABC123!@", Label: "Password", Required: true}}}}}
+	d.Operations["setup.open"] = &api.RPCOperation{Type: "message", Title: "Finish setup", PostInstall: true, Link: &api.RPCOperationLink{Label: "Open setup", Path: "/setup"}, Fields: map[string]*api.RPCField{}}
 	var invokes atomic.Int32
 	var leakRead atomic.Bool
 	var descriptorFailure atomic.Value
@@ -114,6 +115,7 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	}
 	descriptorFailure.Store("")
 	call(token, "GET", "/operations", "", 200)
+	call(token, "POST", "/operations/setup.open/read", `{}`, 400)
 	call(token, "POST", "/operations/inspect", `{}`, 200)
 	call(token, "POST", "/operations/admin.upsert/read", `{}`, 200)
 	leakRead.Store(true)
@@ -160,6 +162,10 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	call(token, "POST", "/operations/admin.upsert/invoke", stale, 409)
 	if invokes.Load() != 1 {
 		t.Fatal("stale form dispatched an operation")
+	}
+	call(token, "POST", "/operations/setup.open/invoke", strings.Replace(body, "request-one", "message-request", 1), 400)
+	if invokes.Load() != 1 {
+		t.Fatal("message dispatched a mutation")
 	}
 	// An activity failure must roll back acceptance and prevent runner dispatch.
 	app.OnRecordCreate("activity_events").BindFunc(func(e *core.RecordEvent) error { return errors.New("activity unavailable") })

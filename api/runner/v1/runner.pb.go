@@ -6466,6 +6466,58 @@ func (x *RPCField) GetPlaceholder() string {
 	return ""
 }
 
+type RPCOperationLink struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Label         string                 `protobuf:"bytes,1,opt,name=label,proto3" json:"label,omitempty"`
+	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RPCOperationLink) Reset() {
+	*x = RPCOperationLink{}
+	mi := &file_api_runner_v1_runner_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RPCOperationLink) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RPCOperationLink) ProtoMessage() {}
+
+func (x *RPCOperationLink) ProtoReflect() protoreflect.Message {
+	mi := &file_api_runner_v1_runner_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RPCOperationLink.ProtoReflect.Descriptor instead.
+func (*RPCOperationLink) Descriptor() ([]byte, []int) {
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *RPCOperationLink) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *RPCOperationLink) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
 type RPCOperation struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Title         string                 `protobuf:"bytes,1,opt,name=title,proto3" json:"title,omitempty"`
@@ -6477,13 +6529,15 @@ type RPCOperation struct {
 	SubmitLabel   string                 `protobuf:"bytes,7,opt,name=submit_label,json=submitLabel,proto3" json:"submit_label,omitempty"`
 	Hidden        bool                   `protobuf:"varint,8,opt,name=hidden,proto3" json:"hidden,omitempty"`
 	Destructive   bool                   `protobuf:"varint,9,opt,name=destructive,proto3" json:"destructive,omitempty"`
+	Type          string                 `protobuf:"bytes,10,opt,name=type,proto3" json:"type,omitempty"`
+	Link          *RPCOperationLink      `protobuf:"bytes,11,opt,name=link,proto3" json:"link,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RPCOperation) Reset() {
 	*x = RPCOperation{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[65]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6495,7 +6549,7 @@ func (x *RPCOperation) String() string {
 func (*RPCOperation) ProtoMessage() {}
 
 func (x *RPCOperation) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[65]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6508,7 +6562,7 @@ func (x *RPCOperation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCOperation.ProtoReflect.Descriptor instead.
 func (*RPCOperation) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{65}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *RPCOperation) GetTitle() string {
@@ -6574,6 +6628,20 @@ func (x *RPCOperation) GetDestructive() bool {
 	return false
 }
 
+func (x *RPCOperation) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *RPCOperation) GetLink() *RPCOperationLink {
+	if x != nil {
+		return x.Link
+	}
+	return nil
+}
+
 type RPCTableColumn struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Label         string                 `protobuf:"bytes,1,opt,name=label,proto3" json:"label,omitempty"`
@@ -6584,7 +6652,7 @@ type RPCTableColumn struct {
 
 func (x *RPCTableColumn) Reset() {
 	*x = RPCTableColumn{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[66]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6596,7 +6664,7 @@ func (x *RPCTableColumn) String() string {
 func (*RPCTableColumn) ProtoMessage() {}
 
 func (x *RPCTableColumn) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[66]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6609,7 +6677,7 @@ func (x *RPCTableColumn) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCTableColumn.ProtoReflect.Descriptor instead.
 func (*RPCTableColumn) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{66}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *RPCTableColumn) GetLabel() string {
@@ -6636,7 +6704,7 @@ type RPCTableAction struct {
 
 func (x *RPCTableAction) Reset() {
 	*x = RPCTableAction{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[67]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6648,7 +6716,7 @@ func (x *RPCTableAction) String() string {
 func (*RPCTableAction) ProtoMessage() {}
 
 func (x *RPCTableAction) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[67]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6661,7 +6729,7 @@ func (x *RPCTableAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCTableAction.ProtoReflect.Descriptor instead.
 func (*RPCTableAction) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{67}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *RPCTableAction) GetLabel() string {
@@ -6692,7 +6760,7 @@ type RPCTable struct {
 
 func (x *RPCTable) Reset() {
 	*x = RPCTable{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[68]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6704,7 +6772,7 @@ func (x *RPCTable) String() string {
 func (*RPCTable) ProtoMessage() {}
 
 func (x *RPCTable) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[68]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6717,7 +6785,7 @@ func (x *RPCTable) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCTable.ProtoReflect.Descriptor instead.
 func (*RPCTable) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{68}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *RPCTable) GetTitle() string {
@@ -6773,7 +6841,7 @@ type RPCTableQuery struct {
 
 func (x *RPCTableQuery) Reset() {
 	*x = RPCTableQuery{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[69]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6785,7 +6853,7 @@ func (x *RPCTableQuery) String() string {
 func (*RPCTableQuery) ProtoMessage() {}
 
 func (x *RPCTableQuery) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[69]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6798,7 +6866,7 @@ func (x *RPCTableQuery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCTableQuery.ProtoReflect.Descriptor instead.
 func (*RPCTableQuery) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{69}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *RPCTableQuery) GetLimit() int32 {
@@ -6834,7 +6902,7 @@ type RPCInvocationContext struct {
 
 func (x *RPCInvocationContext) Reset() {
 	*x = RPCInvocationContext{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[70]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6846,7 +6914,7 @@ func (x *RPCInvocationContext) String() string {
 func (*RPCInvocationContext) ProtoMessage() {}
 
 func (x *RPCInvocationContext) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[70]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6859,7 +6927,7 @@ func (x *RPCInvocationContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCInvocationContext.ProtoReflect.Descriptor instead.
 func (*RPCInvocationContext) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{70}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *RPCInvocationContext) GetTable() string {
@@ -6902,7 +6970,7 @@ type RPCTableRow struct {
 
 func (x *RPCTableRow) Reset() {
 	*x = RPCTableRow{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[71]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6914,7 +6982,7 @@ func (x *RPCTableRow) String() string {
 func (*RPCTableRow) ProtoMessage() {}
 
 func (x *RPCTableRow) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[71]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6927,7 +6995,7 @@ func (x *RPCTableRow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCTableRow.ProtoReflect.Descriptor instead.
 func (*RPCTableRow) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{71}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *RPCTableRow) GetId() string {
@@ -6969,7 +7037,7 @@ type RPCTableRead struct {
 
 func (x *RPCTableRead) Reset() {
 	*x = RPCTableRead{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[72]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6981,7 +7049,7 @@ func (x *RPCTableRead) String() string {
 func (*RPCTableRead) ProtoMessage() {}
 
 func (x *RPCTableRead) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[72]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6994,7 +7062,7 @@ func (x *RPCTableRead) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCTableRead.ProtoReflect.Descriptor instead.
 func (*RPCTableRead) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{72}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *RPCTableRead) GetProtocol() int32 {
@@ -7031,7 +7099,7 @@ type RPCDescriptor struct {
 
 func (x *RPCDescriptor) Reset() {
 	*x = RPCDescriptor{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[73]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7043,7 +7111,7 @@ func (x *RPCDescriptor) String() string {
 func (*RPCDescriptor) ProtoMessage() {}
 
 func (x *RPCDescriptor) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[73]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7056,7 +7124,7 @@ func (x *RPCDescriptor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCDescriptor.ProtoReflect.Descriptor instead.
 func (*RPCDescriptor) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{73}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *RPCDescriptor) GetProtocol() int32 {
@@ -7104,7 +7172,7 @@ type RPCAvailability struct {
 
 func (x *RPCAvailability) Reset() {
 	*x = RPCAvailability{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[74]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7116,7 +7184,7 @@ func (x *RPCAvailability) String() string {
 func (*RPCAvailability) ProtoMessage() {}
 
 func (x *RPCAvailability) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[74]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7129,7 +7197,7 @@ func (x *RPCAvailability) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCAvailability.ProtoReflect.Descriptor instead.
 func (*RPCAvailability) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{74}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *RPCAvailability) GetAvailable() bool {
@@ -7158,7 +7226,7 @@ type RPCInspection struct {
 
 func (x *RPCInspection) Reset() {
 	*x = RPCInspection{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[75]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7170,7 +7238,7 @@ func (x *RPCInspection) String() string {
 func (*RPCInspection) ProtoMessage() {}
 
 func (x *RPCInspection) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[75]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7183,7 +7251,7 @@ func (x *RPCInspection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCInspection.ProtoReflect.Descriptor instead.
 func (*RPCInspection) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{75}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *RPCInspection) GetProtocol() int32 {
@@ -7225,7 +7293,7 @@ type RPCRead struct {
 
 func (x *RPCRead) Reset() {
 	*x = RPCRead{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[76]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7237,7 +7305,7 @@ func (x *RPCRead) String() string {
 func (*RPCRead) ProtoMessage() {}
 
 func (x *RPCRead) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[76]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7250,7 +7318,7 @@ func (x *RPCRead) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCRead.ProtoReflect.Descriptor instead.
 func (*RPCRead) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{76}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *RPCRead) GetProtocol() int32 {
@@ -7287,7 +7355,7 @@ type RPCEvent struct {
 
 func (x *RPCEvent) Reset() {
 	*x = RPCEvent{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[77]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7299,7 +7367,7 @@ func (x *RPCEvent) String() string {
 func (*RPCEvent) ProtoMessage() {}
 
 func (x *RPCEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[77]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7312,7 +7380,7 @@ func (x *RPCEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RPCEvent.ProtoReflect.Descriptor instead.
 func (*RPCEvent) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{77}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *RPCEvent) GetType() string {
@@ -7371,7 +7439,7 @@ type ServiceRPCRequest struct {
 
 func (x *ServiceRPCRequest) Reset() {
 	*x = ServiceRPCRequest{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[78]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7383,7 +7451,7 @@ func (x *ServiceRPCRequest) String() string {
 func (*ServiceRPCRequest) ProtoMessage() {}
 
 func (x *ServiceRPCRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[78]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7396,7 +7464,7 @@ func (x *ServiceRPCRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceRPCRequest.ProtoReflect.Descriptor instead.
 func (*ServiceRPCRequest) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{78}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *ServiceRPCRequest) GetRequestId() string {
@@ -7506,7 +7574,7 @@ type ServiceRPCResponse struct {
 
 func (x *ServiceRPCResponse) Reset() {
 	*x = ServiceRPCResponse{}
-	mi := &file_api_runner_v1_runner_proto_msgTypes[79]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7518,7 +7586,7 @@ func (x *ServiceRPCResponse) String() string {
 func (*ServiceRPCResponse) ProtoMessage() {}
 
 func (x *ServiceRPCResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_runner_v1_runner_proto_msgTypes[79]
+	mi := &file_api_runner_v1_runner_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7531,7 +7599,7 @@ func (x *ServiceRPCResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceRPCResponse.ProtoReflect.Descriptor instead.
 func (*ServiceRPCResponse) Descriptor() ([]byte, []int) {
-	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{79}
+	return file_api_runner_v1_runner_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *ServiceRPCResponse) GetRequestId() string {
@@ -8143,7 +8211,10 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\b_minimumB\n" +
 	"\n" +
 	"\b_maximumB\x10\n" +
-	"\x0e_random_length\"\x9e\x03\n" +
+	"\x0e_random_length\"<\n" +
+	"\x10RPCOperationLink\x12\x14\n" +
+	"\x05label\x18\x01 \x01(\tR\x05label\x12\x12\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\"\xee\x03\n" +
 	"\fRPCOperation\x12\x14\n" +
 	"\x05title\x18\x01 \x01(\tR\x05title\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12!\n" +
@@ -8154,7 +8225,10 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"fieldOrder\x12!\n" +
 	"\fsubmit_label\x18\a \x01(\tR\vsubmitLabel\x12\x16\n" +
 	"\x06hidden\x18\b \x01(\bR\x06hidden\x12 \n" +
-	"\vdestructive\x18\t \x01(\bR\vdestructive\x1aY\n" +
+	"\vdestructive\x18\t \x01(\bR\vdestructive\x12\x12\n" +
+	"\x04type\x18\n" +
+	" \x01(\tR\x04type\x12:\n" +
+	"\x04link\x18\v \x01(\v2&.angelcloud.runner.v1.RPCOperationLinkR\x04link\x1aY\n" +
 	"\vFieldsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x124\n" +
 	"\x05value\x18\x02 \x01(\v2\x1e.angelcloud.runner.v1.RPCFieldR\x05value:\x028\x01\":\n" +
@@ -8402,7 +8476,7 @@ func file_api_runner_v1_runner_proto_rawDescGZIP() []byte {
 }
 
 var file_api_runner_v1_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
-var file_api_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 103)
+var file_api_runner_v1_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 104)
 var file_api_runner_v1_runner_proto_goTypes = []any{
 	(ProtocolVersion)(0),         // 0: angelcloud.runner.v1.ProtocolVersion
 	(Capability)(0),              // 1: angelcloud.runner.v1.Capability
@@ -8479,44 +8553,45 @@ var file_api_runner_v1_runner_proto_goTypes = []any{
 	(*RPCStrings)(nil),           // 72: angelcloud.runner.v1.RPCStrings
 	(*RPCValue)(nil),             // 73: angelcloud.runner.v1.RPCValue
 	(*RPCField)(nil),             // 74: angelcloud.runner.v1.RPCField
-	(*RPCOperation)(nil),         // 75: angelcloud.runner.v1.RPCOperation
-	(*RPCTableColumn)(nil),       // 76: angelcloud.runner.v1.RPCTableColumn
-	(*RPCTableAction)(nil),       // 77: angelcloud.runner.v1.RPCTableAction
-	(*RPCTable)(nil),             // 78: angelcloud.runner.v1.RPCTable
-	(*RPCTableQuery)(nil),        // 79: angelcloud.runner.v1.RPCTableQuery
-	(*RPCInvocationContext)(nil), // 80: angelcloud.runner.v1.RPCInvocationContext
-	(*RPCTableRow)(nil),          // 81: angelcloud.runner.v1.RPCTableRow
-	(*RPCTableRead)(nil),         // 82: angelcloud.runner.v1.RPCTableRead
-	(*RPCDescriptor)(nil),        // 83: angelcloud.runner.v1.RPCDescriptor
-	(*RPCAvailability)(nil),      // 84: angelcloud.runner.v1.RPCAvailability
-	(*RPCInspection)(nil),        // 85: angelcloud.runner.v1.RPCInspection
-	(*RPCRead)(nil),              // 86: angelcloud.runner.v1.RPCRead
-	(*RPCEvent)(nil),             // 87: angelcloud.runner.v1.RPCEvent
-	(*ServiceRPCRequest)(nil),    // 88: angelcloud.runner.v1.ServiceRPCRequest
-	(*ServiceRPCResponse)(nil),   // 89: angelcloud.runner.v1.ServiceRPCResponse
-	nil,                          // 90: angelcloud.runner.v1.RepoUsage.ByNamespaceEntry
-	nil,                          // 91: angelcloud.runner.v1.RepoDisk.ServicesEntry
-	nil,                          // 92: angelcloud.runner.v1.RepoDisk.CachesEntry
-	nil,                          // 93: angelcloud.runner.v1.Snapshot.ConfigEntry
-	nil,                          // 94: angelcloud.runner.v1.Release.BuildEnvEntry
-	nil,                          // 95: angelcloud.runner.v1.Cell.EnvEntry
-	nil,                          // 96: angelcloud.runner.v1.NetworkDNS.RecordsEntry
-	nil,                          // 97: angelcloud.runner.v1.RPCField.OptionsEntry
-	nil,                          // 98: angelcloud.runner.v1.RPCOperation.FieldsEntry
-	nil,                          // 99: angelcloud.runner.v1.RPCTableAction.BindEntry
-	nil,                          // 100: angelcloud.runner.v1.RPCTable.ColumnsEntry
-	nil,                          // 101: angelcloud.runner.v1.RPCTable.ActionsEntry
-	nil,                          // 102: angelcloud.runner.v1.RPCTable.RowActionsEntry
-	nil,                          // 103: angelcloud.runner.v1.RPCTableRow.ValuesEntry
-	nil,                          // 104: angelcloud.runner.v1.RPCTableRow.ActionsEntry
-	nil,                          // 105: angelcloud.runner.v1.RPCDescriptor.OperationsEntry
-	nil,                          // 106: angelcloud.runner.v1.RPCDescriptor.TablesEntry
-	nil,                          // 107: angelcloud.runner.v1.RPCInspection.OperationsEntry
-	nil,                          // 108: angelcloud.runner.v1.RPCInspection.TablesEntry
-	nil,                          // 109: angelcloud.runner.v1.RPCRead.ValuesEntry
-	nil,                          // 110: angelcloud.runner.v1.RPCRead.SecretsSetEntry
-	nil,                          // 111: angelcloud.runner.v1.RPCEvent.FieldsEntry
-	nil,                          // 112: angelcloud.runner.v1.ServiceRPCRequest.ValuesEntry
+	(*RPCOperationLink)(nil),     // 75: angelcloud.runner.v1.RPCOperationLink
+	(*RPCOperation)(nil),         // 76: angelcloud.runner.v1.RPCOperation
+	(*RPCTableColumn)(nil),       // 77: angelcloud.runner.v1.RPCTableColumn
+	(*RPCTableAction)(nil),       // 78: angelcloud.runner.v1.RPCTableAction
+	(*RPCTable)(nil),             // 79: angelcloud.runner.v1.RPCTable
+	(*RPCTableQuery)(nil),        // 80: angelcloud.runner.v1.RPCTableQuery
+	(*RPCInvocationContext)(nil), // 81: angelcloud.runner.v1.RPCInvocationContext
+	(*RPCTableRow)(nil),          // 82: angelcloud.runner.v1.RPCTableRow
+	(*RPCTableRead)(nil),         // 83: angelcloud.runner.v1.RPCTableRead
+	(*RPCDescriptor)(nil),        // 84: angelcloud.runner.v1.RPCDescriptor
+	(*RPCAvailability)(nil),      // 85: angelcloud.runner.v1.RPCAvailability
+	(*RPCInspection)(nil),        // 86: angelcloud.runner.v1.RPCInspection
+	(*RPCRead)(nil),              // 87: angelcloud.runner.v1.RPCRead
+	(*RPCEvent)(nil),             // 88: angelcloud.runner.v1.RPCEvent
+	(*ServiceRPCRequest)(nil),    // 89: angelcloud.runner.v1.ServiceRPCRequest
+	(*ServiceRPCResponse)(nil),   // 90: angelcloud.runner.v1.ServiceRPCResponse
+	nil,                          // 91: angelcloud.runner.v1.RepoUsage.ByNamespaceEntry
+	nil,                          // 92: angelcloud.runner.v1.RepoDisk.ServicesEntry
+	nil,                          // 93: angelcloud.runner.v1.RepoDisk.CachesEntry
+	nil,                          // 94: angelcloud.runner.v1.Snapshot.ConfigEntry
+	nil,                          // 95: angelcloud.runner.v1.Release.BuildEnvEntry
+	nil,                          // 96: angelcloud.runner.v1.Cell.EnvEntry
+	nil,                          // 97: angelcloud.runner.v1.NetworkDNS.RecordsEntry
+	nil,                          // 98: angelcloud.runner.v1.RPCField.OptionsEntry
+	nil,                          // 99: angelcloud.runner.v1.RPCOperation.FieldsEntry
+	nil,                          // 100: angelcloud.runner.v1.RPCTableAction.BindEntry
+	nil,                          // 101: angelcloud.runner.v1.RPCTable.ColumnsEntry
+	nil,                          // 102: angelcloud.runner.v1.RPCTable.ActionsEntry
+	nil,                          // 103: angelcloud.runner.v1.RPCTable.RowActionsEntry
+	nil,                          // 104: angelcloud.runner.v1.RPCTableRow.ValuesEntry
+	nil,                          // 105: angelcloud.runner.v1.RPCTableRow.ActionsEntry
+	nil,                          // 106: angelcloud.runner.v1.RPCDescriptor.OperationsEntry
+	nil,                          // 107: angelcloud.runner.v1.RPCDescriptor.TablesEntry
+	nil,                          // 108: angelcloud.runner.v1.RPCInspection.OperationsEntry
+	nil,                          // 109: angelcloud.runner.v1.RPCInspection.TablesEntry
+	nil,                          // 110: angelcloud.runner.v1.RPCRead.ValuesEntry
+	nil,                          // 111: angelcloud.runner.v1.RPCRead.SecretsSetEntry
+	nil,                          // 112: angelcloud.runner.v1.RPCEvent.FieldsEntry
+	nil,                          // 113: angelcloud.runner.v1.ServiceRPCRequest.ValuesEntry
 }
 var file_api_runner_v1_runner_proto_depIdxs = []int32{
 	16,  // 0: angelcloud.runner.v1.RunnerToBackend.hello:type_name -> angelcloud.runner.v1.Hello
@@ -8524,7 +8599,7 @@ var file_api_runner_v1_runner_proto_depIdxs = []int32{
 	22,  // 2: angelcloud.runner.v1.RunnerToBackend.status_report:type_name -> angelcloud.runner.v1.StatusReport
 	49,  // 3: angelcloud.runner.v1.RunnerToBackend.file_result:type_name -> angelcloud.runner.v1.FileResult
 	71,  // 4: angelcloud.runner.v1.RunnerToBackend.git_probe_result:type_name -> angelcloud.runner.v1.GitProbeResult
-	89,  // 5: angelcloud.runner.v1.RunnerToBackend.service_rpc_response:type_name -> angelcloud.runner.v1.ServiceRPCResponse
+	90,  // 5: angelcloud.runner.v1.RunnerToBackend.service_rpc_response:type_name -> angelcloud.runner.v1.ServiceRPCResponse
 	17,  // 6: angelcloud.runner.v1.BackendToRunner.welcome:type_name -> angelcloud.runner.v1.Welcome
 	31,  // 7: angelcloud.runner.v1.BackendToRunner.snapshot:type_name -> angelcloud.runner.v1.Snapshot
 	34,  // 8: angelcloud.runner.v1.BackendToRunner.snapshot_part:type_name -> angelcloud.runner.v1.SnapshotPart
@@ -8534,13 +8609,13 @@ var file_api_runner_v1_runner_proto_depIdxs = []int32{
 	51,  // 12: angelcloud.runner.v1.BackendToRunner.cancel:type_name -> angelcloud.runner.v1.CancelOperation
 	18,  // 13: angelcloud.runner.v1.BackendToRunner.drain:type_name -> angelcloud.runner.v1.Drain
 	70,  // 14: angelcloud.runner.v1.BackendToRunner.git_probe:type_name -> angelcloud.runner.v1.GitProbe
-	88,  // 15: angelcloud.runner.v1.BackendToRunner.service_rpc_request:type_name -> angelcloud.runner.v1.ServiceRPCRequest
+	89,  // 15: angelcloud.runner.v1.BackendToRunner.service_rpc_request:type_name -> angelcloud.runner.v1.ServiceRPCRequest
 	1,   // 16: angelcloud.runner.v1.Hello.capabilities:type_name -> angelcloud.runner.v1.Capability
 	1,   // 17: angelcloud.runner.v1.Welcome.capabilities:type_name -> angelcloud.runner.v1.Capability
 	20,  // 18: angelcloud.runner.v1.Heartbeat.repo_usage:type_name -> angelcloud.runner.v1.RepoUsage
-	90,  // 19: angelcloud.runner.v1.RepoUsage.by_namespace:type_name -> angelcloud.runner.v1.RepoUsage.ByNamespaceEntry
-	91,  // 20: angelcloud.runner.v1.RepoDisk.services:type_name -> angelcloud.runner.v1.RepoDisk.ServicesEntry
-	92,  // 21: angelcloud.runner.v1.RepoDisk.caches:type_name -> angelcloud.runner.v1.RepoDisk.CachesEntry
+	91,  // 19: angelcloud.runner.v1.RepoUsage.by_namespace:type_name -> angelcloud.runner.v1.RepoUsage.ByNamespaceEntry
+	92,  // 20: angelcloud.runner.v1.RepoDisk.services:type_name -> angelcloud.runner.v1.RepoDisk.ServicesEntry
+	93,  // 21: angelcloud.runner.v1.RepoDisk.caches:type_name -> angelcloud.runner.v1.RepoDisk.CachesEntry
 	24,  // 22: angelcloud.runner.v1.StatusReport.cell:type_name -> angelcloud.runner.v1.CellReport
 	25,  // 23: angelcloud.runner.v1.StatusReport.release:type_name -> angelcloud.runner.v1.ReleaseReport
 	26,  // 24: angelcloud.runner.v1.StatusReport.runtime:type_name -> angelcloud.runner.v1.RuntimeReport
@@ -8553,7 +8628,7 @@ var file_api_runner_v1_runner_proto_depIdxs = []int32{
 	6,   // 31: angelcloud.runner.v1.VolumeReport.status:type_name -> angelcloud.runner.v1.VolumeState
 	29,  // 32: angelcloud.runner.v1.VolumeReport.snapshots:type_name -> angelcloud.runner.v1.VolumeSnapshotStatus
 	35,  // 33: angelcloud.runner.v1.Snapshot.runner:type_name -> angelcloud.runner.v1.RunnerIdentity
-	93,  // 34: angelcloud.runner.v1.Snapshot.config:type_name -> angelcloud.runner.v1.Snapshot.ConfigEntry
+	94,  // 34: angelcloud.runner.v1.Snapshot.config:type_name -> angelcloud.runner.v1.Snapshot.ConfigEntry
 	36,  // 35: angelcloud.runner.v1.Snapshot.runtimes:type_name -> angelcloud.runner.v1.RuntimeVersion
 	37,  // 36: angelcloud.runner.v1.Snapshot.releases:type_name -> angelcloud.runner.v1.Release
 	38,  // 37: angelcloud.runner.v1.Snapshot.cells:type_name -> angelcloud.runner.v1.Cell
@@ -8566,12 +8641,12 @@ var file_api_runner_v1_runner_proto_depIdxs = []int32{
 	32,  // 44: angelcloud.runner.v1.Snapshot.service_drops:type_name -> angelcloud.runner.v1.ServiceDrop
 	5,   // 45: angelcloud.runner.v1.RuntimeVersion.status:type_name -> angelcloud.runner.v1.RuntimeState
 	4,   // 46: angelcloud.runner.v1.Release.status:type_name -> angelcloud.runner.v1.ReleaseState
-	94,  // 47: angelcloud.runner.v1.Release.build_env:type_name -> angelcloud.runner.v1.Release.BuildEnvEntry
+	95,  // 47: angelcloud.runner.v1.Release.build_env:type_name -> angelcloud.runner.v1.Release.BuildEnvEntry
 	3,   // 48: angelcloud.runner.v1.Cell.desired_state:type_name -> angelcloud.runner.v1.CellState
 	39,  // 49: angelcloud.runner.v1.Cell.network:type_name -> angelcloud.runner.v1.CellNetwork
 	40,  // 50: angelcloud.runner.v1.Cell.volumes:type_name -> angelcloud.runner.v1.CellVolume
-	95,  // 51: angelcloud.runner.v1.Cell.env:type_name -> angelcloud.runner.v1.Cell.EnvEntry
-	96,  // 52: angelcloud.runner.v1.NetworkDNS.records:type_name -> angelcloud.runner.v1.NetworkDNS.RecordsEntry
+	96,  // 51: angelcloud.runner.v1.Cell.env:type_name -> angelcloud.runner.v1.Cell.EnvEntry
+	97,  // 52: angelcloud.runner.v1.NetworkDNS.records:type_name -> angelcloud.runner.v1.NetworkDNS.RecordsEntry
 	28,  // 53: angelcloud.runner.v1.Volume.snapshots:type_name -> angelcloud.runner.v1.VolumeSnapshot
 	7,   // 54: angelcloud.runner.v1.FileOperation.op:type_name -> angelcloud.runner.v1.FileOp
 	48,  // 55: angelcloud.runner.v1.FileOperation.parts:type_name -> angelcloud.runner.v1.FilePart
@@ -8598,60 +8673,61 @@ var file_api_runner_v1_runner_proto_depIdxs = []int32{
 	67,  // 76: angelcloud.runner.v1.ShellBackend.resize:type_name -> angelcloud.runner.v1.ShellResize
 	72,  // 77: angelcloud.runner.v1.RPCValue.strings:type_name -> angelcloud.runner.v1.RPCStrings
 	73,  // 78: angelcloud.runner.v1.RPCField.default:type_name -> angelcloud.runner.v1.RPCValue
-	97,  // 79: angelcloud.runner.v1.RPCField.options:type_name -> angelcloud.runner.v1.RPCField.OptionsEntry
-	98,  // 80: angelcloud.runner.v1.RPCOperation.fields:type_name -> angelcloud.runner.v1.RPCOperation.FieldsEntry
-	99,  // 81: angelcloud.runner.v1.RPCTableAction.bind:type_name -> angelcloud.runner.v1.RPCTableAction.BindEntry
-	100, // 82: angelcloud.runner.v1.RPCTable.columns:type_name -> angelcloud.runner.v1.RPCTable.ColumnsEntry
-	101, // 83: angelcloud.runner.v1.RPCTable.actions:type_name -> angelcloud.runner.v1.RPCTable.ActionsEntry
-	102, // 84: angelcloud.runner.v1.RPCTable.row_actions:type_name -> angelcloud.runner.v1.RPCTable.RowActionsEntry
-	103, // 85: angelcloud.runner.v1.RPCTableRow.values:type_name -> angelcloud.runner.v1.RPCTableRow.ValuesEntry
-	104, // 86: angelcloud.runner.v1.RPCTableRow.actions:type_name -> angelcloud.runner.v1.RPCTableRow.ActionsEntry
-	81,  // 87: angelcloud.runner.v1.RPCTableRead.rows:type_name -> angelcloud.runner.v1.RPCTableRow
-	105, // 88: angelcloud.runner.v1.RPCDescriptor.operations:type_name -> angelcloud.runner.v1.RPCDescriptor.OperationsEntry
-	106, // 89: angelcloud.runner.v1.RPCDescriptor.tables:type_name -> angelcloud.runner.v1.RPCDescriptor.TablesEntry
-	107, // 90: angelcloud.runner.v1.RPCInspection.operations:type_name -> angelcloud.runner.v1.RPCInspection.OperationsEntry
-	108, // 91: angelcloud.runner.v1.RPCInspection.tables:type_name -> angelcloud.runner.v1.RPCInspection.TablesEntry
-	109, // 92: angelcloud.runner.v1.RPCRead.values:type_name -> angelcloud.runner.v1.RPCRead.ValuesEntry
-	110, // 93: angelcloud.runner.v1.RPCRead.secrets_set:type_name -> angelcloud.runner.v1.RPCRead.SecretsSetEntry
-	111, // 94: angelcloud.runner.v1.RPCEvent.fields:type_name -> angelcloud.runner.v1.RPCEvent.FieldsEntry
-	9,   // 95: angelcloud.runner.v1.ServiceRPCRequest.method:type_name -> angelcloud.runner.v1.ServiceRPCMethod
-	112, // 96: angelcloud.runner.v1.ServiceRPCRequest.values:type_name -> angelcloud.runner.v1.ServiceRPCRequest.ValuesEntry
-	79,  // 97: angelcloud.runner.v1.ServiceRPCRequest.table_query:type_name -> angelcloud.runner.v1.RPCTableQuery
-	80,  // 98: angelcloud.runner.v1.ServiceRPCRequest.context:type_name -> angelcloud.runner.v1.RPCInvocationContext
-	83,  // 99: angelcloud.runner.v1.ServiceRPCResponse.descriptor:type_name -> angelcloud.runner.v1.RPCDescriptor
-	85,  // 100: angelcloud.runner.v1.ServiceRPCResponse.inspection:type_name -> angelcloud.runner.v1.RPCInspection
-	86,  // 101: angelcloud.runner.v1.ServiceRPCResponse.read:type_name -> angelcloud.runner.v1.RPCRead
-	87,  // 102: angelcloud.runner.v1.ServiceRPCResponse.event:type_name -> angelcloud.runner.v1.RPCEvent
-	82,  // 103: angelcloud.runner.v1.ServiceRPCResponse.table_read:type_name -> angelcloud.runner.v1.RPCTableRead
-	21,  // 104: angelcloud.runner.v1.RepoUsage.ByNamespaceEntry.value:type_name -> angelcloud.runner.v1.RepoDisk
-	42,  // 105: angelcloud.runner.v1.NetworkDNS.RecordsEntry.value:type_name -> angelcloud.runner.v1.AddressList
-	74,  // 106: angelcloud.runner.v1.RPCOperation.FieldsEntry.value:type_name -> angelcloud.runner.v1.RPCField
-	76,  // 107: angelcloud.runner.v1.RPCTable.ColumnsEntry.value:type_name -> angelcloud.runner.v1.RPCTableColumn
-	77,  // 108: angelcloud.runner.v1.RPCTable.ActionsEntry.value:type_name -> angelcloud.runner.v1.RPCTableAction
-	77,  // 109: angelcloud.runner.v1.RPCTable.RowActionsEntry.value:type_name -> angelcloud.runner.v1.RPCTableAction
-	73,  // 110: angelcloud.runner.v1.RPCTableRow.ValuesEntry.value:type_name -> angelcloud.runner.v1.RPCValue
-	84,  // 111: angelcloud.runner.v1.RPCTableRow.ActionsEntry.value:type_name -> angelcloud.runner.v1.RPCAvailability
-	75,  // 112: angelcloud.runner.v1.RPCDescriptor.OperationsEntry.value:type_name -> angelcloud.runner.v1.RPCOperation
-	78,  // 113: angelcloud.runner.v1.RPCDescriptor.TablesEntry.value:type_name -> angelcloud.runner.v1.RPCTable
-	84,  // 114: angelcloud.runner.v1.RPCInspection.OperationsEntry.value:type_name -> angelcloud.runner.v1.RPCAvailability
-	84,  // 115: angelcloud.runner.v1.RPCInspection.TablesEntry.value:type_name -> angelcloud.runner.v1.RPCAvailability
-	73,  // 116: angelcloud.runner.v1.RPCRead.ValuesEntry.value:type_name -> angelcloud.runner.v1.RPCValue
-	73,  // 117: angelcloud.runner.v1.ServiceRPCRequest.ValuesEntry.value:type_name -> angelcloud.runner.v1.RPCValue
-	10,  // 118: angelcloud.runner.v1.Runner.Enroll:input_type -> angelcloud.runner.v1.EnrollRequest
-	12,  // 119: angelcloud.runner.v1.Runner.Authenticate:input_type -> angelcloud.runner.v1.AuthenticateRequest
-	14,  // 120: angelcloud.runner.v1.Runner.Connect:input_type -> angelcloud.runner.v1.RunnerToBackend
-	53,  // 121: angelcloud.runner.v1.Runner.Transfer:input_type -> angelcloud.runner.v1.TransferRunner
-	61,  // 122: angelcloud.runner.v1.Runner.Shell:input_type -> angelcloud.runner.v1.ShellRunner
-	11,  // 123: angelcloud.runner.v1.Runner.Enroll:output_type -> angelcloud.runner.v1.EnrollResponse
-	13,  // 124: angelcloud.runner.v1.Runner.Authenticate:output_type -> angelcloud.runner.v1.AuthenticateResponse
-	15,  // 125: angelcloud.runner.v1.Runner.Connect:output_type -> angelcloud.runner.v1.BackendToRunner
-	55,  // 126: angelcloud.runner.v1.Runner.Transfer:output_type -> angelcloud.runner.v1.TransferBackend
-	62,  // 127: angelcloud.runner.v1.Runner.Shell:output_type -> angelcloud.runner.v1.ShellBackend
-	123, // [123:128] is the sub-list for method output_type
-	118, // [118:123] is the sub-list for method input_type
-	118, // [118:118] is the sub-list for extension type_name
-	118, // [118:118] is the sub-list for extension extendee
-	0,   // [0:118] is the sub-list for field type_name
+	98,  // 79: angelcloud.runner.v1.RPCField.options:type_name -> angelcloud.runner.v1.RPCField.OptionsEntry
+	99,  // 80: angelcloud.runner.v1.RPCOperation.fields:type_name -> angelcloud.runner.v1.RPCOperation.FieldsEntry
+	75,  // 81: angelcloud.runner.v1.RPCOperation.link:type_name -> angelcloud.runner.v1.RPCOperationLink
+	100, // 82: angelcloud.runner.v1.RPCTableAction.bind:type_name -> angelcloud.runner.v1.RPCTableAction.BindEntry
+	101, // 83: angelcloud.runner.v1.RPCTable.columns:type_name -> angelcloud.runner.v1.RPCTable.ColumnsEntry
+	102, // 84: angelcloud.runner.v1.RPCTable.actions:type_name -> angelcloud.runner.v1.RPCTable.ActionsEntry
+	103, // 85: angelcloud.runner.v1.RPCTable.row_actions:type_name -> angelcloud.runner.v1.RPCTable.RowActionsEntry
+	104, // 86: angelcloud.runner.v1.RPCTableRow.values:type_name -> angelcloud.runner.v1.RPCTableRow.ValuesEntry
+	105, // 87: angelcloud.runner.v1.RPCTableRow.actions:type_name -> angelcloud.runner.v1.RPCTableRow.ActionsEntry
+	82,  // 88: angelcloud.runner.v1.RPCTableRead.rows:type_name -> angelcloud.runner.v1.RPCTableRow
+	106, // 89: angelcloud.runner.v1.RPCDescriptor.operations:type_name -> angelcloud.runner.v1.RPCDescriptor.OperationsEntry
+	107, // 90: angelcloud.runner.v1.RPCDescriptor.tables:type_name -> angelcloud.runner.v1.RPCDescriptor.TablesEntry
+	108, // 91: angelcloud.runner.v1.RPCInspection.operations:type_name -> angelcloud.runner.v1.RPCInspection.OperationsEntry
+	109, // 92: angelcloud.runner.v1.RPCInspection.tables:type_name -> angelcloud.runner.v1.RPCInspection.TablesEntry
+	110, // 93: angelcloud.runner.v1.RPCRead.values:type_name -> angelcloud.runner.v1.RPCRead.ValuesEntry
+	111, // 94: angelcloud.runner.v1.RPCRead.secrets_set:type_name -> angelcloud.runner.v1.RPCRead.SecretsSetEntry
+	112, // 95: angelcloud.runner.v1.RPCEvent.fields:type_name -> angelcloud.runner.v1.RPCEvent.FieldsEntry
+	9,   // 96: angelcloud.runner.v1.ServiceRPCRequest.method:type_name -> angelcloud.runner.v1.ServiceRPCMethod
+	113, // 97: angelcloud.runner.v1.ServiceRPCRequest.values:type_name -> angelcloud.runner.v1.ServiceRPCRequest.ValuesEntry
+	80,  // 98: angelcloud.runner.v1.ServiceRPCRequest.table_query:type_name -> angelcloud.runner.v1.RPCTableQuery
+	81,  // 99: angelcloud.runner.v1.ServiceRPCRequest.context:type_name -> angelcloud.runner.v1.RPCInvocationContext
+	84,  // 100: angelcloud.runner.v1.ServiceRPCResponse.descriptor:type_name -> angelcloud.runner.v1.RPCDescriptor
+	86,  // 101: angelcloud.runner.v1.ServiceRPCResponse.inspection:type_name -> angelcloud.runner.v1.RPCInspection
+	87,  // 102: angelcloud.runner.v1.ServiceRPCResponse.read:type_name -> angelcloud.runner.v1.RPCRead
+	88,  // 103: angelcloud.runner.v1.ServiceRPCResponse.event:type_name -> angelcloud.runner.v1.RPCEvent
+	83,  // 104: angelcloud.runner.v1.ServiceRPCResponse.table_read:type_name -> angelcloud.runner.v1.RPCTableRead
+	21,  // 105: angelcloud.runner.v1.RepoUsage.ByNamespaceEntry.value:type_name -> angelcloud.runner.v1.RepoDisk
+	42,  // 106: angelcloud.runner.v1.NetworkDNS.RecordsEntry.value:type_name -> angelcloud.runner.v1.AddressList
+	74,  // 107: angelcloud.runner.v1.RPCOperation.FieldsEntry.value:type_name -> angelcloud.runner.v1.RPCField
+	77,  // 108: angelcloud.runner.v1.RPCTable.ColumnsEntry.value:type_name -> angelcloud.runner.v1.RPCTableColumn
+	78,  // 109: angelcloud.runner.v1.RPCTable.ActionsEntry.value:type_name -> angelcloud.runner.v1.RPCTableAction
+	78,  // 110: angelcloud.runner.v1.RPCTable.RowActionsEntry.value:type_name -> angelcloud.runner.v1.RPCTableAction
+	73,  // 111: angelcloud.runner.v1.RPCTableRow.ValuesEntry.value:type_name -> angelcloud.runner.v1.RPCValue
+	85,  // 112: angelcloud.runner.v1.RPCTableRow.ActionsEntry.value:type_name -> angelcloud.runner.v1.RPCAvailability
+	76,  // 113: angelcloud.runner.v1.RPCDescriptor.OperationsEntry.value:type_name -> angelcloud.runner.v1.RPCOperation
+	79,  // 114: angelcloud.runner.v1.RPCDescriptor.TablesEntry.value:type_name -> angelcloud.runner.v1.RPCTable
+	85,  // 115: angelcloud.runner.v1.RPCInspection.OperationsEntry.value:type_name -> angelcloud.runner.v1.RPCAvailability
+	85,  // 116: angelcloud.runner.v1.RPCInspection.TablesEntry.value:type_name -> angelcloud.runner.v1.RPCAvailability
+	73,  // 117: angelcloud.runner.v1.RPCRead.ValuesEntry.value:type_name -> angelcloud.runner.v1.RPCValue
+	73,  // 118: angelcloud.runner.v1.ServiceRPCRequest.ValuesEntry.value:type_name -> angelcloud.runner.v1.RPCValue
+	10,  // 119: angelcloud.runner.v1.Runner.Enroll:input_type -> angelcloud.runner.v1.EnrollRequest
+	12,  // 120: angelcloud.runner.v1.Runner.Authenticate:input_type -> angelcloud.runner.v1.AuthenticateRequest
+	14,  // 121: angelcloud.runner.v1.Runner.Connect:input_type -> angelcloud.runner.v1.RunnerToBackend
+	53,  // 122: angelcloud.runner.v1.Runner.Transfer:input_type -> angelcloud.runner.v1.TransferRunner
+	61,  // 123: angelcloud.runner.v1.Runner.Shell:input_type -> angelcloud.runner.v1.ShellRunner
+	11,  // 124: angelcloud.runner.v1.Runner.Enroll:output_type -> angelcloud.runner.v1.EnrollResponse
+	13,  // 125: angelcloud.runner.v1.Runner.Authenticate:output_type -> angelcloud.runner.v1.AuthenticateResponse
+	15,  // 126: angelcloud.runner.v1.Runner.Connect:output_type -> angelcloud.runner.v1.BackendToRunner
+	55,  // 127: angelcloud.runner.v1.Runner.Transfer:output_type -> angelcloud.runner.v1.TransferBackend
+	62,  // 128: angelcloud.runner.v1.Runner.Shell:output_type -> angelcloud.runner.v1.ShellBackend
+	124, // [124:129] is the sub-list for method output_type
+	119, // [119:124] is the sub-list for method input_type
+	119, // [119:119] is the sub-list for extension type_name
+	119, // [119:119] is the sub-list for extension extendee
+	0,   // [0:119] is the sub-list for field type_name
 }
 
 func init() { file_api_runner_v1_runner_proto_init() }
@@ -8726,7 +8802,7 @@ func file_api_runner_v1_runner_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_runner_v1_runner_proto_rawDesc), len(file_api_runner_v1_runner_proto_rawDesc)),
 			NumEnums:      10,
-			NumMessages:   103,
+			NumMessages:   104,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
