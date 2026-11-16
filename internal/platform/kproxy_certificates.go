@@ -195,11 +195,14 @@ type edgeCertificateManager struct {
 func newEdgeCertificateManager() *edgeCertificateManager {
 	return &edgeCertificateManager{configs: map[string]*certmagic.Config{}, issuers: map[string]*certmagic.ACMEIssuer{}, caches: map[*certmagic.Config]*certmagic.Cache{}, managed: map[*certmagic.Config]map[string]bool{}}
 }
-func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope string) (*certmagic.Config, error) {
+func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope, host string) (*certmagic.Config, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sum := sha256.Sum256([]byte(edge.GetString("acme_email") + edge.GetString("dns_provider") + edge.GetString("dns_token_env") + configString(app, "edge.acme_ca")))
-	key := edge.Id + "/" + scope + fmt.Sprintf("/%x", sum[:8])
+	// Only wildcard subjects require operator DNS access. Customer hostnames
+	// prove routing through HTTP-01, without access to their DNS provider.
+	dnsChallenge := strings.HasPrefix(host, "*.")
+	key := edge.Id + "/" + scope + fmt.Sprintf("/%t/%x", dnsChallenge, sum[:8])
 	if cfg := m.configs[key]; cfg != nil {
 		return cfg, nil
 	}
@@ -209,7 +212,7 @@ func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope s
 	iss := certmagic.NewACMEIssuer(cfg, certmagic.ACMEIssuer{CA: configString(app, "edge.acme_ca"), Email: edge.GetString("acme_email"), Agreed: true, DisableTLSALPNChallenge: true, ListenHost: "127.0.0.1", AltHTTPPort: 9089})
 	// DNS credentials remain backend environment references, as with the old edge.
 	provider := edge.GetString("dns_provider")
-	if provider != "" {
+	if dnsChallenge && provider != "" {
 		token := os.Getenv(edge.GetString("dns_token_env"))
 		if token == "" {
 			cache.Stop()
@@ -442,7 +445,10 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		wanted := map[*certmagic.Config]map[string]bool{}
-		edges, err := p.app.FindAllRecords("edges", dbx.HashExp{})
+		edges, err := p.app.FindAllRecords("edges")
+		if err != nil {
+			p.app.Logger().Error("listing edges for certificate management", "error", err)
+		}
 		if err == nil {
 			for _, edge := range edges {
 				if len(edge.GetString("token_hash")) != 64 {
@@ -473,7 +479,7 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 							continue
 						}
 						seen[host] = true
-						cfg, err := p.edgeCertificates.config(p.app, edge, certificateScope(p.app, host))
+						cfg, err := p.edgeCertificates.config(p.app, edge, certificateScope(p.app, host), host)
 						if err != nil {
 							p.app.Logger().Error("configuring kproxy certificates", "edge", edge.Id, "error", err)
 							continue

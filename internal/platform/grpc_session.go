@@ -418,7 +418,7 @@ func (s *runnerServer) pushSnapshots(ctx context.Context, sess *controlSession, 
 		default:
 		}
 		// Most wake-ups change nothing a runner sees: heartbeats and status reports. Building
-		// a snapshot takes the write connection, so only build one for a new revision.
+		// a snapshot reads the full desired state, so only build one for a new revision.
 		if rev, err := CurrentRevision(s.p.app); err == nil && rev == last {
 			select {
 			case <-ctx.Done():

@@ -256,9 +256,68 @@ func (p *Platform) activityMiddleware(e *core.RequestEvent) error {
 	}
 	e.Response = buffer
 	defer func() { e.App = originalApp; e.Response = originalResponse }()
-	err := originalApp.RunInTransaction(func(tx core.App) error {
+	// Parse buffered request bodies before reserving the single writer. External
+	// file streams and application RPCs have already taken their separate paths.
+	_, bodyErr := e.RequestInfo()
+	commit := func(next func() error) error { return p.commitActivity(e, op, buffer, next) }
+	var err error
+	deferred := op.event.Action == "service.branch_created" || op.event.Action == "domain.check_requested" ||
+		(op.collection == "services" && (op.event.Action == "service.created" || op.event.Action == "service.updated"))
+	if bodyErr != nil {
+		err = e.BadRequestError("Could not read request body.", bodyErr)
+	} else if deferred {
+		committed := false
+		e.Set("activity_transaction", func(next func() error) error {
+			if committed {
+				return e.InternalServerError("Activity transaction already started.", nil)
+			}
+			committed = true
+			return commit(next)
+		})
+		defer e.Set("activity_transaction", nil)
+		err = e.Next()
+		if err == nil && !committed {
+			err = e.InternalServerError("Activity transaction was not started.", nil)
+		}
+	} else {
+		err = commit(e.Next)
+	}
+	e.App = originalApp
+	if err != nil {
+		event := op.event
+		event.Result, event.HTTPStatus, event.ErrorCode = activityStatus(err, 0)
+		if event.Namespace != "" {
+			if logErr := writeActivity(originalApp, event); logErr != nil {
+				p.app.Logger().Error("recording failed namespace API activity", "error", logErr)
+			}
+		}
+		return err
+	}
+	for key, values := range buffer.header {
+		originalResponse.Header()[key] = values
+	}
+	if buffer.status != 0 {
+		originalResponse.WriteHeader(buffer.status)
+		_, err = originalResponse.Write(buffer.Bytes())
+	}
+	return err
+}
+
+// activityTransaction starts the short commit phase after a handler's preflight.
+// Calls outside activity middleware (including background work) run normally.
+func activityTransaction(e *core.RequestEvent, next func() error) error {
+	if commit, ok := e.Get("activity_transaction").(func(func() error) error); ok {
+		return commit(next)
+	}
+	return next()
+}
+
+func (p *Platform) commitActivity(e *core.RequestEvent, op *activityOperation, buffer *activityBuffer, next func() error) error {
+	originalApp := e.App
+	defer func() { e.App = originalApp }()
+	return e.App.RunInTransaction(func(tx core.App) error {
 		e.App = tx
-		if err := e.Next(); err != nil {
+		if err := next(); err != nil {
 			return err
 		}
 		event := op.event
@@ -397,25 +456,6 @@ func (p *Platform) activityMiddleware(e *core.RequestEvent) error {
 		}
 		return nil
 	})
-	e.App = originalApp
-	if err != nil {
-		event := op.event
-		event.Result, event.HTTPStatus, event.ErrorCode = activityStatus(err, 0)
-		if event.Namespace != "" {
-			if logErr := writeActivity(originalApp, event); logErr != nil {
-				p.app.Logger().Error("recording failed namespace API activity", "error", logErr)
-			}
-		}
-		return err
-	}
-	for key, values := range buffer.header {
-		originalResponse.Header()[key] = values
-	}
-	if buffer.status != 0 {
-		originalResponse.WriteHeader(buffer.status)
-		_, err = originalResponse.Write(buffer.Bytes())
-	}
-	return err
 }
 
 func (p *Platform) externalActivity(e *core.RequestEvent, event activityEvent, next func() error) (err error) {

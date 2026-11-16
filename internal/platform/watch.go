@@ -2,6 +2,7 @@ package platform
 
 import (
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -73,282 +74,295 @@ func runtimeVersionView(tx core.App, poolID string, v, rt *core.Record) (api.Run
 	return out, nil
 }
 
-// snapshot builds a runner's complete desired state, read in one transaction
-// so the revision and the records it returns belong together.
+// snapshot reads through the concurrent pool. Desired-state mutations advance
+// the revision; retry a mixed read rather than monopolizing the write connection.
 func snapshot(app core.App, runnerID string) (*api.WatchResponse, error) {
-	var out *api.WatchResponse
-	err := app.RunInTransaction(func(tx core.App) error {
-		rev, err := CurrentRevision(tx)
+	for attempt := 0; attempt < 3; attempt++ {
+		before, err := CurrentRevision(app)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		runner, err := tx.FindRecordById("runners", runnerID)
+		out, readErr := snapshotRecords(app, runnerID)
+		after, err := CurrentRevision(app)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		pool, err := tx.FindRecordById("runner_pools", runner.GetString("pool"))
-		if err != nil {
-			return err
+		if before == after {
+			return out, readErr
 		}
-		s := &api.WatchResponse{
-			Revision: rev,
-			Runner: api.Runner{
-				ID:         runner.Id,
-				Name:       runner.GetString("name"),
-				PoolID:     pool.Id,
-				JailSubnet: runner.GetString("jail_subnet"),
-			},
-			Config:   map[string]json.RawMessage{},
-			Runtimes: []api.RuntimeVersion{},
-			Releases: []api.Release{},
-			Cells:    []api.Cell{},
-			Networks: []api.NetworkDNS{},
-			Volumes:  []api.Volume{},
-		}
+	}
+	return nil, errors.New("runner configuration changed while building snapshot")
+}
 
-		// Config: global values, overridden by this runner's scope.
-		for _, scope := range []string{"global", "runner:" + runner.Id} {
-			recs, err := tx.FindAllRecords("platform_config", dbx.HashExp{"scope": scope})
-			if err != nil {
-				return err
-			}
-			for _, r := range recs {
-				if !runnerConfigKey(r.GetString("key")) {
-					continue
-				}
-				s.Config[r.GetString("key")] = rawJSON(r, "value")
-			}
-		}
+func snapshotRecords(tx core.App, runnerID string) (*api.WatchResponse, error) {
+	rev, err := CurrentRevision(tx)
+	if err != nil {
+		return nil, err
+	}
+	runner, err := tx.FindRecordById("runners", runnerID)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := tx.FindRecordById("runner_pools", runner.GetString("pool"))
+	if err != nil {
+		return nil, err
+	}
+	s := &api.WatchResponse{
+		Revision: rev,
+		Runner: api.Runner{
+			ID:         runner.Id,
+			Name:       runner.GetString("name"),
+			PoolID:     pool.Id,
+			JailSubnet: runner.GetString("jail_subnet"),
+		},
+		Config:   map[string]json.RawMessage{},
+		Runtimes: []api.RuntimeVersion{},
+		Releases: []api.Release{},
+		Cells:    []api.Cell{},
+		Networks: []api.NetworkDNS{},
+		Volumes:  []api.Volume{},
+	}
 
-		// Runtime versions this pool should build or have.
-		versions, err := tx.FindAllRecords("runtime_versions",
-			dbx.HashExp{"pool": pool.Id, "status": []any{"queued", "building", "ready", "retired"}})
+	// Config: global values, overridden by this runner's scope.
+	for _, scope := range []string{"global", "runner:" + runner.Id} {
+		recs, err := tx.FindAllRecords("platform_config", dbx.HashExp{"scope": scope})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		for _, v := range versions {
-			rt, err := tx.FindRecordById("runtimes", v.GetString("runtime"))
-			if err != nil {
-				return err
+		for _, r := range recs {
+			if !runnerConfigKey(r.GetString("key")) {
+				continue
 			}
-			view, err := runtimeVersionView(tx, pool.Id, v, rt)
-			if err != nil {
-				return err
-			}
-			s.Runtimes = append(s.Runtimes, view)
+			s.Config[r.GetString("key")] = rawJSON(r, "value")
 		}
+	}
 
-		// Checkouts assigned to this runner.
-		releases, err := tx.FindAllRecords("releases",
-			dbx.HashExp{"runner": runner.Id, "status": []any{"queued", "checking_out", "building"}})
+	// Runtime versions this pool should build or have.
+	versions, err := tx.FindAllRecords("runtime_versions",
+		dbx.HashExp{"pool": pool.Id, "status": []any{"queued", "building", "ready", "retired"}})
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range versions {
+		rt, err := tx.FindRecordById("runtimes", v.GetString("runtime"))
 		if err != nil {
-			return err
+			return nil, err
 		}
-		for _, r := range releases {
-			svc, err := tx.FindRecordById("services", r.GetString("service"))
+		view, err := runtimeVersionView(tx, pool.Id, v, rt)
+		if err != nil {
+			return nil, err
+		}
+		s.Runtimes = append(s.Runtimes, view)
+	}
+
+	// Checkouts assigned to this runner.
+	releases, err := tx.FindAllRecords("releases",
+		dbx.HashExp{"runner": runner.Id, "status": []any{"queued", "checking_out", "building"}})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range releases {
+		svc, err := tx.FindRecordById("services", r.GetString("service"))
+		if err != nil {
+			return nil, err
+		}
+		mounts, err := serviceMounts(tx, svc.Id)
+		if err != nil {
+			return nil, err
+		}
+		var keep []string
+		for _, m := range mounts {
+			keep = append(keep, m.Path)
+		}
+		account := 0
+		if ns, err := tx.FindRecordById("namespaces", svc.GetString("namespace")); err == nil {
+			account = ns.GetInt("logs_account_id")
+		}
+		repoURL, err := sealedValue(tx, svc, "repo_url")
+		if err != nil {
+			return nil, err
+		}
+		source, err := sealedValue(tx, r, "source_code")
+		if err != nil {
+			return nil, err
+		}
+		release := api.Release{
+			ID:             r.Id,
+			ServiceID:      svc.Id,
+			ServiceName:    svc.GetString("name"),
+			NamespaceID:    svc.GetString("namespace"),
+			LogAccountID:   account,
+			RepoURL:        repoURL,
+			Ref:            r.GetString("ref"),
+			Commit:         pinnedCommit(r),
+			SourceFilename: r.GetString("source_filename"),
+			SourceCode:     source,
+			Status:         r.GetString("status"),
+			KeepPaths:      keep,
+			RootDir:        releaseRootDir(svc, r),
+			Compiled:       r.GetBool("compiled"),
+			TargetBinary:   r.GetString("target_binary"),
+		}
+		if repoURL != "" {
+			if err := gitCredentials(tx, svc, &release); err != nil {
+				return nil, err
+			}
+			// A family fetches into its parent's store, and hears which of its branches
+			// the repository still has.
+			root := familyRoot(tx, svc)
+			if root.Id != svc.Id {
+				release.GitStore = root.Id
+			}
+			family, err := familyMembers(tx, root.Id)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			mounts, err := serviceMounts(tx, svc.Id)
-			if err != nil {
-				return err
+			release.WatchRefs = watchRefs(family)
+		}
+		if script := r.GetString("build_script"); script != "" {
+			if err := withBuild(tx, &release, svc, r, script); err != nil {
+				return nil, err
 			}
-			var keep []string
-			for _, m := range mounts {
-				keep = append(keep, m.Path)
-			}
-			account := 0
-			if ns, err := tx.FindRecordById("namespaces", svc.GetString("namespace")); err == nil {
-				account = ns.GetInt("logs_account_id")
-			}
-			repoURL, err := sealedValue(tx, svc, "repo_url")
-			if err != nil {
-				return err
-			}
-			source, err := sealedValue(tx, r, "source_code")
-			if err != nil {
-				return err
-			}
-			release := api.Release{
-				ID:             r.Id,
-				ServiceID:      svc.Id,
-				ServiceName:    svc.GetString("name"),
-				NamespaceID:    svc.GetString("namespace"),
-				LogAccountID:   account,
-				RepoURL:        repoURL,
-				Ref:            r.GetString("ref"),
-				Commit:         pinnedCommit(r),
-				SourceFilename: r.GetString("source_filename"),
-				SourceCode:     source,
-				Status:         r.GetString("status"),
-				KeepPaths:      keep,
-				RootDir:        releaseRootDir(svc, r),
-				Compiled:       r.GetBool("compiled"),
-				TargetBinary:   r.GetString("target_binary"),
-			}
-			if repoURL != "" {
-				if err := gitCredentials(tx, svc, &release); err != nil {
-					return err
+		}
+		if curID := svc.GetString("release"); curID != "" && curID != r.Id {
+			if cur, err := tx.FindRecordById("releases", curID); err == nil {
+				if tree := releaseTree(cur); tree != "" && tree != r.Id {
+					release.CloneFrom = tree
+					// The runner still fetches. It drops the new checkout when this
+					// commit and these build inputs match, and that tree is still held.
+					commit := cur.GetString("commit_sha")
+					fileChanged := r.GetString("source_filename") != "" && editorCommit(r.GetString("source_filename"), source) != commit
+					if commit != "" && !fileChanged && sameBuild(cur, r) && treeKept(tx, cur) {
+						release.ReuseCommit = commit
+						release.ReuseTree = tree
+					}
 				}
-				// A family fetches into its parent's store, and hears which of its branches
-				// the repository still has.
-				root := familyRoot(tx, svc)
-				if root.Id != svc.Id {
-					release.GitStore = root.Id
-				}
-				family, err := familyMembers(tx, root.Id)
+			}
+		}
+		s.Releases = append(s.Releases, release)
+	}
+
+	// Cells placed on this runner, with everything needed to run them.
+	cells, err := tx.FindAllRecords("cells", dbx.HashExp{"runner": runner.Id})
+	if err != nil {
+		return nil, err
+	}
+	for _, cell := range cells {
+		svc, err := tx.FindRecordById("services", cell.GetString("service"))
+		if err != nil {
+			continue
+		}
+		rel, err := tx.FindRecordById("releases", cell.GetString("release"))
+		if err != nil {
+			continue
+		}
+		account := 0
+		if ns, err := tx.FindRecordById("namespaces", cell.GetString("namespace")); err == nil {
+			account = ns.GetInt("logs_account_id")
+		}
+		c := api.Cell{
+			ID:              cell.Id,
+			ServiceID:       svc.Id,
+			ServiceName:     svc.GetString("name"),
+			NamespaceID:     cell.GetString("namespace"),
+			LogAccountID:    account,
+			Slot:            cell.GetInt("slot"),
+			DesiredState:    cell.GetString("desired_state"),
+			ReleaseID:       rel.Id,
+			CommitSHA:       rel.GetString("commit_sha"),
+			RuntimeVersion:  rel.GetString("runtime_version"),
+			RootDir:         svc.GetString("root_dir"),
+			Entrypoint:      rel.GetString("entrypoint"),
+			Port:            rel.GetInt("port"),
+			AdditionalPorts: additionalPortNumbers(rel),
+			PlacedResources: rawJSON(cell, "placed_resources"),
+		}
+		runtimeEnvs := map[string]string{}
+		runtimeName := ""
+		if v, err := tx.FindRecordById("runtime_versions", c.RuntimeVersion); err == nil {
+			if rt, err := tx.FindRecordById("runtimes", v.GetString("runtime")); err == nil {
+				_ = decodeField(rt, "envs", &runtimeEnvs)
+				runtimeName = rt.GetString("name")
+				c.Application = rt.GetBool("application")
+			}
+		}
+		tierEnvs := map[string]string{}
+		if tier, err := tx.FindRecordById("tiers", cell.GetString("tier")); err == nil {
+			tierEnvs = tierRuntimeEnvs(tier, "envs", runtimeName)
+		}
+		if !c.Application {
+			c.TreeID = releaseTree(rel)
+		}
+		if c.Env, err = serviceEnv(tx, svc, rel, runtimeEnvs, tierEnvs, false); err != nil {
+			return nil, err
+		}
+		c.Env["ANGEL_CELL_ID"] = cell.Id
+		c.Env["ANGEL_CELL_SLOT"] = strconv.Itoa(cell.GetInt("slot"))
+		for _, m := range cellMounts(cell) {
+			c.Volumes = append(c.Volumes, api.CellVolume{ID: m.Volume, NamespaceID: cell.GetString("namespace"), Path: m.Path})
+		}
+		if network, prefix, ok := cellNetwork(tx, cell); ok {
+			c.Network = &api.CellNetwork{
+				ID:      network.Id,
+				Name:    network.GetString("name"),
+				VXLANID: network.GetInt("vxlan_id"),
+				Bits:    prefix.Bits(),
+				Address: cell.GetString("network_address"),
+			}
+			c.Env["ANGEL_NETWORK"] = c.Network.Name
+			c.Env["ANGEL_PRIVATE_IP"] = c.Network.Address
+			if !slices.ContainsFunc(s.Networks, func(n api.NetworkDNS) bool { return n.ID == network.Id }) {
+				dns, err := networkDNS(tx, network)
 				if err != nil {
-					return err
+					return nil, err
 				}
-				release.WatchRefs = watchRefs(family)
+				s.Networks = append(s.Networks, dns)
 			}
-			if script := r.GetString("build_script"); script != "" {
-				if err := withBuild(tx, &release, svc, r, script); err != nil {
-					return err
-				}
-			}
-			if curID := svc.GetString("release"); curID != "" && curID != r.Id {
-				if cur, err := tx.FindRecordById("releases", curID); err == nil {
-					if tree := releaseTree(cur); tree != "" && tree != r.Id {
-						release.CloneFrom = tree
-						// The runner still fetches. It drops the new checkout when this
-						// commit and these build inputs match, and that tree is still held.
-						commit := cur.GetString("commit_sha")
-						fileChanged := r.GetString("source_filename") != "" && editorCommit(r.GetString("source_filename"), source) != commit
-						if commit != "" && !fileChanged && sameBuild(cur, r) && treeKept(tx, cur) {
-							release.ReuseCommit = commit
-							release.ReuseTree = tree
-						}
-					}
-				}
-			}
-			s.Releases = append(s.Releases, release)
 		}
+		s.Cells = append(s.Cells, c)
+	}
 
-		// Cells placed on this runner, with everything needed to run them.
-		cells, err := tx.FindAllRecords("cells", dbx.HashExp{"runner": runner.Id})
-		if err != nil {
-			return err
-		}
-		for _, cell := range cells {
-			svc, err := tx.FindRecordById("services", cell.GetString("service"))
-			if err != nil {
-				continue
-			}
-			rel, err := tx.FindRecordById("releases", cell.GetString("release"))
-			if err != nil {
-				continue
-			}
-			account := 0
-			if ns, err := tx.FindRecordById("namespaces", cell.GetString("namespace")); err == nil {
-				account = ns.GetInt("logs_account_id")
-			}
-			c := api.Cell{
-				ID:              cell.Id,
-				ServiceID:       svc.Id,
-				ServiceName:     svc.GetString("name"),
-				NamespaceID:     cell.GetString("namespace"),
-				LogAccountID:    account,
-				Slot:            cell.GetInt("slot"),
-				DesiredState:    cell.GetString("desired_state"),
-				ReleaseID:       rel.Id,
-				CommitSHA:       rel.GetString("commit_sha"),
-				RuntimeVersion:  rel.GetString("runtime_version"),
-				RootDir:         svc.GetString("root_dir"),
-				Entrypoint:      rel.GetString("entrypoint"),
-				Port:            rel.GetInt("port"),
-				AdditionalPorts: additionalPortNumbers(rel),
-				PlacedResources: rawJSON(cell, "placed_resources"),
-			}
-			runtimeEnvs := map[string]string{}
-			runtimeName := ""
-			if v, err := tx.FindRecordById("runtime_versions", c.RuntimeVersion); err == nil {
-				if rt, err := tx.FindRecordById("runtimes", v.GetString("runtime")); err == nil {
-					_ = decodeField(rt, "envs", &runtimeEnvs)
-					runtimeName = rt.GetString("name")
-					c.Application = rt.GetBool("application")
-				}
-			}
-			tierEnvs := map[string]string{}
-			if tier, err := tx.FindRecordById("tiers", cell.GetString("tier")); err == nil {
-				tierEnvs = tierRuntimeEnvs(tier, "envs", runtimeName)
-			}
-			if !c.Application {
-				c.TreeID = releaseTree(rel)
-			}
-			if c.Env, err = serviceEnv(tx, svc, rel, runtimeEnvs, tierEnvs, false); err != nil {
-				return err
-			}
-			c.Env["ANGEL_CELL_ID"] = cell.Id
-			c.Env["ANGEL_CELL_SLOT"] = strconv.Itoa(cell.GetInt("slot"))
-			for _, m := range cellMounts(cell) {
-				c.Volumes = append(c.Volumes, api.CellVolume{ID: m.Volume, NamespaceID: cell.GetString("namespace"), Path: m.Path})
-			}
-			if network, prefix, ok := cellNetwork(tx, cell); ok {
-				c.Network = &api.CellNetwork{
-					ID:      network.Id,
-					Name:    network.GetString("name"),
-					VXLANID: network.GetInt("vxlan_id"),
-					Bits:    prefix.Bits(),
-					Address: cell.GetString("network_address"),
-				}
-				c.Env["ANGEL_NETWORK"] = c.Network.Name
-				c.Env["ANGEL_PRIVATE_IP"] = c.Network.Address
-				if !slices.ContainsFunc(s.Networks, func(n api.NetworkDNS) bool { return n.ID == network.Id }) {
-					dns, err := networkDNS(tx, network)
-					if err != nil {
-						return err
-					}
-					s.Networks = append(s.Networks, dns)
-				}
-			}
-			s.Cells = append(s.Cells, c)
-		}
+	// Volumes that live here, attached or not: the runner keeps their datasets.
+	volumes, err := tx.FindAllRecords("volumes", dbx.HashExp{"runner": runner.Id})
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range volumes {
+		s.Volumes = append(s.Volumes, api.Volume{
+			ID:              v.Id,
+			NamespaceID:     v.GetString("namespace"),
+			SizeMB:          v.GetInt("size_mb"),
+			ServiceID:       v.GetString("service"),
+			DesiredState:    v.GetString("desired_state"),
+			S3:              v.GetBool("s3"),
+			Public:          v.GetBool("public"),
+			CopyFrom:        v.GetString("copy_from"),
+			RestoreSnapshot: v.GetString("restore_snapshot"),
+		})
+	}
 
-		// Volumes that live here, attached or not: the runner keeps their datasets.
-		volumes, err := tx.FindAllRecords("volumes", dbx.HashExp{"runner": runner.Id})
-		if err != nil {
-			return err
-		}
-		for _, v := range volumes {
-			s.Volumes = append(s.Volumes, api.Volume{
-				ID:              v.Id,
-				NamespaceID:     v.GetString("namespace"),
-				SizeMB:          v.GetInt("size_mb"),
-				ServiceID:       v.GetString("service"),
-				DesiredState:    v.GetString("desired_state"),
-				S3:              v.GetBool("s3"),
-				Public:          v.GetBool("public"),
-				CopyFrom:        v.GetString("copy_from"),
-				RestoreSnapshot: v.GetString("restore_snapshot"),
-			})
-		}
-
-		snapshots, err := tx.FindAllRecords("volume_snapshots", dbx.HashExp{"runner": runner.Id})
-		if err != nil {
-			return err
-		}
-		for _, snapshot := range snapshots {
-			for i := range s.Volumes {
-				if s.Volumes[i].ID == snapshot.GetString("volume") {
-					s.Volumes[i].Snapshots = append(s.Volumes[i].Snapshots, api.VolumeSnapshot{ID: snapshot.Id, DesiredState: snapshot.GetString("desired_state"), Status: snapshotCreationState(snapshot)})
-				}
+	snapshots, err := tx.FindAllRecords("volume_snapshots", dbx.HashExp{"runner": runner.Id})
+	if err != nil {
+		return nil, err
+	}
+	for _, snapshot := range snapshots {
+		for i := range s.Volumes {
+			if s.Volumes[i].ID == snapshot.GetString("volume") {
+				s.Volumes[i].Snapshots = append(s.Volumes[i].Snapshots, api.VolumeSnapshot{ID: snapshot.Id, DesiredState: snapshot.GetString("desired_state"), Status: snapshotCreationState(snapshot)})
 			}
 		}
-		if err := fillRepoState(tx, s, runner.Id); err != nil {
-			return err
-		}
-		if err := fillNamespaceKeys(tx, s); err != nil {
-			return err
-		}
-		if err := fillServiceDrops(tx, s, runner); err != nil {
-			return err
-		}
+	}
+	if err := fillRepoState(tx, s, runner.Id); err != nil {
+		return nil, err
+	}
+	if err := fillNamespaceKeys(tx, s); err != nil {
+		return nil, err
+	}
+	if err := fillServiceDrops(tx, s, runner); err != nil {
+		return nil, err
+	}
 
-		out = s
-		return nil
-	})
-	return out, err
+	return s, nil
 }
 
 // fillRepoState tells the runner which repository datasets it holds, which caps to set,

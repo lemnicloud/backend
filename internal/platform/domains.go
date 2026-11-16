@@ -322,50 +322,87 @@ func (p *Platform) checkDomain(e *core.RequestEvent) error {
 	if err != nil || d.GetString("service") != svc.Id {
 		return e.NotFoundError("Domain not found.", nil)
 	}
-	// Claim the check atomically, before network I/O. Concurrent callers share the cooldown.
-	result, err := e.App.DB().NewQuery("UPDATE domains SET last_checked_at={:now} WHERE id={:id} AND (last_checked_at='' OR last_checked_at < {:cutoff})").Bind(dbx.Params{"now": types.NowDateTime().String(), "id": d.Id, "cutoff": time.Now().Add(-30 * time.Second).UTC().Format(types.DefaultDateLayout)}).Execute()
-	if err != nil {
-		return err
-	}
-	affected, _ := result.RowsAffected()
-	if affected == 0 {
+	// Reject obvious cooldown retries before DNS, then claim atomically at commit.
+	if checked := d.GetDateTime("last_checked_at"); !checked.IsZero() && time.Since(checked.Time()) < 30*time.Second {
 		return e.TooManyRequestsError("Wait 30 seconds before checking this domain again.", nil)
 	}
-	if err := p.verifyDomain(e.Request.Context(), d.Id); err != nil {
-		return err
-	}
-	d, err = e.App.FindRecordById("domains", d.Id)
+	result, err := lookupDomain(e.Request.Context(), e.App, d.Id)
 	if err != nil {
 		return err
 	}
-	return e.JSON(http.StatusOK, d)
+	return activityTransaction(e, func() error {
+		// Namespace access and child ownership may change during network I/O.
+		if _, err := domainService(e, "admins"); err != nil {
+			return err
+		}
+		fresh, err := e.App.FindRecordById("domains", d.Id)
+		if err != nil || fresh.GetString("service") != svc.Id {
+			return e.NotFoundError("Domain not found.", nil)
+		}
+		// Only one concurrent result may claim the cooldown and commit verification.
+		claim, err := e.App.DB().NewQuery("UPDATE domains SET last_checked_at={:now} WHERE id={:id} AND (last_checked_at='' OR last_checked_at < {:cutoff})").Bind(dbx.Params{"now": types.NowDateTime().String(), "id": d.Id, "cutoff": time.Now().Add(-30 * time.Second).UTC().Format(types.DefaultDateLayout)}).Execute()
+		if err != nil {
+			return err
+		}
+		affected, _ := claim.RowsAffected()
+		if affected == 0 {
+			return e.TooManyRequestsError("Wait 30 seconds before checking this domain again.", nil)
+		}
+		if err := result.save(e.App); err != nil {
+			return err
+		}
+		d, err = e.App.FindRecordById("domains", d.Id)
+		if err != nil {
+			return err
+		}
+		return e.JSON(http.StatusOK, d)
+	})
 }
 
-// LookupCNAME checks DNS only; it never makes requests to a customer-controlled address.
-func (p *Platform) verifyDomain(ctx context.Context, id string) error {
-	d, err := p.app.FindRecordById("domains", id)
+// DNS lookups never reserve the database writer. Persistence checks that the
+// verification method, token, and service hostname still match the lookup.
+type domainVerification struct {
+	id, target, method, token string
+	matches                   bool
+	lookupErr                 error
+}
+
+func (v *domainVerification) save(app core.App) error {
+	return saveDomainVerification(app, v.id, v.target, v.method, v.token, v.matches, v.lookupErr, time.Now())
+}
+
+func verifyDomain(ctx context.Context, app core.App, id string) error {
+	result, err := lookupDomain(ctx, app, id)
 	if err != nil {
 		return err
 	}
-	svc, err := p.app.FindRecordById("services", d.GetString("service"))
+	return result.save(app)
+}
+
+func lookupDomain(ctx context.Context, app core.App, id string) (*domainVerification, error) {
+	d, err := app.FindRecordById("domains", id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	target := domainTarget(p.app, svc)
+	svc, err := app.FindRecordById("services", d.GetString("service"))
+	if err != nil {
+		return nil, err
+	}
+	result := &domainVerification{id: id, target: domainTarget(app, svc), method: cmp.Or(d.GetString("verification_method"), "cname")}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if d.GetString("verification_method") == "txt" {
-		values, lookupErr := net.DefaultResolver.LookupTXT(ctx, "_angelcloud."+d.GetString("hostname"))
-		if errors.Is(lookupErr, context.Canceled) {
-			return lookupErr
-		}
-		return saveDomainTXT(p.app, id, target, d.GetString("verification_token"), values, lookupErr, time.Now())
+	if result.method == "txt" {
+		result.token = d.GetString("verification_token")
+		values, err := net.DefaultResolver.LookupTXT(ctx, "_angelcloud."+d.GetString("hostname"))
+		result.matches, result.lookupErr = result.token != "" && slices.Contains(values, result.token), err
+	} else {
+		cname, err := net.DefaultResolver.LookupCNAME(ctx, d.GetString("hostname"))
+		result.matches, result.lookupErr = strings.TrimSuffix(strings.ToLower(cname), ".") == strings.ToLower(result.target), err
 	}
-	cname, lookupErr := net.DefaultResolver.LookupCNAME(ctx, d.GetString("hostname"))
-	if errors.Is(lookupErr, context.Canceled) {
-		return lookupErr
+	if errors.Is(result.lookupErr, context.Canceled) {
+		return nil, result.lookupErr
 	}
-	return saveDomainDNS(p.app, id, target, strings.TrimSuffix(strings.ToLower(cname), "."), lookupErr, time.Now())
+	return result, nil
 }
 
 func saveDomainDNS(app core.App, id, target, cname string, lookupErr error, now time.Time) error {
@@ -529,7 +566,7 @@ func (p *Platform) recheckDomains(ctx context.Context) {
 			interval = time.Hour
 		}
 		if time.Since(d.GetDateTime("last_checked_at").Time()) >= interval {
-			if err := p.verifyDomain(ctx, d.Id); err != nil && ctx.Err() == nil {
+			if err := verifyDomain(ctx, p.app, d.Id); err != nil && ctx.Err() == nil {
 				p.app.Logger().Warn("checking custom domain DNS", "domain", d.Id, "error", err)
 			}
 		}

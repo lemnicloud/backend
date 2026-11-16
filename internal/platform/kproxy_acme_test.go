@@ -39,7 +39,7 @@ func TestKproxyACMEPersistsEncryptedCertificateAndAccount(t *testing.T) {
 	host := serviceHost(svc.GetString("name"), ns.GetString("slug"), "apps.example.com")
 	manager := newEdgeCertificateManager()
 	defer manager.stop()
-	cfg, err := manager.config(app, edge, ns.Id)
+	cfg, err := manager.config(app, edge, ns.Id, host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +79,30 @@ func TestKproxyACMEPersistsEncryptedCertificateAndAccount(t *testing.T) {
 	if !account {
 		t.Fatal("ACME account was not persisted")
 	}
+	// The background worker must enumerate edges and retain their managed names.
+	// An empty HashExp used to produce invalid SQL and silently skip every edge.
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	p := &Platform{app: app, edgeCertificates: manager}
+	go func() {
+		defer close(workerDone)
+		p.runEdgeCertificates(workerCtx)
+	}()
+	defer func() { stopWorker(); <-workerDone }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		manager.mu.Lock()
+		managed := manager.managed[cfg][host]
+		manager.mu.Unlock()
+		if managed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("certificate worker did not manage the edge's service hostname")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
 	// The resulting certificate is recoverable solely from database storage.
 	cache := certmagic.NewCache(certmagic.CacheOptions{GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) { return cfg, nil }})
 	defer cache.Stop()

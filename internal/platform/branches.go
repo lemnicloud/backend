@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -469,62 +470,75 @@ func (p *Platform) createBranch(e *core.RequestEvent) error {
 		return err
 	}
 
-	err = e.App.RunInTransaction(func(tx core.App) error {
-		if err := tx.Save(branch); err != nil {
-			return err
-		}
-		if msg := unmetRequiredInputs(tx, branch, vars); msg != "" {
-			return apis.NewBadRequestError(msg, nil)
-		}
-		if msg := envSizeProblem(tx, branch, vars); msg != "" {
-			return apis.NewBadRequestError(msg, nil)
-		}
-		if err := seedEnv(tx, branch, vars, immutable); err != nil {
-			return err
-		}
-		volCol, err := tx.FindCollectionByNameOrId("volumes")
+	return activityTransaction(e, func() error {
+		current, err := e.App.FindRecordById("services", parent.Id)
 		if err != nil {
-			return err
+			return e.NotFoundError("Service not found.", nil)
 		}
-		for _, v := range vols {
-			rec := core.NewRecord(volCol)
-			rec.Set("namespace", branch.GetString("namespace"))
-			rec.Set("pool", v.source.GetString("pool"))
-			rec.Set("runner", v.source.GetString("runner")) // a volume never moves, so the branch runs there
-			rec.Set("name", v.name)
-			rec.Set("size_mb", v.sizeMB)
-			rec.Set("service", branch.Id)
-			rec.Set("mount_path", v.source.GetString("mount_path"))
-			if v.copy {
-				rec.Set("copy_from", v.source.Id)
-			}
-			if err := tx.Save(rec); err != nil {
+		ns, err := e.App.FindRecordById("namespaces", current.GetString("namespace"))
+		if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+			return e.NotFoundError("Service not found.", nil)
+		}
+		if !reflect.DeepEqual(current.FieldsData(), parent.FieldsData()) {
+			return e.Error(409, "The parent service changed while checking the repository. Refresh and retry.", nil)
+		}
+		err = e.App.RunInTransaction(func(tx core.App) error {
+			if err := tx.Save(branch); err != nil {
 				return err
 			}
+			if msg := unmetRequiredInputs(tx, branch, vars); msg != "" {
+				return apis.NewBadRequestError(msg, nil)
+			}
+			if msg := envSizeProblem(tx, branch, vars); msg != "" {
+				return apis.NewBadRequestError(msg, nil)
+			}
+			if err := seedEnv(tx, branch, vars, immutable); err != nil {
+				return err
+			}
+			volCol, err := tx.FindCollectionByNameOrId("volumes")
+			if err != nil {
+				return err
+			}
+			for _, v := range vols {
+				rec := core.NewRecord(volCol)
+				rec.Set("namespace", branch.GetString("namespace"))
+				rec.Set("pool", v.source.GetString("pool"))
+				rec.Set("runner", v.source.GetString("runner")) // a volume never moves, so the branch runs there
+				rec.Set("name", v.name)
+				rec.Set("size_mb", v.sizeMB)
+				rec.Set("service", branch.Id)
+				rec.Set("mount_path", v.source.GetString("mount_path"))
+				if v.copy {
+					rec.Set("copy_from", v.source.Id)
+				}
+				if err := tx.Save(rec); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		var apiErr *router.ApiError
+		switch {
+		case errors.As(err, &apiErr):
+			return err
+		case err != nil:
+			var verrs validation.Errors
+			if errors.As(err, &verrs) {
+				return e.BadRequestError(validationMessage(err), nil)
+			}
+			return err
 		}
-		return nil
-	})
-	var apiErr *router.ApiError
-	switch {
-	case errors.As(err, &apiErr):
-		return err
-	case err != nil:
-		var verrs validation.Errors
-		if errors.As(err, &verrs) {
-			return e.BadRequestError(validationMessage(err), nil)
-		}
-		return err
-	}
 
-	out := map[string]any{"service": branch}
-	dep, err := startDeploy(e.App, branch, deployOptions{CreatedBy: e.Auth.Id})
-	if err != nil {
-		// The branch exists either way; its page says why it isn't deploying.
-		out["deploy_error"] = deployErrorMessage(err)
-	} else {
-		out["deployment"] = dep
-	}
-	return e.JSON(200, out)
+		out := map[string]any{"service": branch}
+		dep, err := startDeploy(e.App, branch, deployOptions{CreatedBy: e.Auth.Id})
+		if err != nil {
+			// The branch exists either way; its page says why it isn't deploying.
+			out["deploy_error"] = deployErrorMessage(err)
+		} else {
+			out["deployment"] = dep
+		}
+		return e.JSON(200, out)
+	})
 }
 
 // deployErrorMessage is what the console says when a deploy can't start.

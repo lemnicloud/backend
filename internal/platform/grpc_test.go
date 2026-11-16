@@ -35,7 +35,7 @@ func dialRunner(t *testing.T, p *Platform) runnerv1.RunnerClient {
 	gs := grpc.NewServer(srv.serverOptions()...)
 	runnerv1.RegisterRunnerServer(gs, srv)
 	go func() { _ = gs.Serve(lis) }()
-	t.Cleanup(gs.Stop)
+	t.Cleanup(func() { gs.Stop(); srv.wg.Wait() })
 	conn, err := grpc.NewClient("passthrough:///bufnet",
 		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),

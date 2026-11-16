@@ -167,6 +167,28 @@ func (w *activityBuffer) Written() bool { return w.status != 0 }
 func (p *Platform) bindActivity() {
 	// Request hooks only capture the primary target, never unrestricted model saves.
 	capture := func(e *core.RecordRequestEvent) error { e.Set("activity_record", e.Record); return e.Next() }
+	commitService := func(e *core.RecordRequestEvent) error {
+		return activityTransaction(e.RequestEvent, func() error {
+			if e.Auth != nil && !e.HasSuperuserAuth() {
+				ns, err := e.App.FindRecordById("namespaces", e.Record.GetString("namespace"))
+				if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+					return e.NotFoundError("Service not found.", nil)
+				}
+			}
+			if !e.Record.IsNew() {
+				current, err := e.App.FindRecordById("services", e.Record.Id)
+				if err != nil {
+					return e.NotFoundError("Service not found.", nil)
+				}
+				if !reflect.DeepEqual(current.FieldsData(), e.Record.Original().FieldsData()) {
+					return e.Error(409, "The service changed while checking the request. Refresh and retry.", nil)
+				}
+			}
+			return e.Next()
+		})
+	}
+	p.app.OnRecordCreateRequest("services").BindFunc(commitService)
+	p.app.OnRecordUpdateRequest("services").BindFunc(commitService)
 	p.app.OnRecordCreateRequest().BindFunc(capture)
 	p.app.OnRecordUpdateRequest().BindFunc(capture)
 	p.app.OnRecordDeleteRequest().BindFunc(capture)

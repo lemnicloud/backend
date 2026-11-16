@@ -539,7 +539,7 @@ func TestKproxyCertificateManagersRetireRemovedScopes(t *testing.T) {
 	edge := kproxyEdge(t, app)
 	manager := newEdgeCertificateManager()
 	defer manager.stop()
-	cfg, err := manager.config(app, edge, svc.GetString("namespace"))
+	cfg, err := manager.config(app, edge, svc.GetString("namespace"), "app.customer.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,5 +657,40 @@ func TestKproxyProvisionImportsNamespaceCertificates(t *testing.T) {
 	}
 	if _, err = ProvisionKproxy(app, edge.Id, source, environment, "http://127.0.0.1:7443"); err == nil {
 		t.Fatal("existing credential was replaced")
+	}
+}
+
+func TestKproxyCertificateChallengeSelection(t *testing.T) {
+	app, svc, _ := domainFixture(t)
+	edge := kproxyEdge(t, app)
+	edge.Set("dns_provider", "cloudflare")
+	edge.Set("dns_token_env", "ANGELCLOUD_TEST_DNS_TOKEN")
+	t.Setenv("ANGELCLOUD_TEST_DNS_TOKEN", "")
+	manager := newEdgeCertificateManager()
+	defer manager.stop()
+	scope := svc.GetString("namespace")
+	custom, err := manager.config(app, edge, scope, "app.customer.com")
+	if err != nil {
+		t.Fatal("customer hostname must not require operator DNS credentials", err)
+	}
+	issuer := custom.Issuers[0].(*certmagic.ACMEIssuer)
+	if issuer.DNS01Solver != nil || issuer.DisableHTTPChallenge || !issuer.DisableTLSALPNChallenge {
+		t.Fatal("customer hostname must use HTTP-01")
+	}
+	if _, err := manager.config(app, edge, scope, "*.tenant.apps.example.com"); err == nil {
+		t.Fatal("wildcard issuance accepted missing DNS credentials")
+	}
+	t.Setenv("ANGELCLOUD_TEST_DNS_TOKEN", "test-token")
+	wildcard, err := manager.config(app, edge, scope, "*.tenant.apps.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer = wildcard.Issuers[0].(*certmagic.ACMEIssuer)
+	if wildcard == custom || issuer.DNS01Solver == nil || !issuer.DisableHTTPChallenge {
+		t.Fatal("wildcard must have a separate DNS-01 issuer in the same namespace")
+	}
+	reused, err := manager.config(app, edge, scope, "other.customer.com")
+	if err != nil || reused != custom {
+		t.Fatal("ordinary hostnames should share the HTTP issuer")
 	}
 }
