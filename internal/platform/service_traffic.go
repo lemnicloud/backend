@@ -21,8 +21,25 @@ type trafficOptions struct {
 	OversizeAction string `json:"oversize_action"`
 }
 
-func nativeTrafficKind(kind string) bool { return kind == "crowdsec_ip" || kind == "appsec" }
+func nativeTrafficKind(kind string) bool {
+	return kind == "crowdsec_ip" || kind == "appsec" || kind == "anubis"
+}
 func parseTrafficOptions(r *core.Record) (trafficOptions, error) {
+	if r.GetString("kind") == "anubis" {
+		// Anubis supports only fail-closed forward authentication.
+		var config struct {
+			Mode string `json:"mode"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(r.GetString("config")))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&config); err != nil || config.Mode != "forward_auth" {
+			return trafficOptions{}, errors.New("Anubis config must specify mode forward_auth.")
+		}
+		if decoder.Decode(new(any)) != io.EOF {
+			return trafficOptions{}, errors.New("Enter one Anubis options object.")
+		}
+		return trafficOptions{FailureAction: "block"}, nil
+	}
 	options := trafficOptions{BodyLimitBytes: 65536, TimeoutMS: 200, FailureAction: "allow", OversizeAction: "reject"}
 	decoder := json.NewDecoder(strings.NewReader(r.GetString("config")))
 	decoder.DisallowUnknownFields()
@@ -69,7 +86,7 @@ func validateNativeTraffic(app core.App, r *core.Record) error {
 	return nil
 }
 func trafficAvailability(app core.App) (map[string]bool, error) {
-	available := map[string]bool{"crowdsec_ip": true, "appsec": true}
+	available := map[string]bool{"crowdsec_ip": true, "appsec": true, "anubis": true}
 	edges, err := app.FindAllRecords("edges")
 	if err != nil {
 		return nil, err
@@ -93,7 +110,16 @@ func trafficAvailability(app core.App) (map[string]bool, error) {
 	}
 	return available, nil
 }
-func serviceTrafficPolicy(app core.App, svc *core.Record, validateSelection bool) (*edgev1.TrafficPolicy, error) {
+
+// compiledServiceTraffic separates edge execution fields from the service's
+// persisted profile selections. Anubis remains a route flag on the wire.
+type compiledServiceTraffic struct {
+	CrowdSec *edgev1.TrafficPolicy
+	Anubis   bool
+}
+
+func serviceTrafficPolicy(app core.App, svc *core.Record, validateSelection bool) (*compiledServiceTraffic, error) {
+	compiled := &compiledServiceTraffic{}
 	var policy *edgev1.TrafficPolicy
 	seen := map[string]bool{}
 	old := svc.Original().GetStringSlice("edge_configs")
@@ -132,6 +158,10 @@ func serviceTrafficPolicy(app core.App, svc *core.Record, validateSelection bool
 		if err != nil {
 			return nil, err
 		}
+		if kind == "anubis" {
+			compiled.Anubis = true
+			continue
+		}
 		if policy == nil {
 			policy = &edgev1.TrafficPolicy{FailureAction: "allow"}
 		}
@@ -151,7 +181,8 @@ func serviceTrafficPolicy(app core.App, svc *core.Record, validateSelection bool
 			}
 		}
 	}
-	return policy, nil
+	compiled.CrowdSec = policy
+	return compiled, nil
 }
 func (p *Platform) serviceTrafficConfigs(e *core.RequestEvent) error {
 	svc, err := domainService(e, "readers")

@@ -57,7 +57,7 @@ func TestServiceTrafficCatalogAndAtomicSelection(t *testing.T) {
 	if err := json.Unmarshal(raw, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Items) != 3 {
+	if len(catalog.Items) != 4 {
 		t.Fatalf("catalog=%s", raw)
 	}
 	for _, item := range catalog.Items {
@@ -126,6 +126,42 @@ func TestServiceTrafficRejectsUnavailableAndConflictingProfiles(t *testing.T) {
 		waf.Set("config", options)
 		if _, err := parseTrafficOptions(waf); err == nil {
 			t.Fatalf("accepted invalid options: %v", options)
+		}
+	}
+}
+
+func TestAnubisProfileValidationAndComposition(t *testing.T) {
+	app, svc, edge, ip, _ := trafficFixture(t)
+	profile, err := app.FindFirstRecordByData("edge_configs", "kind", "anubis")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Set("edge_configs", []string{profile.Id})
+	if _, err := serviceTrafficPolicy(app, svc, true); err == nil {
+		t.Fatal("unsupported Anubis selection accepted")
+	}
+	edge.Set("traffic_capabilities", []string{"crowdsec_ip", "appsec", "anubis"})
+	if err := app.Save(edge); err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := serviceTrafficPolicy(app, svc, true)
+	if err != nil || !compiled.Anubis || compiled.CrowdSec != nil {
+		t.Fatal("Anubis incorrectly compiled as CrowdSec", err)
+	}
+	svc.Set("edge_configs", []string{profile.Id, ip.Id})
+	compiled, err = serviceTrafficPolicy(app, svc, true)
+	if err != nil || !compiled.Anubis || compiled.CrowdSec == nil || !compiled.CrowdSec.CrowdsecIp || compiled.CrowdSec.Appsec {
+		t.Fatal("Anubis profile affected CrowdSec policy", err)
+	}
+	duplicate := mustCreate(t, app, "edge_configs", map[string]any{"name": "Other Anubis", "kind": "anubis", "config": map[string]any{"mode": "forward_auth"}})
+	svc.Set("edge_configs", []string{profile.Id, duplicate.Id})
+	if _, err := serviceTrafficPolicy(app, svc, true); err == nil {
+		t.Fatal("conflicting Anubis profiles accepted")
+	}
+	for _, config := range []map[string]any{{"mode": "proxy"}, {"mode": "forward_auth", "failure_action": "allow"}, {"mode": "forward_auth", "api_key": "secret"}} {
+		profile.Set("config", config)
+		if _, err := parseTrafficOptions(profile); err == nil {
+			t.Fatal("unsupported Anubis options accepted")
 		}
 	}
 }

@@ -25,17 +25,29 @@ import (
 
 func TestAnubisServiceSettingSnapshotAndActivity(t *testing.T) {
 	app, svc, d := domainFixture(t)
-	if svc.GetBool("anubis_enabled") {
-		t.Fatal("Anubis must default off")
+	profile, err := app.FindFirstRecordByData("edge_configs", "kind", "anubis")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile.GetBool("default_enabled") || len(svc.GetStringSlice("edge_configs")) != 0 || svc.Collection().Fields.GetByName("anubis_enabled") != nil {
+		t.Fatal("Anubis must be an opt-in profile, not a service field")
 	}
 	if err := saveDomainDNS(app, d.Id, domainTarget(app, svc), domainTarget(app, svc), nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	edge := kproxyEdge(t, app)
+	edge.Set("traffic_capabilities", []string{"anubis"})
+	if err := app.Save(edge); err != nil {
+		t.Fatal(err)
+	}
 	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
 	user, _ := app.FindRecordById("users", ns.GetStringSlice("writers")[0])
 	token, _ := user.NewAuthToken()
-	activityCall(t, app, token, "PATCH", "/api/collections/services/records/"+svc.Id, `{"anubis_enabled":true}`, 200)
+	catalog := activityCall(t, app, token, "GET", "/api/services/"+svc.Id+"/traffic-configs", "", 200)
+	if !strings.Contains(string(catalog), `"kind":"anubis"`) || strings.Contains(string(catalog), `"config":`) {
+		t.Fatal("Anubis missing from safe profile catalog")
+	}
+	activityCall(t, app, token, "PATCH", "/api/collections/services/records/"+svc.Id, `{"edge_configs":["`+profile.Id+`"]}`, 200)
 	snap, err := renderKproxySnapshot(app, edge)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +84,7 @@ func TestAnubisServiceSettingSnapshotAndActivity(t *testing.T) {
 		t.Fatalf("activity count %d", len(events))
 	}
 	data, _ := json.Marshal(events[0].Get("details"))
-	if !strings.Contains(string(data), "anubis_enabled") {
+	if !strings.Contains(string(data), "edge_configs") {
 		t.Fatalf("setting missing from activity: %s", data)
 	}
 }
@@ -224,7 +236,11 @@ func TestKproxyAnubisEndToEnd(t *testing.T) {
 		t.Fatal("disabled service intercepted challenge namespace")
 	}
 	svc, _ = app.FindRecordById("services", svc.Id)
-	svc.Set("anubis_enabled", true)
+	profile, err := app.FindFirstRecordByData("edge_configs", "kind", "anubis")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Set("edge_configs", []string{profile.Id})
 	if err := app.Save(svc); err != nil {
 		t.Fatal(err)
 	}

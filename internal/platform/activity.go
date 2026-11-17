@@ -74,7 +74,7 @@ func writeActivity(app core.App, event activityEvent) error {
 	})
 }
 
-var activityFields = strings.Fields("credits limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb mount_path name display_name avatar run_as kind type tier cell_count desired_state network service path size_mb s3 public runtime stay_current repo_url ref root_dir build_script entrypoint port additional_ports target_port edge_configs anubis_enabled compiled target_binary source_filename source_code git_secret role user enabled expression timezone config verification_method redirect_url certificate")
+var activityFields = strings.Fields("credits limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb mount_path name display_name avatar run_as kind type tier cell_count desired_state network service path size_mb s3 public runtime stay_current repo_url ref root_dir build_script entrypoint port additional_ports target_port edge_configs compiled target_binary source_filename source_code git_secret role user enabled expression timezone config verification_method redirect_url certificate")
 var activityValueFields = strings.Fields("credits limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb mount_path tier cell_count desired_state network service path size_mb s3 public runtime stay_current type compiled role user run_as enabled expression timezone")
 
 func activityState(r *core.Record) map[string]any {

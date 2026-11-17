@@ -263,8 +263,8 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 		deferPolicy := func() {
 			for _, route := range snap.Routes[routeStart:] {
 				if route.ResponseStatus == 0 {
-					route.Traffic = traffic
-					route.AnubisEnabled = svc.GetBool("anubis_enabled")
+					route.Traffic = traffic.CrowdSec
+					route.AnubisEnabled = traffic.Anubis
 				}
 			}
 		}

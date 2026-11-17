@@ -284,7 +284,7 @@ type branchVolume struct {
 
 // Fields a branch takes from its parent when it's created. Everything else starts afresh.
 var branchCopiedFields = []string{"namespace", "type", "git_secret", "root_dir", "runtime", "entrypoint",
-	"build_script", "compiled", "target_binary", "port", "additional_ports", "tier", "edge_configs", "anubis_enabled", "stay_current"}
+	"build_script", "compiled", "target_binary", "port", "additional_ports", "tier", "edge_configs", "stay_current"}
 
 // resetRepository empties the family's Git store. The runner downloads the current
 // branches again. A branch resets the same store as its parent. Running cells are left alone.
