@@ -11,12 +11,12 @@ func TestRPCServiceFieldContract(t *testing.T) {
 		t.Fatal("service metadata lost in transport")
 	}
 	op := d.Operations["connect"]
-	for _, endpoint := range []string{"db.default.internal:3306", "a.b.internal:1", "db-1.net-2.internal:65535"} {
+	for _, endpoint := range []string{"db.default.internal:3306", "a.b.internal:1", "db-1.net-2.internal:65535", "localhost:3306", "db.example.com:3306", "192.0.2.1:5432", "[2001:db8::1]:3306", "[::ffff:192.0.2.1]:3306"} {
 		if err := op.ValidateValues(map[string]any{"database": endpoint}); err != nil {
 			t.Fatal(endpoint, err)
 		}
 	}
-	for _, value := range []any{nil, "", "db.default.internal:0", "db.default.internal:65536", "db.default.internal:03306", "localhost:3306", "http://db.default.internal:3306", "db.x.internal:3306/path", "-db.x.internal:3306", map[string]any{"host": "db"}, []any{"db"}} {
+	for _, value := range []any{nil, "", "db.default.internal:0", "db.default.internal:65536", "db.default.internal:03306", "[not-ip]:3306", "[::1%eth0]:3306", "db:123456", "db:3306\n", "db:33 06", "http://db.default.internal:3306", "db.x.internal:3306/path", "-db.x.internal:3306", map[string]any{"host": "db"}, []any{"db"}} {
 		if op.ValidateValues(map[string]any{"database": value}) == nil {
 			t.Fatalf("accepted %#v", value)
 		}

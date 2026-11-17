@@ -400,7 +400,7 @@ func (p *Platform) executeServiceOperation(t *rpcTarget, id, key string, values 
 	if len(t.serviceFields) > 0 {
 		source, err := p.app.FindRecordById("services", t.service.Id)
 		if err != nil || validateRPCServices(p.app, source, t.serviceFields, t.redactValues) != nil {
-			events = append(events, &rv.RPCEvent{Type: "error", Code: "stale_service", Message: "A selected service changed. Reopen the form and choose an eligible service."})
+			events = append(events, &rv.RPCEvent{Type: "error", Code: "stale_service", Message: "The service configuration or endpoint is no longer valid. Reopen the form and check the address."})
 			save("failed", "stale_service")
 			return
 		}

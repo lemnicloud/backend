@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -316,7 +318,7 @@ func (f *RPCField) validate(value any) error {
 			return errors.New("invalid text length")
 		}
 		if s != "" && f.Type == "service" && !RPCServiceEndpointValid(s) {
-			return errors.New("invalid private service endpoint")
+			return errors.New("invalid service endpoint")
 		}
 		if s != "" && f.Type == "email" {
 			a, e := mail.ParseAddress(s)
@@ -460,18 +462,38 @@ func RPCDescriptorFromProto(p *rv.RPCDescriptor) *RPCDescriptor {
 	return d
 }
 
-// Service selectors carry a canonical private DNS endpoint, never a URL or IP.
-var serviceEndpointPattern = regexp.MustCompile(`^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.internal:([1-9][0-9]{0,4})$`)
+// Service fields carry an address only; runtime filters apply to discovered choices.
 var serviceRuntimePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$`)
+var endpointLabelPattern = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 func RPCServiceRuntimeValid(s string) bool { return s == "" || serviceRuntimePattern.MatchString(s) }
 func RPCServiceEndpointValid(s string) bool {
-	m := serviceEndpointPattern.FindStringSubmatch(s)
-	if m == nil {
+	host, port, err := net.SplitHostPort(s)
+	if err != nil || host == "" || len(port) == 0 || port[0] == '0' {
 		return false
 	}
-	n, err := strconv.Atoi(m[3])
-	return err == nil && n >= 1 && n <= 65535
+	for _, c := range port {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return false
+	}
+	if strings.HasPrefix(s, "[") {
+		ip, err := netip.ParseAddr(host)
+		return err == nil && ip.Is6() && ip.Zone() == ""
+	}
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+		if !endpointLabelPattern.MatchString(label) {
+			return false
+		}
+	}
+	return true
 }
 func (d *RPCDescriptor) HasServiceFields() bool {
 	for _, op := range d.Operations {

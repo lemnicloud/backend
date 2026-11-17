@@ -136,8 +136,8 @@ func validateRPCServices(app core.App, source *core.Record, fields map[string]*a
 			}
 		}
 		endpoint, ok := value.(string)
-		if !ok || !serviceEndpointEligible(app, source, f.Runtime, endpoint) {
-			return apis.NewBadRequestError("Choose an eligible service for "+key+" on the same private network.", nil)
+		if !ok || !api.RPCServiceEndpointValid(endpoint) {
+			return apis.NewBadRequestError("Choose a service or enter a valid host:port endpoint for "+key+".", nil)
 		}
 	}
 	return nil
@@ -152,8 +152,8 @@ func unmetRequiredForService(app core.App, source *core.Record, required map[str
 			continue
 		}
 		value, secret, ok := have(key)
-		if !ok || secret || !serviceEndpointEligible(app, source, spec.Runtime, value) {
-			return "Choose an eligible service for " + key + " on the same private network."
+		if !ok || secret || !api.RPCServiceEndpointValid(value) {
+			return "Choose a service or enter a valid host:port endpoint for " + key + "."
 		}
 	}
 	return ""

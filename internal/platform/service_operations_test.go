@@ -129,8 +129,8 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	if len(events) != 0 {
 		t.Fatal("read or unauthorized operation entered activity")
 	}
-	body := `{"request_key":"request-one","runtime_version":"` + v.Id + `","descriptor_hash":"` + d.Hash() + `","values":{"email":"owner@example.com","password":"secret_canary"}}`
-	invalidEndpoint := strings.Replace(body, `"password":"secret_canary"`, `"password":"secret_canary","database":"database.other.internal:3306"`, 1)
+	body := `{"request_key":"request-one","runtime_version":"` + v.Id + `","descriptor_hash":"` + d.Hash() + `","values":{"email":"owner@example.com","password":"secret_canary","database":"db.example.com:3306"}}`
+	invalidEndpoint := strings.Replace(body, `db.example.com:3306`, `https://database.example.com:3306`, 1)
 	call(token, "POST", "/operations/admin.upsert/invoke", invalidEndpoint, 400)
 	raw := call(token, "POST", "/operations/admin.upsert/invoke", body, 202)
 	var run map[string]any

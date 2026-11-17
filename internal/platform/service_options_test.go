@@ -35,8 +35,8 @@ func TestServiceOptionsEligibilityConfigurationAndActivity(t *testing.T) {
 	if err := app.Save(target); err != nil {
 		t.Fatal(err)
 	}
-	if validateRPCServices(app, source, fields, map[string]any{"database": endpoint}) == nil {
-		t.Fatal("stale port accepted")
+	if validateRPCServices(app, source, fields, map[string]any{"database": endpoint}) != nil {
+		t.Fatal("custom endpoint rejected")
 	}
 	target.Set("port", 3306)
 	if err := app.Save(target); err != nil {
@@ -58,8 +58,8 @@ func TestServiceOptionsEligibilityConfigurationAndActivity(t *testing.T) {
 	if msg := unmetRequiredInputs(app, source, []envVarInput{{Key: "DB_HOST", Value: ptr(endpoint)}}); msg != "" {
 		t.Fatal(msg)
 	}
-	if msg := unmetRequiredInputs(app, source, []envVarInput{{Key: "DB_HOST", Value: ptr("database.other.internal:3306")}}); msg == "" {
-		t.Fatal("forged configuration endpoint accepted")
+	if msg := unmetRequiredInputs(app, source, []envVarInput{{Key: "DB_HOST", Value: ptr("db.example.com:3306")}}); msg != "" {
+		t.Fatal("custom configuration endpoint rejected")
 	}
 	if msg := unmetRequiredInputs(app, source, []envVarInput{{Key: "DB_HOST", Value: ptr(endpoint), Stage: envStageBuild}}); msg == "" {
 		t.Fatal("build-stage dependency accepted")
