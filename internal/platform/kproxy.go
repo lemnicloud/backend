@@ -54,7 +54,7 @@ func (s *edgeServer) Watch(req *edgev1.WatchRequest, stream grpc.ServerStreaming
 		return err
 	}
 	caps := []string{}
-	for _, kind := range []string{"crowdsec_ip", "appsec"} {
+	for _, kind := range []string{"crowdsec_ip", "appsec", "anubis"} {
 		if slices.Contains(req.TrafficCapabilities, kind) {
 			caps = append(caps, kind)
 		}
@@ -264,6 +264,7 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 			for _, route := range snap.Routes[routeStart:] {
 				if route.ResponseStatus == 0 {
 					route.Traffic = traffic
+					route.AnubisEnabled = svc.GetBool("anubis_enabled")
 				}
 			}
 		}

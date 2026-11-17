@@ -470,6 +470,7 @@ type Route struct {
 	ResponseBody   string                 `protobuf:"bytes,9,opt,name=response_body,json=responseBody,proto3" json:"response_body,omitempty"`
 	ResponseStatus uint32                 `protobuf:"varint,10,opt,name=response_status,json=responseStatus,proto3" json:"response_status,omitempty"`
 	Traffic        *TrafficPolicy         `protobuf:"bytes,11,opt,name=traffic,proto3" json:"traffic,omitempty"`
+	AnubisEnabled  bool                   `protobuf:"varint,12,opt,name=anubis_enabled,json=anubisEnabled,proto3" json:"anubis_enabled,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -579,6 +580,13 @@ func (x *Route) GetTraffic() *TrafficPolicy {
 		return x.Traffic
 	}
 	return nil
+}
+
+func (x *Route) GetAnubisEnabled() bool {
+	if x != nil {
+		return x.AnubisEnabled
+	}
+	return false
 }
 
 type Certificate struct {
@@ -1090,7 +1098,7 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\n" +
 	"service_id\x18\x02 \x01(\tR\tserviceId\x12!\n" +
 	"\fservice_name\x18\x03 \x01(\tR\vserviceName\x12&\n" +
-	"\x0flogs_account_id\x18\x04 \x01(\tR\rlogsAccountId\"\x8d\x03\n" +
+	"\x0flogs_account_id\x18\x04 \x01(\tR\rlogsAccountId\"\xb4\x03\n" +
 	"\x05Route\x12\x14\n" +
 	"\x05hosts\x18\x01 \x03(\tR\x05hosts\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x14\n" +
@@ -1105,7 +1113,8 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\rresponse_body\x18\t \x01(\tR\fresponseBody\x12'\n" +
 	"\x0fresponse_status\x18\n" +
 	" \x01(\rR\x0eresponseStatus\x12;\n" +
-	"\atraffic\x18\v \x01(\v2!.angelcloud.edge.v1.TrafficPolicyR\atraffic\"t\n" +
+	"\atraffic\x18\v \x01(\v2!.angelcloud.edge.v1.TrafficPolicyR\atraffic\x12%\n" +
+	"\x0eanubis_enabled\x18\f \x01(\bR\ranubisEnabled\"t\n" +
 	"\vCertificate\x12\x14\n" +
 	"\x05names\x18\x01 \x03(\tR\x05names\x12'\n" +
 	"\x0fcertificate_pem\x18\x02 \x01(\tR\x0ecertificatePem\x12&\n" +

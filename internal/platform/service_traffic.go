@@ -192,6 +192,9 @@ func (p *Platform) serviceTrafficConfigs(e *core.RequestEvent) error {
 }
 func checkTrafficCapabilities(snap *edgev1.Snapshot, caps []string) error {
 	for _, route := range snap.Routes {
+		if route.AnubisEnabled && !slices.Contains(caps, "anubis") {
+			return errors.New("edge does not support Anubis")
+		}
 		p := route.Traffic
 		if p != nil && ((p.CrowdsecIp && !slices.Contains(caps, "crowdsec_ip")) || (p.Appsec && !slices.Contains(caps, "appsec"))) {
 			return errors.New("edge does not support selected service traffic policy")
