@@ -15,10 +15,11 @@ import (
 // which is never saved: code sets it like a normal field, and it's sealed as the record is written.
 // A record loaded from the database doesn't have it, so read it with sealedValue.
 var sealedFields = map[string][]string{
-	"services": {"repo_url", "source_code"},
-	"releases": {"source_code"},
-	"secrets":  {"password", "private_key", "passphrase", "secret"},
-	"webhooks": {"secret"},
+	"backup_connections": {"token"},
+	"services":           {"repo_url", "source_code"},
+	"releases":           {"source_code"},
+	"secrets":            {"password", "private_key", "passphrase", "secret"},
+	"webhooks":           {"secret"},
 }
 
 func sealedColumn(field string) string { return field + "_sealed" }

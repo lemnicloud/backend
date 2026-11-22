@@ -60,7 +60,7 @@ func (p *Platform) listVolumeSnapshots(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
-	items, err := e.App.FindRecordsByFilter("volume_snapshots", "volume = {:v}", "-created", 0, 0, dbx.Params{"v": v.Id})
+	items, err := e.App.FindRecordsByFilter("volume_snapshots", "volume = {:v} && temporary = false", "-created", 0, 0, dbx.Params{"v": v.Id})
 	if err != nil {
 		return err
 	}
@@ -199,6 +199,9 @@ func applyVolumeSnapshotStatuses(app core.App, v *core.Record, statuses []api.Vo
 		if err = app.Save(s); err != nil {
 			return err
 		}
+		if err = applyBackupStatus(app, s, state.Backup); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -251,6 +254,13 @@ func (p *Platform) queueVolumeSnapshot(app core.App, volume, user, name, schedul
 	return s, nil
 }
 func queueVolumeSnapshotDeletion(app core.App, s *core.Record) error {
+	active, err := app.CountRecords("volume_backups", dbx.HashExp{"snapshot": s.Id, "status": []any{"pending", "running"}})
+	if err != nil {
+		return err
+	}
+	if active > 0 {
+		return apis.NewBadRequestError("Wait for the off-host backup to finish before deleting this snapshot.", nil)
+	}
 	restores, err := app.FindAllRecords("volumes", dbx.HashExp{"restore_snapshot": s.Id})
 	if err != nil {
 		return err

@@ -81,3 +81,12 @@ exposes authorized service-operation APIs and records invoke requests in namespa
 Activity; application execution runs on a capable runner as UID 1000. See
 [Service operations](../docs/service-operations.md) for the JSON contract, Manage
 UI, PocketBase adapter, r2 catalog and deployment order.
+
+## Google Drive volume exports
+
+Scheduled jobs support `volume.export`, using a user-connected Google Drive
+account. Configure `ANGEL_GOOGLE_CLIENT_ID`, `ANGEL_GOOGLE_CLIENT_SECRET`, and
+`ANGEL_GOOGLE_REDIRECT_URL` in the backend service environment before enabling
+connections. The callback is `/app/google-drive/callback`. See
+[`../docs/volume-backups.md`](../docs/volume-backups.md) for OAuth setup, provider
+boundaries, retention, and recovery limits.

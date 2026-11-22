@@ -195,6 +195,30 @@ func (p *Platform) listScheduledRuns(e *core.RequestEvent) error {
 	if runs == nil {
 		runs = []*core.Record{}
 	}
+	if job.GetString("kind") == "volume.export" && len(runs) > 0 {
+		ids := make([]any, 0, len(runs))
+		for _, run := range runs {
+			ids = append(ids, run.GetString("result_id"))
+		}
+		backups, err := e.App.FindAllRecords("volume_backups", dbx.HashExp{"namespace": ns, "schedule_id": job.Id, "id": ids})
+		if err != nil {
+			return err
+		}
+		byID := map[string]*core.Record{}
+		for _, b := range backups {
+			byID[b.Id] = b
+		}
+		for _, run := range runs {
+			if b := byID[run.GetString("result_id")]; b != nil {
+				fileURL := ""
+				if provider := backupProviders[b.GetString("provider")]; provider != nil {
+					fileURL = provider.FileURL(b.GetString("file_id"))
+				}
+				run.WithCustomData(true)
+				run.Set("backup", map[string]any{"filename": b.GetString("filename"), "file_id": b.GetString("file_id"), "file_url": fileURL, "bytes": b.GetInt("bytes")})
+			}
+		}
+	}
 	return e.JSON(http.StatusOK, runs)
 }
 

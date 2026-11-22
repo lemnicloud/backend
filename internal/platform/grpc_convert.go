@@ -254,7 +254,7 @@ func runtimeReportFromProto(r *runnerv1.RuntimeReport) (RuntimeVersionStatus, er
 func volumeReportFromProto(r *runnerv1.VolumeReport) (api.VolumeStatus, error) {
 	out := api.VolumeStatus{UsedBytes: r.GetUsedBytes(), Error: r.GetError(), Destroyed: r.GetDestroyed(), SnapshotUsedBytes: r.GetSnapshotUsedBytes(), LiveUsedBytes: r.GetLiveUsedBytes()}
 	for _, s := range r.GetSnapshots() {
-		out.Snapshots = append(out.Snapshots, api.VolumeSnapshotStatus{ID: s.GetId(), Status: s.GetStatus(), Error: s.GetError(), ReferencedBytes: s.GetReferencedBytes(), UniqueBytes: s.GetUniqueBytes()})
+		out.Snapshots = append(out.Snapshots, api.VolumeSnapshotStatus{ID: s.GetId(), Status: s.GetStatus(), Error: s.GetError(), ReferencedBytes: s.GetReferencedBytes(), UniqueBytes: s.GetUniqueBytes(), Backup: api.VolumeBackupStatusFromProto(s.GetBackup())})
 	}
 	if r.GetDestroyed() && r.GetStatus() == runnerv1.VolumeState_VOLUME_STATE_UNSPECIFIED {
 		return out, nil
@@ -403,7 +403,7 @@ func asInt32(n int) (int32, bool) {
 func volumeSnapshotsProto(snapshots []api.VolumeSnapshot) []*runnerv1.VolumeSnapshot {
 	var out []*runnerv1.VolumeSnapshot
 	for _, s := range snapshots {
-		out = append(out, &runnerv1.VolumeSnapshot{Id: s.ID, DesiredState: s.DesiredState, Status: s.Status})
+		out = append(out, &runnerv1.VolumeSnapshot{Id: s.ID, DesiredState: s.DesiredState, Status: s.Status, Backup: api.VolumeBackupProto(s.Backup)})
 	}
 	return out
 }

@@ -26,6 +26,14 @@ var activityServiceActions = map[string]string{
 	"DELETE domains/{domain}": "domain.deleted", "POST routes": "route.created", "DELETE routes/{route}": "route.deleted",
 	"POST webhooks": "webhook.created", "PATCH webhooks/{webhook}": "webhook.updated", "POST webhooks/{webhook}/rotate": "webhook.rotated", "DELETE webhooks/{webhook}": "webhook.deleted",
 }
+
+// These handlers authorize OAuth/connection ownership themselves and use the
+// shared writer explicitly, with network I/O outside the commit transaction.
+var activityExplicitActions = map[string]string{
+	"POST backup-connections/google-drive/complete":          "backup.connection_connected",
+	"DELETE namespaces/{id}/backup-connections/{connection}": "backup.connection_disconnected",
+}
+
 var activityNamespaceActions = map[string]string{
 	"POST members": "member.added", "POST secrets": "secret.created", "PATCH secrets/{secret}": "secret.updated", "DELETE secrets/{secret}": "secret.deleted",
 	"POST scheduled-jobs": "scheduled_job.created", "PUT scheduled-jobs/{job}": "scheduled_job.updated", "DELETE scheduled-jobs/{job}": "scheduled_job.deleted", "POST scheduled-jobs/{job}/run": "scheduled_job.run_requested",

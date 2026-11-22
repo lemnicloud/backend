@@ -11,6 +11,7 @@ import (
 // Collections whose changes affect what runners or edges should do.
 // Every create, update or delete in them bumps the global revision.
 var watchedCollections = []string{
+	"backup_connections", "volume_backups",
 	"platform_config", "runner_pools", "tiers", "runners", "edges", "runtimes", "runtime_versions",
 	"secrets", "services", "env_vars", "releases", "cells", "networks", "volumes", "volume_snapshots",
 }

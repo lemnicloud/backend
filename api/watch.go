@@ -160,17 +160,19 @@ type CellVolume struct {
 
 // VolumeSnapshot is one desired native snapshot on a volume.
 type VolumeSnapshot struct {
-	Status       string `json:"status"`
-	ID           string `json:"id"`
-	DesiredState string `json:"desired_state"`
+	Backup       *VolumeBackup `json:"backup,omitempty"`
+	Status       string        `json:"status"`
+	ID           string        `json:"id"`
+	DesiredState string        `json:"desired_state"`
 }
 
 type VolumeSnapshotStatus struct {
-	ID              string `json:"id"`
-	Status          string `json:"status"`
-	Error           string `json:"error,omitempty"`
-	ReferencedBytes int64  `json:"referenced_bytes"`
-	UniqueBytes     int64  `json:"unique_bytes"`
+	Backup          *VolumeBackupStatus `json:"backup,omitempty"`
+	ID              string              `json:"id"`
+	Status          string              `json:"status"`
+	Error           string              `json:"error,omitempty"`
+	ReferencedBytes int64               `json:"referenced_bytes"`
+	UniqueBytes     int64               `json:"unique_bytes"`
 }
 
 // VolumeStatus is what a runner reports about a volume.
@@ -212,7 +214,7 @@ type Runner struct {
 
 // RuntimeVersion is a runtime version this runner's pool should have.
 type RuntimeVersion struct {
-    RPC string `json:"rpc,omitempty"`
+	RPC            string          `json:"rpc,omitempty"`
 	ID             string          `json:"id"`
 	Runtime        string          `json:"runtime"`
 	Version        int             `json:"version"`

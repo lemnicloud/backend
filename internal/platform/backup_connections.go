@@ -1,0 +1,241 @@
+package platform
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"os"
+	"sync"
+	"time"
+
+	"angelcloud/backend/api"
+	"angelcloud/backend/backup/googledrive"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"golang.org/x/oauth2"
+)
+
+// Provider authentication is separate from the scheduler and archive lifecycle.
+type backupProvider interface {
+	Destination(core.App, *core.Record) (api.BackupDestination, error)
+	FileURL(string) string
+}
+
+var backupProviders = map[string]backupProvider{"google_drive": googleBackupProvider{}}
+
+type googleBackupProvider struct{}
+
+func (googleBackupProvider) FileURL(id string) string {
+	if !googledrive.ID.MatchString(id) {
+		return ""
+	}
+	return "https://drive.google.com/file/d/" + id + "/view"
+}
+
+func (googleBackupProvider) Destination(app core.App, r *core.Record) (api.BackupDestination, error) {
+	conf, err := googleBackupOAuth()
+	if err != nil {
+		return api.BackupDestination{}, err
+	}
+	token, err := sealedValue(app, r, "token")
+	if err != nil || token == "" {
+		return api.BackupDestination{}, googledrive.ErrReconnect
+	}
+	return api.BackupDestination{GoogleDrive: &api.GoogleDriveDestination{ClientID: conf.ClientID, ClientSecret: conf.ClientSecret, RefreshToken: token, FolderID: r.GetString("folder_id")}}, nil
+}
+func googleBackupOAuth() (oauth2.Config, error) {
+	id, secret, redirect := os.Getenv("ANGEL_GOOGLE_CLIENT_ID"), os.Getenv("ANGEL_GOOGLE_CLIENT_SECRET"), os.Getenv("ANGEL_GOOGLE_REDIRECT_URL")
+	u, err := url.Parse(redirect)
+	if id == "" || secret == "" || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return oauth2.Config{}, apis.NewApiError(503, "Google Drive connections are not configured by the operator.", nil)
+	}
+	return googledrive.OAuthConfig(id, secret, redirect), nil
+}
+
+type driveAuthorization struct {
+	user, namespace, name, verifier string
+	expires                         time.Time
+}
+type driveAuthorizations struct {
+	sync.Mutex
+	states map[string]driveAuthorization
+}
+
+func (p *Platform) bindBackupConnections(se *core.ServeEvent) {
+	se.Router.GET("/api/namespaces/{id}/backup-connections", p.listBackupConnections).Bind(apis.RequireAuth("users"))
+	se.Router.POST("/api/namespaces/{id}/backup-connections/google-drive", requireApproved(p.startGoogleBackupConnection)).Bind(apis.RequireAuth("users"), apis.BodyLimit(4096))
+	se.Router.POST("/api/backup-connections/google-drive/complete", requireApproved(p.completeGoogleBackupConnection)).Bind(apis.RequireAuth("users"), apis.BodyLimit(16384))
+	se.Router.DELETE("/api/namespaces/{id}/backup-connections/{connection}", requireApproved(p.deleteBackupConnection)).Bind(apis.RequireAuth("users"))
+}
+func backupConnectionView(r *core.Record) map[string]any {
+	return map[string]any{"id": r.Id, "name": r.GetString("name"), "provider": r.GetString("provider"), "folder_id": r.GetString("folder_id")}
+}
+func (p *Platform) listBackupConnections(e *core.RequestEvent) error {
+	ns, err := secretNamespace(e, "readers")
+	if err != nil {
+		return err
+	}
+	rows, err := e.App.FindAllRecords("backup_connections", dbx.HashExp{"namespace": ns.Id})
+	if err != nil {
+		return err
+	}
+	out := []map[string]any{}
+	for _, r := range rows {
+		out = append(out, backupConnectionView(r))
+	}
+	_, configErr := googleBackupOAuth()
+	return e.JSON(200, map[string]any{"items": out, "google_drive_available": configErr == nil})
+}
+func (p *Platform) startGoogleBackupConnection(e *core.RequestEvent) error {
+	ns, err := secretNamespace(e, "writers")
+	if err != nil {
+		return err
+	}
+	conf, err := googleBackupOAuth()
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if e.BindBody(&body) != nil {
+		return e.BadRequestError("Invalid connection.", nil)
+	}
+	name, err := cleanSecretName(body.Name)
+	if err != nil {
+		return e.BadRequestError(err.Error(), nil)
+	}
+	state, verifier := randomHex(32), oauth2.GenerateVerifier()
+	h := &p.driveAuth
+	h.Lock()
+	defer h.Unlock()
+	if h.states == nil {
+		h.states = map[string]driveAuthorization{}
+	}
+	for key, pending := range h.states {
+		if time.Now().After(pending.expires) {
+			delete(h.states, key)
+		}
+	}
+	count := 0
+	for _, pending := range h.states {
+		if pending.user == e.Auth.Id {
+			count++
+		}
+	}
+	if count >= 10 {
+		return apis.NewApiError(429, "Finish a pending connection or try again later.", nil)
+	}
+	if len(h.states) >= 1000 {
+		return apis.NewApiError(429, "Too many pending connections. Try again later.", nil)
+	}
+	h.states[state] = driveAuthorization{user: e.Auth.Id, namespace: ns.Id, name: name, verifier: verifier, expires: time.Now().Add(10 * time.Minute)}
+	return e.JSON(200, map[string]string{"url": conf.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"), oauth2.S256ChallengeOption(verifier))})
+}
+func (p *Platform) completeGoogleBackupConnection(e *core.RequestEvent) (result error) {
+	var body struct {
+		Code  string `json:"code"`
+		State string `json:"state"`
+	}
+	if e.BindBody(&body) != nil || body.Code == "" {
+		return e.BadRequestError("Google authorization was not completed.", nil)
+	}
+	h := &p.driveAuth
+	h.Lock()
+	pending, ok := h.states[body.State]
+	if ok && pending.user == e.Auth.Id {
+		delete(h.states, body.State)
+	}
+	h.Unlock()
+	if !ok || pending.user != e.Auth.Id || time.Now().After(pending.expires) {
+		return e.BadRequestError("This connection request expired. Connect Google Drive again.", nil)
+	}
+	if err := scheduledNamespaceAccess(e.App, pending.namespace, e.Auth.Id, true); err != nil {
+		return err
+	}
+	event := activityEvent{Namespace: pending.namespace, Action: activityExplicitActions["POST backup-connections/google-drive/complete"], ResourceType: "namespace", ResourceID: pending.namespace}
+	activityUser(e, &event)
+	// All OAuth and provider network calls finish before reserving the database writer.
+	defer func() {
+		if result != nil {
+			event.Result, event.ErrorCode = "failed", "connection_failed"
+			_ = writeActivity(e.App, event)
+		}
+	}()
+	conf, err := googleBackupOAuth()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(e.Request.Context(), 45*time.Second)
+	defer cancel()
+	token, err := conf.Exchange(ctx, body.Code, oauth2.VerifierOption(pending.verifier))
+	if err != nil || token.RefreshToken == "" {
+		return e.BadRequestError("Google Drive authorization failed. Connect again and grant offline access.", nil)
+	}
+	destination := api.GoogleDriveDestination{ClientID: conf.ClientID, ClientSecret: conf.ClientSecret, RefreshToken: token.RefreshToken}
+	folder, err := googledrive.New(ctx, destination).CreateFolder(ctx, "AngelCloud backups")
+	if err != nil {
+		return e.BadRequestError("The backup folder could not be created in Google Drive. Try connecting again.", nil)
+	}
+	var saved *core.Record
+	err = e.App.RunInTransaction(func(tx core.App) error {
+		if err := scheduledNamespaceAccess(tx, pending.namespace, e.Auth.Id, true); err != nil {
+			return err
+		}
+		c, err := tx.FindCollectionByNameOrId("backup_connections")
+		if err != nil {
+			return err
+		}
+		saved = core.NewRecord(c)
+		saved.Set("namespace", pending.namespace)
+		saved.Set("created_by", e.Auth.Id)
+		saved.Set("name", pending.name)
+		saved.Set("provider", "google_drive")
+		saved.Set("folder_id", folder)
+		saved.Set("token", token.RefreshToken)
+		if err = tx.Save(saved); err != nil {
+			return err
+		}
+		event.ResourceType, event.ResourceID, event.ResourceName = "backup_connection", saved.Id, pending.name
+		event.Result, event.Details = "succeeded", map[string]any{"provider": "google_drive"}
+		return writeActivity(tx, event)
+	})
+	if err != nil {
+		return err
+	}
+	return e.JSON(200, map[string]any{"namespace": pending.namespace, "connection": backupConnectionView(saved)})
+}
+func (p *Platform) deleteBackupConnection(e *core.RequestEvent) error {
+	ns, err := secretNamespace(e, "writers")
+	if err != nil {
+		return err
+	}
+	var event *activityEvent
+	err = e.App.RunInTransaction(func(tx core.App) error {
+		if err := scheduledNamespaceAccess(tx, ns.Id, e.Auth.Id, true); err != nil {
+			return err
+		}
+		r, err := tx.FindRecordById("backup_connections", e.Request.PathValue("connection"))
+		if err != nil || r.GetString("namespace") != ns.Id {
+			return e.NotFoundError("Connection not found.", nil)
+		}
+		event = &activityEvent{Namespace: ns.Id, Action: activityExplicitActions["DELETE namespaces/{id}/backup-connections/{connection}"], ResourceType: "backup_connection", ResourceID: r.Id, ResourceName: r.GetString("name"), Result: "succeeded"}
+		activityUser(e, event)
+		if err = tx.Delete(r); err != nil {
+			return err
+		}
+		if err = writeActivity(tx, *event); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		if event != nil {
+			event.Result, event.ErrorCode = "failed", "disconnect_failed"
+			_ = writeActivity(e.App, *event)
+		}
+		return err
+	}
+	return e.NoContent(http.StatusNoContent)
+}

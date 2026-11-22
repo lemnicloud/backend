@@ -28,6 +28,7 @@ enum Capability {
   CAPABILITY_SERVICE_RPC = 7;
   CAPABILITY_SERVICE_RPC_TABLES = 8;
   CAPABILITY_SERVICE_RPC_SERVICES = 9;
+  CAPABILITY_VOLUME_BACKUPS = 10;
 }
 
 enum ErrorReason {
@@ -286,7 +287,28 @@ message GitReport {
   string error = 3;
 }
 
+message GoogleDriveDestination {
+ string client_id = 1;
+ string client_secret = 2;
+ string refresh_token = 3;
+ string folder_id = 4;
+}
+message BackupDestination { oneof provider { GoogleDriveDestination google_drive = 1; } }
+message VolumeBackup {
+ string id = 1;
+ string schedule_id = 2;
+ string filename = 3;
+ int32 keep_last = 4;
+ BackupDestination destination = 5;
+}
+message VolumeBackupStatus {
+ string status = 1;
+ string file_id = 2;
+ int64 bytes = 3;
+ string error = 4;
+}
 message VolumeSnapshot {
+  VolumeBackup backup = 4;
   string id = 1;
   string desired_state = 2;
   // "ready" also marks a previously captured snapshot that must never be recreated.
@@ -294,6 +316,7 @@ message VolumeSnapshot {
 }
 
 message VolumeSnapshotStatus {
+  VolumeBackupStatus backup = 6;
   string id = 1;
   string status = 2;
   string error = 3;

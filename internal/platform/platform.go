@@ -14,6 +14,7 @@ import (
 
 // Platform carries state shared by hooks and handlers.
 type Platform struct {
+	driveAuth         driveAuthorizations
 	scheduledMu       sync.Mutex
 	scheduledStopped  atomic.Bool
 	scheduledHandlers map[string]scheduledJobHandler
@@ -68,7 +69,7 @@ func Register(app core.App) *Platform {
 	p.bindBranches()
 	p.bindNetworks()
 	p.bindVolumes()
-	p.scheduledHandlers = map[string]scheduledJobHandler{"volume.snapshot": snapshotJobHandler{p: p}}
+	p.scheduledHandlers = map[string]scheduledJobHandler{"volume.snapshot": snapshotJobHandler{p: p}, "volume.export": backupJobHandler{p: p}}
 	p.bindScheduledJobs()
 	p.bindRuntimes()
 	p.bindRuntimeUpdates()
@@ -98,6 +99,7 @@ func Register(app core.App) *Platform {
 		p.bindFileRoutes(se)
 		p.bindVolumeSnapshots(se)
 		p.bindScheduledJobRoutes(se)
+		p.bindBackupConnections(se)
 		p.bindSecretRoutes(se)
 		p.bindWebhookRoutes(se)
 		se.Router.GET("/api/services/{id}/traffic-configs", p.serviceTrafficConfigs).Bind(apis.RequireAuth("users"))

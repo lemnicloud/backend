@@ -348,7 +348,11 @@ func snapshotRecords(tx core.App, runnerID string) (*api.WatchResponse, error) {
 	for _, snapshot := range snapshots {
 		for i := range s.Volumes {
 			if s.Volumes[i].ID == snapshot.GetString("volume") {
-				s.Volumes[i].Snapshots = append(s.Volumes[i].Snapshots, api.VolumeSnapshot{ID: snapshot.Id, DesiredState: snapshot.GetString("desired_state"), Status: snapshotCreationState(snapshot)})
+				backup, err := backupForSnapshot(tx, snapshot)
+				if err != nil {
+					return nil, err
+				}
+				s.Volumes[i].Snapshots = append(s.Volumes[i].Snapshots, api.VolumeSnapshot{ID: snapshot.Id, DesiredState: snapshot.GetString("desired_state"), Status: snapshotCreationState(snapshot), Backup: backup})
 			}
 		}
 	}
