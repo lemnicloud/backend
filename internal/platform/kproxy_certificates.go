@@ -184,6 +184,8 @@ func (s edgeAssetStorage) Stat(ctx context.Context, key string) (certmagic.KeyIn
 	return certmagic.KeyInfo{}, fs.ErrNotExist
 }
 
+const cloudflareAPITokenKey = "edge.cloudflare_api_token"
+
 type edgeCertificateManager struct {
 	mu      sync.Mutex
 	configs map[string]*certmagic.Config
@@ -198,10 +200,18 @@ func newEdgeCertificateManager() *edgeCertificateManager {
 func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope, host string) (*certmagic.Config, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	sum := sha256.Sum256([]byte(edge.GetString("acme_email") + edge.GetString("dns_provider") + edge.GetString("dns_token_env") + configString(app, "edge.acme_ca")))
 	// Only wildcard subjects require operator DNS access. Customer hostnames
 	// prove routing through HTTP-01, without access to their DNS provider.
 	dnsChallenge := strings.HasPrefix(host, "*.")
+	token := ""
+	if dnsChallenge && edge.GetString("dns_provider") != "" {
+		token = configString(app, cloudflareAPITokenKey)
+		if token == "" {
+			return nil, errors.New("Cloudflare API token is not configured in platform_config")
+		}
+	}
+	// Token rotation replaces DNS issuers at the next certificate maintenance pass.
+	sum := sha256.Sum256([]byte(edge.GetString("acme_email") + "\x00" + edge.GetString("dns_provider") + "\x00" + configString(app, "edge.acme_ca") + "\x00" + token))
 	key := edge.Id + "/" + scope + fmt.Sprintf("/%t/%x", dnsChallenge, sum[:8])
 	if cfg := m.configs[key]; cfg != nil {
 		return cfg, nil
@@ -210,14 +220,9 @@ func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope, 
 	cache := certmagic.NewCache(certmagic.CacheOptions{GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) { return cfg, nil }})
 	cfg = certmagic.New(cache, certmagic.Config{Storage: edgeAssetStorage{app, scope}})
 	iss := certmagic.NewACMEIssuer(cfg, certmagic.ACMEIssuer{CA: configString(app, "edge.acme_ca"), Email: edge.GetString("acme_email"), Agreed: true, DisableTLSALPNChallenge: true, ListenHost: "127.0.0.1", AltHTTPPort: 9089})
-	// DNS credentials remain backend environment references, as with the old edge.
+	// DNS credentials remain on the backend; proxies receive only certificates.
 	provider := edge.GetString("dns_provider")
 	if dnsChallenge && provider != "" {
-		token := os.Getenv(edge.GetString("dns_token_env"))
-		if token == "" {
-			cache.Stop()
-			return nil, fmt.Errorf("backend DNS token environment is missing")
-		}
 		iss.DNS01Solver = &certmagic.DNS01Solver{DNSManager: certmagic.DNSManager{DNSProvider: &cloudflare.Provider{APIToken: token}}}
 		iss.DisableHTTPChallenge = true
 	}

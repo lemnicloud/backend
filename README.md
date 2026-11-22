@@ -85,8 +85,9 @@ UI, PocketBase adapter, r2 catalog and deployment order.
 ## Google Drive volume exports
 
 Scheduled jobs support `volume.export`, using a user-connected Google Drive
-account. Configure `ANGEL_GOOGLE_CLIENT_ID`, `ANGEL_GOOGLE_CLIENT_SECRET`, and
-`ANGEL_GOOGLE_REDIRECT_URL` in the backend service environment before enabling
-connections. The callback is `/app/google-drive/callback`. See
+account. Set the global `platform_config` key `storage.export.google_drive` to a JSON
+object with `client_id`, `client_secret`, and `redirect_url` before enabling
+connections. Changes take effect without restarting the backend. The callback is
+`/app/google-drive/callback`. See
 [`../docs/volume-backups.md`](../docs/volume-backups.md) for OAuth setup, provider
 boundaries, retention, and recovery limits.

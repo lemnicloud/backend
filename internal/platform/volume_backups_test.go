@@ -17,11 +17,9 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
-func configureBackupOAuth(t *testing.T) {
+func configureBackupOAuth(t *testing.T, app core.App) *core.Record {
 	t.Helper()
-	t.Setenv("ANGEL_GOOGLE_CLIENT_ID", "test-client")
-	t.Setenv("ANGEL_GOOGLE_CLIENT_SECRET", "client-secret-canary")
-	t.Setenv("ANGEL_GOOGLE_REDIRECT_URL", "https://console.example/app/google-drive/callback")
+	return mustCreate(t, app, "platform_config", map[string]any{"key": googleBackupConfigKey, "scope": "global", "value": map[string]string{"client_id": "test-client", "client_secret": "client-secret-canary", "redirect_url": "https://console.example/app/google-drive/callback"}})
 }
 
 type backupRoundTripper struct {
@@ -41,7 +39,6 @@ func (b backupRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	return b.base.RoundTrip(copy)
 }
 func TestGoogleDriveConnectionOAuthIsolationSealingAndActivity(t *testing.T) {
-	configureBackupOAuth(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/token" {
@@ -63,6 +60,7 @@ func TestGoogleDriveConnectionOAuthIsolationSealingAndActivity(t *testing.T) {
 	http.DefaultTransport = backupRoundTripper{base: previous, target: endpoint}
 	defer func() { http.DefaultTransport = previous }()
 	f := newScheduleFixture(t)
+	configureBackupOAuth(t, f.app)
 	token := userToken(t, f.app, "erin")
 	start := func() (string, string) {
 		raw := activityCall(t, f.app, token, "POST", "/api/namespaces/"+f.ns.Id+"/backup-connections/google-drive", `{"name":"My Drive"}`, 200)
@@ -130,8 +128,8 @@ func TestGoogleDriveConnectionOAuthIsolationSealingAndActivity(t *testing.T) {
 	}
 }
 func TestScheduledBackupLifecycleAndIsolation(t *testing.T) {
-	configureBackupOAuth(t)
 	f := newScheduleFixture(t)
+	configureBackupOAuth(t, f.app)
 	f.p.runnerRPC().broker.replace(f.runner.Id, func() {}, rv.Capability_CAPABILITY_VOLUME_SNAPSHOTS, rv.Capability_CAPABILITY_VOLUME_BACKUPS)
 	conn := mustCreate(t, f.app, "backup_connections", map[string]any{"namespace": f.ns.Id, "name": "Drive", "provider": "google_drive", "folder_id": "folder", "token": "refresh-canary"})
 	now := time.Now().UTC()
@@ -220,4 +218,65 @@ func TestBackupDisconnectActivityRollback(t *testing.T) {
 	if strings.Contains(string(raw), "canary") || strings.Contains(string(raw), "unavailable") {
 		t.Fatal("raw error or credential leaked into activity")
 	}
+}
+
+func TestGoogleBackupPlatformConfig(t *testing.T) {
+	f := newScheduleFixture(t)
+	if _, err := googleBackupOAuth(f.app); err == nil {
+		t.Fatal("missing config enabled connections")
+	}
+	for _, invalid := range []map[string]any{
+		{"client_id": "id", "client_secret": "secret", "redirect_url": "http://console.example/callback"},
+		{"client_id": "id", "redirect_url": "https://console.example/callback"},
+		{"client_id": 123, "client_secret": "secret", "redirect_url": "https://console.example/callback"},
+	} {
+		if _, err := create(t, f.app, "platform_config", map[string]any{"key": googleBackupConfigKey, "scope": "global", "value": invalid}); err == nil {
+			t.Fatal("accepted invalid OAuth config")
+		}
+	}
+	before, _ := CurrentRevision(f.app)
+	config := configureBackupOAuth(t, f.app)
+	conf, err := googleBackupOAuth(f.app)
+	if err != nil || conf.ClientID != "test-client" || conf.ClientSecret != "client-secret-canary" {
+		t.Fatalf("config not loaded: %v", err)
+	}
+	config.Set("value", map[string]string{"client_id": "new-client", "client_secret": "new-secret", "redirect_url": "https://console.example/new-callback"})
+	if err := f.app.Save(config); err != nil {
+		t.Fatal(err)
+	}
+	conf, err = googleBackupOAuth(f.app)
+	if err != nil || conf.ClientID != "new-client" || conf.RedirectURL != "https://console.example/new-callback" {
+		t.Fatal("config updates require a restart")
+	}
+	after, _ := CurrentRevision(f.app)
+	if after != before {
+		t.Fatal("backend-only settings changed runner config revision")
+	}
+	cf := mustCreate(t, f.app, "platform_config", map[string]any{"key": cloudflareAPITokenKey, "scope": "global", "value": "cloudflare-token-canary"})
+	for _, invalid := range []any{"", 123, map[string]any{"token": "x"}} {
+		cf.Set("value", invalid)
+		if err := f.app.Save(cf); err == nil {
+			t.Fatal("accepted invalid Cloudflare token")
+		}
+	}
+	cf.Set("value", "cloudflare-token-canary")
+	cf.Set("scope", "runner:"+f.runner.Id)
+	if err := f.app.Save(cf); err == nil {
+		t.Fatal("accepted runner-scoped Cloudflare token")
+	}
+	snapshot, err := snapshotRecords(f.app, f.runner.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, leaked := snapshot.Config[cloudflareAPITokenKey]; leaked {
+		t.Fatal("Cloudflare token leaked into runner config")
+	}
+	if _, leaked := snapshot.Config[googleBackupConfigKey]; leaked {
+		t.Fatal("OAuth credentials leaked into general runner config")
+	}
+	config.Set("scope", "runner:"+f.runner.Id)
+	if err := f.app.Save(config); err == nil {
+		t.Fatal("accepted runner-scoped OAuth credentials")
+	}
+	activityCall(t, f.app, userToken(t, f.app, "erin"), "GET", "/api/collections/platform_config/records", "", 403)
 }

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"github.com/caddyserver/certmagic"
 	"github.com/coder/websocket"
+	"github.com/libdns/cloudflare"
 	"github.com/mholt/acmez/v3/acme"
 	"io"
 	"net"
@@ -883,7 +884,7 @@ func TestKproxyCertificateChallengeSelection(t *testing.T) {
 	edge := kproxyEdge(t, app)
 	edge.Set("dns_provider", "cloudflare")
 	edge.Set("dns_token_env", "ANGELCLOUD_TEST_DNS_TOKEN")
-	t.Setenv("ANGELCLOUD_TEST_DNS_TOKEN", "")
+	t.Setenv("ANGELCLOUD_TEST_DNS_TOKEN", "ignored-env-token")
 	manager := newEdgeCertificateManager()
 	defer manager.stop()
 	scope := svc.GetString("namespace")
@@ -898,7 +899,7 @@ func TestKproxyCertificateChallengeSelection(t *testing.T) {
 	if _, err := manager.config(app, edge, scope, "*.tenant.apps.example.com"); err == nil {
 		t.Fatal("wildcard issuance accepted missing DNS credentials")
 	}
-	t.Setenv("ANGELCLOUD_TEST_DNS_TOKEN", "test-token")
+	token := mustCreate(t, app, "platform_config", map[string]any{"key": cloudflareAPITokenKey, "scope": "global", "value": "test-token"})
 	wildcard, err := manager.config(app, edge, scope, "*.tenant.apps.example.com")
 	if err != nil {
 		t.Fatal(err)
@@ -907,6 +908,23 @@ func TestKproxyCertificateChallengeSelection(t *testing.T) {
 	if wildcard == custom || issuer.DNS01Solver == nil || !issuer.DisableHTTPChallenge {
 		t.Fatal("wildcard must have a separate DNS-01 issuer in the same namespace")
 	}
+	solver := issuer.DNS01Solver.(*certmagic.DNS01Solver)
+	if solver.DNSProvider.(*cloudflare.Provider).APIToken != "test-token" {
+		t.Fatal("DNS provider did not load platform config")
+	}
+	token.Set("value", "rotated-token")
+	if err := app.Save(token); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := manager.config(app, edge, scope, "*.tenant.apps.example.com")
+	if err != nil || rotated == wildcard {
+		t.Fatal("token rotation reused the old issuer")
+	}
+	rotatedIssuer := rotated.Issuers[0].(*certmagic.ACMEIssuer)
+	if rotatedIssuer.DNS01Solver.(*certmagic.DNS01Solver).DNSProvider.(*cloudflare.Provider).APIToken != "rotated-token" {
+		t.Fatal("rotation did not update DNS credentials")
+	}
+	// Ordinary hostnames still share the HTTP issuer after DNS token rotation.
 	reused, err := manager.config(app, edge, scope, "other.customer.com")
 	if err != nil || reused != custom {
 		t.Fatal("ordinary hostnames should share the HTTP issuer")

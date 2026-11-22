@@ -2,9 +2,9 @@ package platform
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
-	"os"
 	"sync"
 	"time"
 
@@ -34,7 +34,7 @@ func (googleBackupProvider) FileURL(id string) string {
 }
 
 func (googleBackupProvider) Destination(app core.App, r *core.Record) (api.BackupDestination, error) {
-	conf, err := googleBackupOAuth()
+	conf, err := googleBackupOAuth(app)
 	if err != nil {
 		return api.BackupDestination{}, err
 	}
@@ -44,13 +44,26 @@ func (googleBackupProvider) Destination(app core.App, r *core.Record) (api.Backu
 	}
 	return api.BackupDestination{GoogleDrive: &api.GoogleDriveDestination{ClientID: conf.ClientID, ClientSecret: conf.ClientSecret, RefreshToken: token, FolderID: r.GetString("folder_id")}}, nil
 }
-func googleBackupOAuth() (oauth2.Config, error) {
-	id, secret, redirect := os.Getenv("ANGEL_GOOGLE_CLIENT_ID"), os.Getenv("ANGEL_GOOGLE_CLIENT_SECRET"), os.Getenv("ANGEL_GOOGLE_REDIRECT_URL")
-	u, err := url.Parse(redirect)
-	if id == "" || secret == "" || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+
+const googleBackupConfigKey = "storage.export.google_drive"
+
+type googleBackupSettings struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+	RedirectURL  string `json:"redirect_url"`
+}
+
+func parseGoogleBackupOAuth(raw string) (oauth2.Config, error) {
+	var settings googleBackupSettings
+	decodeErr := json.Unmarshal([]byte(raw), &settings)
+	u, err := url.Parse(settings.RedirectURL)
+	if decodeErr != nil || settings.ClientID == "" || settings.ClientSecret == "" || err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return oauth2.Config{}, apis.NewApiError(503, "Google Drive connections are not configured by the operator.", nil)
 	}
-	return googledrive.OAuthConfig(id, secret, redirect), nil
+	return googledrive.OAuthConfig(settings.ClientID, settings.ClientSecret, settings.RedirectURL), nil
+}
+func googleBackupOAuth(app core.App) (oauth2.Config, error) {
+	return parseGoogleBackupOAuth(configRaw(app, googleBackupConfigKey))
 }
 
 type driveAuthorization struct {
@@ -84,7 +97,7 @@ func (p *Platform) listBackupConnections(e *core.RequestEvent) error {
 	for _, r := range rows {
 		out = append(out, backupConnectionView(r))
 	}
-	_, configErr := googleBackupOAuth()
+	_, configErr := googleBackupOAuth(e.App)
 	return e.JSON(200, map[string]any{"items": out, "google_drive_available": configErr == nil})
 }
 func (p *Platform) startGoogleBackupConnection(e *core.RequestEvent) error {
@@ -92,7 +105,7 @@ func (p *Platform) startGoogleBackupConnection(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
-	conf, err := googleBackupOAuth()
+	conf, err := googleBackupOAuth(e.App)
 	if err != nil {
 		return err
 	}
@@ -163,7 +176,7 @@ func (p *Platform) completeGoogleBackupConnection(e *core.RequestEvent) (result 
 			_ = writeActivity(e.App, event)
 		}
 	}()
-	conf, err := googleBackupOAuth()
+	conf, err := googleBackupOAuth(e.App)
 	if err != nil {
 		return err
 	}

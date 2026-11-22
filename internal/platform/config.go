@@ -49,6 +49,21 @@ func (p *Platform) bindPlatformConfig() {
 			if value := e.Record.GetString("value"); value != "true" && value != "false" {
 				return validation.Errors{"value": validation.NewError("validation_bool", "Must be true or false.")}
 			}
+		case cloudflareAPITokenKey:
+			if e.Record.GetString("scope") != "global" {
+				return validation.Errors{"scope": validation.NewError("validation_global", "Cloudflare DNS credentials are global.")}
+			}
+			var token string
+			if json.Unmarshal([]byte(e.Record.GetString("value")), &token) != nil || strings.TrimSpace(token) == "" {
+				return validation.Errors{"value": validation.NewError("validation_token", "Provide a non-empty JSON string containing the Cloudflare API token.")}
+			}
+		case googleBackupConfigKey:
+			if e.Record.GetString("scope") != "global" {
+				return validation.Errors{"scope": validation.NewError("validation_global", "Backup OAuth settings are global.")}
+			}
+			if _, err := parseGoogleBackupOAuth(e.Record.GetString("value")); err != nil {
+				return validation.Errors{"value": validation.NewError("validation_oauth", "Provide client_id, client_secret, and an HTTPS redirect_url without credentials, query, or fragment.")}
+			}
 		case buildCacheEnvsKey:
 			if err := validateBuildCacheEnvs(e.Record.GetString("value")); err != nil {
 				return validation.Errors{"value": err}
@@ -145,10 +160,9 @@ func validateVictoriaLogsURL(raw string) error {
 	return nil
 }
 
-// runnerConfigKey reports whether runners get a platform_config key. monitoring.* keys,
-// the Grafana password among them, stay in the backend.
+// Backend credentials stay out of general runner config.
 func runnerConfigKey(key string) bool {
-	return !strings.HasPrefix(key, "monitoring.")
+	return key != "" && key != cloudflareAPITokenKey && !strings.HasPrefix(key, "monitoring.") && !strings.HasPrefix(key, "storage.export.")
 }
 
 // validateAgainstSchema checks a JSON value against a JSON Schema; an empty schema accepts anything.
