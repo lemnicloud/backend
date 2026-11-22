@@ -38,6 +38,7 @@ bin/angelcloud-backend superuser upsert angelkawaii@example.com '<password>' --d
 |---|---|---|
 | `GET /api/platform/info` | user | The services domain, whether users can create namespaces, and the monitoring host (`monitoring_url`) |
 | `GET /api/platform/models` | user | Tier groups users can deploy to, each with its tiers, its runtimes and its runner pool's id |
+| `GET /api/namespaces/{id}/latest-deployments` | user (namespace reader) | Latest deployment per service, with commit SHA; `source_only=true` excludes environment changes |
 | `GET /api/namespaces/{id}/usage` | user (namespace reader) | The namespace's limits and what its services, volumes and private networks are allocated |
 | `POST /api/namespaces/{id}/members` | approved namespace owner/admin | Add an existing account by exact handle. Admins cannot grant ownership |
 | `POST /api/services/{id}/deploy` | user (approved namespace writer) | Deploy a service: check out `ref` (default: the service's), run its build script if any, and roll its cells |
