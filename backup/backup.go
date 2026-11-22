@@ -3,7 +3,6 @@ package backup
 
 import (
 	"archive/tar"
-	"compress/gzip"
 	"context"
 	"errors"
 	"github.com/klauspost/compress/zstd"
@@ -42,7 +41,7 @@ func Run(ctx context.Context, root string, destination Destination, export Expor
 		reader, writer := io.Pipe()
 		done := make(chan error, 1)
 		go func() {
-			err := archive(ctx, root, writer, strings.HasSuffix(export.Filename, ".tar.gz"))
+			err := Archive(ctx, root, writer)
 			writer.CloseWithError(err)
 			done <- err
 		}()
@@ -65,24 +64,14 @@ func Run(ctx context.Context, root string, destination Destination, export Expor
 }
 
 func Archive(ctx context.Context, dir string, out io.Writer) error {
-	return archive(ctx, dir, out, false)
-}
-
-func archive(ctx context.Context, dir string, out io.Writer, legacyGzip bool) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	var compressor io.WriteCloser
-	if legacyGzip {
-		// Requests queued before the format upgrade must still match their filenames.
-		compressor = gzip.NewWriter(out)
-	} else {
-		compressor, err = zstd.NewWriter(out, zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(1<<20), zstd.WithEncoderLevel(zstd.SpeedFastest))
-		if err != nil {
-			return err
-		}
+	compressor, err := zstd.NewWriter(out, zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(1<<20), zstd.WithEncoderLevel(zstd.SpeedFastest))
+	if err != nil {
+		return err
 	}
 	tarWriter := tar.NewWriter(compressor)
 	var walk func(string) error

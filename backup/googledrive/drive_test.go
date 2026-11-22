@@ -41,7 +41,7 @@ func TestUploadChunkBoundariesAndCompletion(t *testing.T) {
 				if r.Method == "POST" {
 					var metadata map[string]any
 					json.NewDecoder(r.Body).Decode(&metadata)
-					if metadata["name"] != "data.tar.zst" {
+					if metadata["name"] != "data.tar.zst" || metadata["mimeType"] != "application/zstd" {
 						t.Error(metadata)
 					}
 					w.Header().Set("Location", "https://www.googleapis.com/upload/session")
@@ -49,6 +49,9 @@ func TestUploadChunkBoundariesAndCompletion(t *testing.T) {
 				}
 				if r.Method != "PUT" {
 					t.Fatalf("method %s", r.Method)
+				}
+				if r.Header.Get("Content-Type") != "application/zstd" {
+					t.Error("incorrect archive content type")
 				}
 				n, _ := io.Copy(&received, r.Body)
 				if n > chunkSize {
@@ -119,31 +122,5 @@ func TestFindCompletedUploadMakesRetryIdempotent(t *testing.T) {
 	result, found, err := f.Find(context.Background(), backup.Export{ID: "backup", Namespace: "ns", ScheduleID: "job"})
 	if err != nil || !found || result.FileID != "existing" || result.Bytes != 42 {
 		t.Fatalf("find = %+v %v %v", result, found, err)
-	}
-}
-
-func TestUploadMediaTypeMatchesArchiveFormat(t *testing.T) {
-	for _, format := range []struct{ filename, mime string }{{"export.tar.zst", "application/zstd"}, {"queued.tar.gz", "application/gzip"}} {
-		t.Run(format.filename, func(t *testing.T) {
-			f := testDrive(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == "POST" {
-					var metadata struct {
-						Mime string `json:"mimeType"`
-					}
-					if json.NewDecoder(r.Body).Decode(&metadata) != nil || metadata.Mime != format.mime {
-						t.Error("incorrect archive MIME metadata")
-					}
-					w.Header().Set("Location", "https://www.googleapis.com/upload/session")
-					return
-				}
-				if r.Header.Get("Content-Type") != format.mime {
-					t.Error("incorrect upload MIME header")
-				}
-				io.WriteString(w, `{"id":"file","size":"1"}`)
-			})
-			if _, err := f.Upload(context.Background(), backup.Export{Filename: format.filename}, strings.NewReader("x")); err != nil {
-				t.Fatal(err)
-			}
-		})
 	}
 }

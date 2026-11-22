@@ -146,7 +146,7 @@ func TestScheduledBackupLifecycleAndIsolation(t *testing.T) {
 	}
 	oldRun, err := f.p.dispatchScheduledJob(job.Id, now, true)
 	if err != nil || oldRun.GetString("status") != "skipped" || oldRun.GetString("result_id") != "" {
-		t.Fatal("dispatched zstd export to a gzip-only runner")
+		t.Fatal("dispatched zstd export to an unsupported runner")
 	}
 	f.p.runnerRPC().broker.replace(f.runner.Id, func() {}, rv.Capability_CAPABILITY_VOLUME_SNAPSHOTS, rv.Capability_CAPABILITY_VOLUME_BACKUPS, rv.Capability_CAPABILITY_VOLUME_BACKUPS_ZSTD)
 	run, err := f.p.dispatchScheduledJob(job.Id, now, true)
