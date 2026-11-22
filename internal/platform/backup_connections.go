@@ -187,7 +187,7 @@ func (p *Platform) completeGoogleBackupConnection(e *core.RequestEvent) (result 
 		return e.BadRequestError("Google Drive authorization failed. Connect again and grant offline access.", nil)
 	}
 	destination := api.GoogleDriveDestination{ClientID: conf.ClientID, ClientSecret: conf.ClientSecret, RefreshToken: token.RefreshToken}
-	folder, err := googledrive.New(ctx, destination).CreateFolder(ctx, "AngelCloud backups")
+	folder, err := googledrive.New(ctx, destination).CreateFolder(ctx, "Angelcloud  exports")
 	if err != nil {
 		return e.BadRequestError("The backup folder could not be created in Google Drive. Try connecting again.", nil)
 	}
