@@ -41,7 +41,7 @@ func TestUploadChunkBoundariesAndCompletion(t *testing.T) {
 				if r.Method == "POST" {
 					var metadata map[string]any
 					json.NewDecoder(r.Body).Decode(&metadata)
-					if metadata["name"] != "data.tar.gz" {
+					if metadata["name"] != "data.tar.zst" {
 						t.Error(metadata)
 					}
 					w.Header().Set("Location", "https://www.googleapis.com/upload/session")
@@ -62,7 +62,7 @@ func TestUploadChunkBoundariesAndCompletion(t *testing.T) {
 				w.Header().Set("Range", fmt.Sprintf("bytes=0-%d", received.Len()-1))
 				w.WriteHeader(308)
 			})
-			result, err := f.Upload(context.Background(), backup.Export{ID: "backup", Namespace: "namespace", ScheduleID: "schedule", Filename: "data.tar.gz"}, bytes.NewReader(bytes.Repeat([]byte("a"), size)))
+			result, err := f.Upload(context.Background(), backup.Export{ID: "backup", Namespace: "namespace", ScheduleID: "schedule", Filename: "data.tar.zst"}, bytes.NewReader(bytes.Repeat([]byte("a"), size)))
 			if err != nil || !finished || received.Len() != size || result.Bytes != int64(size) {
 				t.Fatalf("upload = %+v %v bytes=%d", result, err, received.Len())
 			}
@@ -119,5 +119,31 @@ func TestFindCompletedUploadMakesRetryIdempotent(t *testing.T) {
 	result, found, err := f.Find(context.Background(), backup.Export{ID: "backup", Namespace: "ns", ScheduleID: "job"})
 	if err != nil || !found || result.FileID != "existing" || result.Bytes != 42 {
 		t.Fatalf("find = %+v %v %v", result, found, err)
+	}
+}
+
+func TestUploadMediaTypeMatchesArchiveFormat(t *testing.T) {
+	for _, format := range []struct{ filename, mime string }{{"export.tar.zst", "application/zstd"}, {"queued.tar.gz", "application/gzip"}} {
+		t.Run(format.filename, func(t *testing.T) {
+			f := testDrive(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" {
+					var metadata struct {
+						Mime string `json:"mimeType"`
+					}
+					if json.NewDecoder(r.Body).Decode(&metadata) != nil || metadata.Mime != format.mime {
+						t.Error("incorrect archive MIME metadata")
+					}
+					w.Header().Set("Location", "https://www.googleapis.com/upload/session")
+					return
+				}
+				if r.Header.Get("Content-Type") != format.mime {
+					t.Error("incorrect upload MIME header")
+				}
+				io.WriteString(w, `{"id":"file","size":"1"}`)
+			})
+			if _, err := f.Upload(context.Background(), backup.Export{Filename: format.filename}, strings.NewReader("x")); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

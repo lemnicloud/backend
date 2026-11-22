@@ -55,8 +55,8 @@ func (h backupJobHandler) Start(app core.App, job, run *core.Record, now time.Ti
 	if err != nil {
 		return "", err
 	}
-	if !h.p.runnerCan(v.GetString("runner"), runnerv1.Capability_CAPABILITY_VOLUME_BACKUPS) {
-		return "", apis.NewApiError(503, "This volume's runner does not support off-host backups yet.", nil)
+	if !h.p.runnerCan(v.GetString("runner"), runnerv1.Capability_CAPABILITY_VOLUME_BACKUPS_ZSTD) {
+		return "", apis.NewApiError(503, "This volume's runner must be upgraded to support Zstandard exports.", nil)
 	}
 	config, err := backupSettings(job)
 	if err != nil {
@@ -86,7 +86,7 @@ func (h backupJobHandler) Start(app core.App, job, run *core.Record, now time.Ti
 	b.Set("provider", connection.GetString("provider"))
 	b.Set("schedule_id", job.Id)
 	b.Set("scheduled_run", run.Id)
-	b.Set("filename", fmt.Sprintf("%s-%s-%s.tar.gz", v.GetString("name"), now.UTC().Format("20060102T150405Z"), s.Id))
+	b.Set("filename", fmt.Sprintf("%s-%s-%s.tar.zst", v.GetString("name"), now.UTC().Format("20060102T150405Z"), s.Id))
 	b.Set("keep_last", config.KeepLast)
 	b.Set("status", "pending")
 	if err = app.Save(b); err != nil {

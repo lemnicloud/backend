@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"github.com/klauspost/compress/zstd"
 	"io"
 	"os"
 	"path/filepath"
@@ -40,7 +41,11 @@ func Run(ctx context.Context, root string, destination Destination, export Expor
 	if !found {
 		reader, writer := io.Pipe()
 		done := make(chan error, 1)
-		go func() { err := Archive(ctx, root, writer); writer.CloseWithError(err); done <- err }()
+		go func() {
+			err := archive(ctx, root, writer, strings.HasSuffix(export.Filename, ".tar.gz"))
+			writer.CloseWithError(err)
+			done <- err
+		}()
 		result, err = destination.Upload(ctx, export, reader)
 		reader.CloseWithError(errors.New("upload ended"))
 		archiveErr := <-done
@@ -60,13 +65,26 @@ func Run(ctx context.Context, root string, destination Destination, export Expor
 }
 
 func Archive(ctx context.Context, dir string, out io.Writer) error {
+	return archive(ctx, dir, out, false)
+}
+
+func archive(ctx context.Context, dir string, out io.Writer, legacyGzip bool) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	gzipWriter := gzip.NewWriter(out)
-	tarWriter := tar.NewWriter(gzipWriter)
+	var compressor io.WriteCloser
+	if legacyGzip {
+		// Requests queued before the format upgrade must still match their filenames.
+		compressor = gzip.NewWriter(out)
+	} else {
+		compressor, err = zstd.NewWriter(out, zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(1<<20), zstd.WithEncoderLevel(zstd.SpeedFastest))
+		if err != nil {
+			return err
+		}
+	}
+	tarWriter := tar.NewWriter(compressor)
 	var walk func(string) error
 	walk = func(parent string) error {
 		directory, err := root.OpenFile(parent, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
@@ -144,12 +162,12 @@ func Archive(ctx context.Context, dir string, out io.Writer) error {
 	}
 	err = walk(".")
 	tarErr := tarWriter.Close()
-	gzipErr := gzipWriter.Close()
+	compressionErr := compressor.Close()
 	if err != nil {
 		return err
 	}
 	if tarErr != nil {
 		return tarErr
 	}
-	return gzipErr
+	return compressionErr
 }

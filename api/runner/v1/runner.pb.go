@@ -90,6 +90,7 @@ const (
 	Capability_CAPABILITY_SERVICE_RPC_TABLES   Capability = 8
 	Capability_CAPABILITY_SERVICE_RPC_SERVICES Capability = 9
 	Capability_CAPABILITY_VOLUME_BACKUPS       Capability = 10
+	Capability_CAPABILITY_VOLUME_BACKUPS_ZSTD  Capability = 11
 )
 
 // Enum value maps for Capability.
@@ -106,6 +107,7 @@ var (
 		8:  "CAPABILITY_SERVICE_RPC_TABLES",
 		9:  "CAPABILITY_SERVICE_RPC_SERVICES",
 		10: "CAPABILITY_VOLUME_BACKUPS",
+		11: "CAPABILITY_VOLUME_BACKUPS_ZSTD",
 	}
 	Capability_value = map[string]int32{
 		"CAPABILITY_UNSPECIFIED":          0,
@@ -119,6 +121,7 @@ var (
 		"CAPABILITY_SERVICE_RPC_TABLES":   8,
 		"CAPABILITY_SERVICE_RPC_SERVICES": 9,
 		"CAPABILITY_VOLUME_BACKUPS":       10,
+		"CAPABILITY_VOLUME_BACKUPS_ZSTD":  11,
 	}
 )
 
@@ -8703,7 +8706,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"table_read\x18\b \x01(\v2\".angelcloud.runner.v1.RPCTableReadR\ttableRead*L\n" +
 	"\x0fProtocolVersion\x12 \n" +
 	"\x1cPROTOCOL_VERSION_UNSPECIFIED\x10\x00\x12\x17\n" +
-	"\x13PROTOCOL_VERSION_V1\x10\x01*\xcc\x02\n" +
+	"\x13PROTOCOL_VERSION_V1\x10\x01*\xf0\x02\n" +
 	"\n" +
 	"Capability\x12\x1a\n" +
 	"\x16CAPABILITY_UNSPECIFIED\x10\x00\x12\x1c\n" +
@@ -8717,7 +8720,8 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x1dCAPABILITY_SERVICE_RPC_TABLES\x10\b\x12#\n" +
 	"\x1fCAPABILITY_SERVICE_RPC_SERVICES\x10\t\x12\x1d\n" +
 	"\x19CAPABILITY_VOLUME_BACKUPS\x10\n" +
-	"*\x97\x03\n" +
+	"\x12\"\n" +
+	"\x1eCAPABILITY_VOLUME_BACKUPS_ZSTD\x10\v*\x97\x03\n" +
 	"\vErrorReason\x12\x1c\n" +
 	"\x18ERROR_REASON_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cERROR_REASON_UNAUTHENTICATED\x10\x01\x12\"\n" +

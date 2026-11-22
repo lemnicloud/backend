@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"angelcloud/backend/api"
@@ -145,7 +146,11 @@ func (f *Folder) Upload(ctx context.Context, e backup.Export, input io.Reader) (
 	if !ID.MatchString(f.ID) {
 		return backup.Result{}, ErrUnavailable
 	}
-	metadata, _ := json.Marshal(map[string]any{"name": e.Filename, "parents": []string{f.ID}, "mimeType": "application/gzip", "appProperties": map[string]string{"angelcloud_backup": e.ID, "angelcloud_namespace": e.Namespace, "angelcloud_schedule": e.ScheduleID}})
+	mimeType := "application/zstd"
+	if strings.HasSuffix(e.Filename, ".tar.gz") {
+		mimeType = "application/gzip"
+	}
+	metadata, _ := json.Marshal(map[string]any{"name": e.Filename, "parents": []string{f.ID}, "mimeType": mimeType, "appProperties": map[string]string{"angelcloud_backup": e.ID, "angelcloud_namespace": e.Namespace, "angelcloud_schedule": e.ScheduleID}})
 	res, err := f.request(ctx, "POST", f.upload+"/files?uploadType=resumable&fields=id,size", bytes.NewReader(metadata))
 	if err != nil {
 		return backup.Result{}, err
@@ -184,7 +189,7 @@ func (f *Folder) Upload(ctx context.Context, e backup.Export, input io.Reader) (
 		if err != nil {
 			return backup.Result{}, ErrUnavailable
 		}
-		req.Header.Set("Content-Type", "application/gzip")
+		req.Header.Set("Content-Type", mimeType)
 		req.Header.Set("Content-Range", contentRange)
 		res, err = f.http.Do(req)
 		if err != nil {

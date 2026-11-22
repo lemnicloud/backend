@@ -6,7 +6,7 @@ import (
 )
 
 func TestBackupProtocolRoundTrip(t *testing.T) {
-	original := &VolumeBackup{ID: "backup", ScheduleID: "schedule", Filename: "archive.tar.gz", KeepLast: 7, Destination: BackupDestination{GoogleDrive: &GoogleDriveDestination{ClientID: "client", ClientSecret: "secret", RefreshToken: "token", FolderID: "folder"}}}
+	original := &VolumeBackup{ID: "backup", ScheduleID: "schedule", Filename: "archive.tar.zst", KeepLast: 7, Destination: BackupDestination{GoogleDrive: &GoogleDriveDestination{ClientID: "client", ClientSecret: "secret", RefreshToken: "token", FolderID: "folder"}}}
 	if got := VolumeBackupFromProto(VolumeBackupProto(original)); !reflect.DeepEqual(original, got) {
 		t.Fatalf("round trip = %+v", got)
 	}

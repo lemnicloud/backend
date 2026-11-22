@@ -144,6 +144,11 @@ func TestScheduledBackupLifecycleAndIsolation(t *testing.T) {
 	if err := f.app.Save(job); err != nil {
 		t.Fatal(err)
 	}
+	oldRun, err := f.p.dispatchScheduledJob(job.Id, now, true)
+	if err != nil || oldRun.GetString("status") != "skipped" || oldRun.GetString("result_id") != "" {
+		t.Fatal("dispatched zstd export to a gzip-only runner")
+	}
+	f.p.runnerRPC().broker.replace(f.runner.Id, func() {}, rv.Capability_CAPABILITY_VOLUME_SNAPSHOTS, rv.Capability_CAPABILITY_VOLUME_BACKUPS, rv.Capability_CAPABILITY_VOLUME_BACKUPS_ZSTD)
 	run, err := f.p.dispatchScheduledJob(job.Id, now, true)
 	if err != nil || run.GetString("status") != "running" {
 		t.Fatalf("dispatch: %v %+v", err, run)
@@ -155,6 +160,9 @@ func TestScheduledBackupLifecycleAndIsolation(t *testing.T) {
 	snapshot, err := f.app.FindRecordById("volume_snapshots", b.GetString("snapshot"))
 	if err != nil || !snapshot.GetBool("temporary") {
 		t.Fatal("missing temporary snapshot")
+	}
+	if !strings.HasSuffix(b.GetString("filename"), ".tar.zst") {
+		t.Fatal("new backup filename is not tar.zst")
 	}
 	if err = queueVolumeSnapshotDeletion(f.app, snapshot); err == nil {
 		t.Fatal("deleted snapshot during export")

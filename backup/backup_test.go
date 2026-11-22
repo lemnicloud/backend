@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"github.com/klauspost/compress/zstd"
 	"io"
 	"os"
 	"path/filepath"
@@ -25,7 +26,7 @@ func TestArchivePreservesFilesAndLinksWithoutReadingOutside(t *testing.T) {
 	if err := Archive(context.Background(), dir, &out); err != nil {
 		t.Fatal(err)
 	}
-	gz, err := gzip.NewReader(&out)
+	gz, err := zstd.NewReader(&out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +50,9 @@ func TestArchivePreservesFilesAndLinksWithoutReadingOutside(t *testing.T) {
 			t.Fatalf("link = %+v", header)
 		}
 	}
+	if _, err := io.Copy(io.Discard, gz); err != nil {
+		t.Fatal("invalid zstd trailer", err)
+	}
 	if found["data/hello"] != "hello" {
 		t.Fatal(found)
 	}
@@ -66,6 +70,7 @@ type fakeDestination struct {
 	found                 bool
 	uploadErr, errorPrune error
 	uploads, prunes       int
+	data                  []byte
 }
 
 func (f *fakeDestination) Find(context.Context, Export) (Result, bool, error) {
@@ -76,7 +81,8 @@ func (f *fakeDestination) Upload(_ context.Context, _ Export, r io.Reader) (Resu
 	if f.uploadErr != nil {
 		return Result{}, f.uploadErr
 	}
-	_, err := io.Copy(io.Discard, r)
+	var err error
+	f.data, err = io.ReadAll(r)
 	return Result{FileID: "new"}, err
 }
 func (f *fakeDestination) Prune(context.Context, Export, int) error { f.prunes++; return f.errorPrune }
@@ -100,5 +106,30 @@ func TestRunRetryAndFailures(t *testing.T) {
 	var retention RetentionError
 	if !errors.As(err, &retention) || result.FileID != "new" {
 		t.Fatalf("retention = %+v %v", result, err)
+	}
+}
+
+func TestRunPreservesQueuedGzipFormat(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("legacy payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	destination := &fakeDestination{}
+	if _, err := Run(context.Background(), root, destination, Export{Filename: "queued.tar.gz"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	decoder, err := gzip.NewReader(bytes.NewReader(destination.data))
+	if err != nil {
+		t.Fatal("queued gzip request changed format", err)
+	}
+	defer decoder.Close()
+	archive := tar.NewReader(decoder)
+	header, err := archive.Next()
+	if err != nil || header.Name != "file" {
+		t.Fatalf("invalid legacy archive: %v", err)
+	}
+	data, err := io.ReadAll(archive)
+	if err != nil || string(data) != "legacy payload" {
+		t.Fatal("legacy payload changed")
 	}
 }
