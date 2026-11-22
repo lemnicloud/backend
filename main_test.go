@@ -37,3 +37,36 @@ func TestWebsiteNotFound(t *testing.T) {
 		})
 	}
 }
+
+func TestServeSocialCard(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "404.html"), []byte("<!doctype html><h1>Page not found</h1>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("social-card-bytes")
+	if err := os.WriteFile(filepath.Join(dir, "social-card.png"), payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	e := &core.RequestEvent{Event: router.Event{Request: httptest.NewRequest(http.MethodGet, "/social-card.png", nil), Response: rec}}
+	if err := serveConsoleStaticFile(e, dir, "social-card.png"); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || rec.Body.String() != string(payload) {
+		t.Fatalf("expected the social card bytes, got %d %s %s", rec.Code, rec.Header(), rec.Body.String())
+	}
+
+	missing := t.TempDir()
+	if err := os.WriteFile(filepath.Join(missing, "404.html"), []byte("<!doctype html><h1>Page not found</h1>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	e = &core.RequestEvent{Event: router.Event{Request: httptest.NewRequest(http.MethodGet, "/social-card.png", nil), Response: rec}}
+	if err := serveConsoleStaticFile(e, missing, "social-card.png"); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "Page not found") {
+		t.Fatalf("missing social card should be a website 404, got %d %s", rec.Code, rec.Body.String())
+	}
+}

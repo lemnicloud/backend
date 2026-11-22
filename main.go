@@ -56,6 +56,10 @@ func main() {
 			se.Router.GET("/{$}", func(e *core.RequestEvent) error {
 				return serveLanding(e, consoleDir)
 			})
+			// Served from the console build at the site root, not under /app, so social previews can fetch it.
+			se.Router.GET("/social-card.png", func(e *core.RequestEvent) error {
+				return serveConsoleStaticFile(e, consoleDir, "social-card.png")
+			})
 			// Leave API and admin misses as PocketBase errors; website misses get HTML.
 			se.Router.GET("/{path...}", func(e *core.RequestEvent) error {
 				return serveWebsiteNotFound(e, consoleDir)
@@ -200,6 +204,23 @@ func fillDomain(page, domain string) string {
 		suffix = "." + html.EscapeString(domain)
 	}
 	return strings.ReplaceAll(page, "<!-- angel-domain -->", suffix)
+}
+
+// serveConsoleStaticFile sends a file from the console build at a fixed site-root path.
+func serveConsoleStaticFile(e *core.RequestEvent, consoleDir, name string) error {
+	if name == "" || strings.Contains(name, "/") || name == "." || name == ".." {
+		return serveWebsiteNotFound(e, consoleDir)
+	}
+	full := filepath.Join(consoleDir, name)
+	rel, err := filepath.Rel(consoleDir, full)
+	if err != nil || rel != name {
+		return serveWebsiteNotFound(e, consoleDir)
+	}
+	if _, err := os.Stat(full); err != nil {
+		return serveWebsiteNotFound(e, consoleDir)
+	}
+	http.ServeFile(e.Response, e.Request, full)
+	return nil
 }
 
 // serveNotFound uses a separate built entry so public misses return an HTTP 404
