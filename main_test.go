@@ -98,3 +98,37 @@ func TestServeConsolePage(t *testing.T) {
 		t.Fatalf("a page missing from the build should be a website 404, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestLegalPageRoutes(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{"404.html": "Page not found", "privacy.html": "Privacy Policy", "tos.html": "Terms of Service"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("<!doctype html><h1>"+body+"</h1>"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := router.NewRouter(func(w http.ResponseWriter, req *http.Request) (*core.RequestEvent, router.EventCleanupFunc) {
+		return &core.RequestEvent{Event: router.Event{Response: w, Request: req}}, nil
+	})
+	bindLegalPages(r, dir)
+	r.GET("/{path...}", func(e *core.RequestEvent) error { return serveWebsiteNotFound(e, dir) })
+	mux, err := r.BuildMux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		path, location, body string
+		code                 int
+	}{
+		{"/privacy", "", "Privacy Policy", http.StatusOK},
+		{"/tos", "", "Terms of Service", http.StatusOK},
+		{"/privacy/", "/privacy", "", http.StatusMovedPermanently},
+		{"/tos/", "/tos", "", http.StatusMovedPermanently},
+		{"/privacy/extra", "", "Page not found", http.StatusNotFound},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, c.path, nil))
+		if rec.Code != c.code || rec.Header().Get("Location") != c.location || !strings.Contains(rec.Body.String(), c.body) {
+			t.Fatalf("%s: got %d %q %s", c.path, rec.Code, rec.Header().Get("Location"), rec.Body.String())
+		}
+	}
+}

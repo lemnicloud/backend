@@ -13,6 +13,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/plugins/migratecmd"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
 	"github.com/spf13/cobra"
 
 	_ "angelcloud/backend/internal/migrations"
@@ -60,15 +61,7 @@ func main() {
 			se.Router.GET("/social-card.png", func(e *core.RequestEvent) error {
 				return serveConsoleStaticFile(e, consoleDir, "social-card.png")
 			})
-			// The legal pages are static entries of the console build, at the site root.
-			for _, page := range legalPages {
-				se.Router.GET("/"+page, func(e *core.RequestEvent) error {
-					return serveConsolePage(e, consoleDir, page+".html")
-				})
-				se.Router.GET("/"+page+"/", func(e *core.RequestEvent) error {
-					return e.Redirect(http.StatusMovedPermanently, "/"+page)
-				})
-			}
+			bindLegalPages(se.Router, consoleDir)
 			// Leave API and admin misses as PocketBase errors; website misses get HTML.
 			se.Router.GET("/{path...}", func(e *core.RequestEvent) error {
 				return serveWebsiteNotFound(e, consoleDir)
@@ -234,6 +227,19 @@ func serveConsoleStaticFile(e *core.RequestEvent, consoleDir, name string) error
 
 // legalPages are public pages served at /<name> from <name>.html in the console build.
 var legalPages = []string{"privacy", "tos"}
+
+// bindLegalPages serves each legal page at its canonical /<name>. Only the exact /<name>/
+// redirects there; deeper paths stay website 404s.
+func bindLegalPages(r *router.Router[*core.RequestEvent], consoleDir string) {
+	for _, page := range legalPages {
+		r.GET("/"+page, func(e *core.RequestEvent) error {
+			return serveConsolePage(e, consoleDir, page+".html")
+		})
+		r.GET("/"+page+"/{$}", func(e *core.RequestEvent) error {
+			return e.Redirect(http.StatusMovedPermanently, "/"+page)
+		})
+	}
+}
 
 // serveConsolePage sends a static page of the console build, or the website 404 when the
 // build doesn't have it.
