@@ -60,6 +60,15 @@ func main() {
 			se.Router.GET("/social-card.png", func(e *core.RequestEvent) error {
 				return serveConsoleStaticFile(e, consoleDir, "social-card.png")
 			})
+			// The legal pages are static entries of the console build, at the site root.
+			for _, page := range legalPages {
+				se.Router.GET("/"+page, func(e *core.RequestEvent) error {
+					return serveConsolePage(e, consoleDir, page+".html")
+				})
+				se.Router.GET("/"+page+"/", func(e *core.RequestEvent) error {
+					return e.Redirect(http.StatusMovedPermanently, "/"+page)
+				})
+			}
 			// Leave API and admin misses as PocketBase errors; website misses get HTML.
 			se.Router.GET("/{path...}", func(e *core.RequestEvent) error {
 				return serveWebsiteNotFound(e, consoleDir)
@@ -221,6 +230,20 @@ func serveConsoleStaticFile(e *core.RequestEvent, consoleDir, name string) error
 	}
 	http.ServeFile(e.Response, e.Request, full)
 	return nil
+}
+
+// legalPages are public pages served at /<name> from <name>.html in the console build.
+var legalPages = []string{"privacy", "tos"}
+
+// serveConsolePage sends a static page of the console build, or the website 404 when the
+// build doesn't have it.
+func serveConsolePage(e *core.RequestEvent, consoleDir, name string) error {
+	raw, err := os.ReadFile(filepath.Join(consoleDir, name))
+	if err != nil {
+		return serveWebsiteNotFound(e, consoleDir)
+	}
+	e.Response.Header().Set("Cache-Control", "no-cache")
+	return e.HTML(http.StatusOK, string(raw))
 }
 
 // serveNotFound uses a separate built entry so public misses return an HTTP 404

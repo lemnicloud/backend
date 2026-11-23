@@ -70,3 +70,31 @@ func TestServeSocialCard(t *testing.T) {
 		t.Fatalf("missing social card should be a website 404, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestServeConsolePage(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "404.html"), []byte("<!doctype html><h1>Page not found</h1>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "privacy.html"), []byte("<!doctype html><h1>Privacy Policy</h1>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	e := &core.RequestEvent{Event: router.Event{Request: httptest.NewRequest(http.MethodGet, "/privacy", nil), Response: rec}}
+	if err := serveConsolePage(e, dir, "privacy.html"); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") || !strings.Contains(rec.Body.String(), "Privacy Policy") {
+		t.Fatalf("unexpected page response: %d %s %s", rec.Code, rec.Header(), rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	e = &core.RequestEvent{Event: router.Event{Request: httptest.NewRequest(http.MethodGet, "/tos", nil), Response: rec}}
+	if err := serveConsolePage(e, dir, "tos.html"); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "Page not found") {
+		t.Fatalf("a page missing from the build should be a website 404, got %d %s", rec.Code, rec.Body.String())
+	}
+}
