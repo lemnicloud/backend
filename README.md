@@ -44,8 +44,8 @@ bin/angelcloud-backend superuser upsert angelkawaii@example.com '<password>' --d
 | `POST /api/services/{id}/deploy` | user (approved namespace writer) | Deploy a service: check out `ref` (default: the service's), run its build script if any, and roll its cells |
 | `GET /api/services/{id}/releases/{release}/build-log` | user (namespace reader) | The end of that release's build output, read from the namespace's VictoriaLogs tenant |
 | `PUT /api/services/{id}/env` | user (approved namespace writer) | Replace a service's environment variables; makes one release and rolls its cells |
-| `POST /api/monitoring/services/{id}` | user token in the form body (`token`), namespace reader | Set up the namespace's Grafana org, copy the PocketBase token and namespace into HttpOnly cookies, and redirect to the dashboard. Reached through the monitoring host's Caddy as `POST /angelcloud/{id}`. See `monitoring.md` in the docs repository |
-| `GET /api/monitoring/verify` | PocketBase token and namespace cookies | Caddy `forward_auth` for Grafana: 200 with `Remote-User`, or 401 |
+| `GET /api/monitoring/services/{id}` | authenticated namespace reader | Set up the namespace's Grafana org and return the dashboard URL with a signed JWT. See `monitoring.md` in the docs repository |
+| `GET /api/monitoring/verify` | JWT in the URL or referrer forwarded by Caddy | Caddy `forward_auth` for Grafana returns 200 with `Remote-User` or 401 |
 | `POST /api/services/{id}/domains` | approved namespace admin | Add a custom subdomain with a CNAME to the service hostname |
 | `POST /api/services/{id}/domains/{domain}/check` | approved namespace admin | Verify DNS (30-second cooldown) |
 | `PUT /api/services/{id}/domains/{domain}/verification` | approved namespace admin | Choose CNAME or TXT ownership verification |

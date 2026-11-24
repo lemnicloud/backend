@@ -19,20 +19,18 @@ import (
 
 	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"github.com/golang-jwt/jwt/v5"
 
 	// So a time zone can be checked on a host with no zone files.
 	_ "time/tzdata"
 )
 
-// Monitoring embeds a Grafana dashboard in the console. The monitoring host's Caddy sends
-// POST /angelcloud/<service> here, and asks verify on every Grafana request that carries
-// the PocketBase token cookie. Grafana trusts the Remote-User header from Caddy (auth.proxy).
+// Caddy verifies the dashboard JWT and passes the resulting namespace username to Grafana.
 const (
-	// Keep the original cookie name so existing Caddy deployments continue to route
-	// authenticated Grafana requests through verifyMonitoring. Its value is the user's
-	// PocketBase auth token, not a separate monitoring session token.
-	monitoringCookie          = "angelcloud_grafana_session"
-	monitoringNamespaceCookie = "angelcloud_grafana_namespace"
+	monitoringURLHeader       = "X-Angelcloud-Grafana-Url"
+	monitoringReferrerHeader  = "X-Angelcloud-Grafana-Referrer"
+	monitoringJWTSecretKey    = "monitoring.jwt_secret"
+	monitoringJWTLifetime     = time.Hour
 	grafanaMainOrg            = 1
 	grafanaDatasourceName     = "VictoriaMetrics"
 	grafanaLogsDatasourceName = "VictoriaLogs"
@@ -134,24 +132,35 @@ func (p *Platform) bindMonitoring() {
 	})
 }
 
-// openMonitoring checks the console's token, sets up the namespace's Grafana org,
-// starts a session and sends the frame on to the dashboard.
-func (p *Platform) openMonitoring(e *core.RequestEvent) error {
-	cfg, ok := loadGrafanaConfig(e.App)
-	if !ok {
-		return e.NotFoundError("Monitoring isn't set up.", nil)
+type monitoringClaims struct {
+	Namespace string `json:"namespace"`
+	jwt.RegisteredClaims
+}
+
+// monitoringPublicURL is the HTTPS base URL used by browsers and by referrer validation.
+func monitoringPublicURL(app core.App) *url.URL {
+	u, err := url.Parse(configString(app, "monitoring.public_url"))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil
 	}
-	token := e.Request.PostFormValue("token")
-	user, err := e.App.FindAuthRecordByToken(token, core.TokenTypeAuth)
-	if err != nil || user.Collection().Name != "users" {
-		return e.ForbiddenError("You can't view this service.", nil)
+	u.Host = strings.ToLower(strings.TrimSuffix(u.Host, ":443"))
+	return u
+}
+
+// monitoringDashboardURL provisions the namespace and returns the iframe's direct URL.
+func (p *Platform) monitoringDashboardURL(e *core.RequestEvent) error {
+	cfg, ok := loadGrafanaConfig(e.App)
+	publicURL := monitoringPublicURL(e.App)
+	secret := configString(e.App, monitoringJWTSecretKey)
+	if !ok || publicURL == nil || len(secret) < 32 {
+		return e.NotFoundError("Monitoring isn't set up.", nil)
 	}
 	svc, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
 	if err != nil {
 		return e.ForbiddenError("You can't view this service.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, user.Id, "readers") {
+	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
 		return e.ForbiddenError("You can't view this service.", nil)
 	}
 
@@ -160,22 +169,35 @@ func (p *Platform) openMonitoring(e *core.RequestEvent) error {
 		return e.InternalServerError("Monitoring is unavailable. Try again later.", nil)
 	}
 	// Another visit may have just created the org.
-	if ns, err = e.App.FindRecordById("namespaces", ns.Id); err != nil {
+	if ns, err = e.App.FindRecordById("namespaces", ns.Id); err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
 		return e.ForbiddenError("You can't view this service.", nil)
 	}
 
-	http.SetCookie(e.Response, &http.Cookie{Name: monitoringCookie, Value: token, Path: "/", HttpOnly: true, Secure: true})
-	http.SetCookie(e.Response, &http.Cookie{Name: monitoringNamespaceCookie, Value: ns.Id, Path: "/", HttpOnly: true, Secure: true})
-	// No var-datasource: the dashboard's datasource variable falls back to the org's only
-	// Prometheus datasource.
-	// No time range: it's the one saved on the dashboard. The time zone is the user's.
-	loc := fmt.Sprintf(
-		"/d/%s/angelcloud-service?orgId=%d&timezone=%s&var-service_id=%s&kiosk&_dash.hideLinks&refresh=1m",
-		url.PathEscape(cfg.dashboardUID), ns.GetInt("grafana_org_id"), url.QueryEscape(grafanaTimezone(user.GetString("timezone"))), url.QueryEscape(svc.Id))
-	if theme := e.Request.PostFormValue("theme"); theme == "light" || theme == "dark" {
-		loc += "&theme=" + theme
+	claims := monitoringClaims{
+		Namespace: ns.Id,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(monitoringJWTLifetime)),
+		},
 	}
-	return e.Redirect(http.StatusSeeOther, loc)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+	if err != nil {
+		return e.InternalServerError("Monitoring is unavailable. Try again later.", err)
+	}
+
+	dashboardURL := publicURL.JoinPath("d", url.PathEscape(cfg.dashboardUID), "angelcloud-service")
+	query := url.Values{
+		"orgId":          {strconv.Itoa(ns.GetInt("grafana_org_id"))},
+		"timezone":       {grafanaTimezone(e.Auth.GetString("timezone"))},
+		"var-service_id": {svc.Id},
+		"refresh":        {"1m"},
+		"token":          {token},
+	}
+	if theme := e.Request.URL.Query().Get("theme"); theme == "light" || theme == "dark" {
+		query.Set("theme", theme)
+	}
+	dashboardURL.RawQuery = query.Encode() + "&kiosk&_dash.hideLinks"
+	e.Response.Header().Set("Cache-Control", "no-store")
+	return e.JSON(http.StatusOK, map[string]string{"url": dashboardURL.String()})
 }
 
 // validTimezone reports whether value can be a user's time zone: empty for the default, or an
@@ -233,30 +255,46 @@ func (p *Platform) setupGrafanaOnce(e *core.RequestEvent, cfg grafanaConfig, ns 
 	return nil
 }
 
-// verifyMonitoring is Caddy's forward_auth check: 200 with Remote-User when the
-// PocketBase auth token is valid and its user still reads the selected namespace,
-// or 401 (with both cookies cleared) otherwise.
+// verifyMonitoring is Caddy's forward_auth check. Grafana API requests can inherit
+// the dashboard JWT from the browser's same-origin Referer.
 func (p *Platform) verifyMonitoring(e *core.RequestEvent) error {
-	deny := func() error {
-		http.SetCookie(e.Response, &http.Cookie{Name: monitoringCookie, Path: "/", HttpOnly: true, Secure: true, MaxAge: -1})
-		http.SetCookie(e.Response, &http.Cookie{Name: monitoringNamespaceCookie, Path: "/", HttpOnly: true, Secure: true, MaxAge: -1})
+	e.Response.Header().Set("Cache-Control", "no-store")
+	publicURL := monitoringPublicURL(e.App)
+	secret := configString(e.App, monitoringJWTSecretKey)
+	if publicURL == nil || len(secret) < 32 {
 		return e.UnauthorizedError("", nil)
 	}
-	tokenCookie, err := e.Request.Cookie(monitoringCookie)
-	if err != nil || tokenCookie.Value == "" {
-		return deny()
+	requestURL, err := url.ParseRequestURI(e.Request.Header.Get(monitoringURLHeader))
+	if err != nil || requestURL.User != nil || (requestURL.IsAbs() && (requestURL.Scheme != publicURL.Scheme || requestURL.Host != publicURL.Host)) {
+		return e.UnauthorizedError("", nil)
 	}
-	namespaceCookie, err := e.Request.Cookie(monitoringNamespaceCookie)
-	if err != nil || namespaceCookie.Value == "" {
-		return deny()
+	query, err := url.ParseQuery(requestURL.RawQuery)
+	if err != nil {
+		return e.UnauthorizedError("", nil)
 	}
-	user, err := e.App.FindAuthRecordByToken(tokenCookie.Value, core.TokenTypeAuth)
-	if err != nil || user.Collection().Name != "users" {
-		return deny()
+	if !query.Has("token") {
+		referrer, err := url.Parse(e.Request.Header.Get(monitoringReferrerHeader))
+		if err != nil || referrer.Scheme != publicURL.Scheme || referrer.Host != publicURL.Host || referrer.User != nil {
+			return e.UnauthorizedError("", nil)
+		}
+		query, err = url.ParseQuery(referrer.RawQuery)
+		if err != nil {
+			return e.UnauthorizedError("", nil)
+		}
 	}
-	ns, err := e.App.FindRecordById("namespaces", namespaceCookie.Value)
-	if err != nil || !hasNamespaceAccess(e.App, ns, user.Id, "readers") {
-		return deny()
+	if len(query["token"]) != 1 {
+		return e.UnauthorizedError("", nil)
+	}
+	var claims monitoringClaims
+	_, err = jwt.ParseWithClaims(query.Get("token"), &claims, func(*jwt.Token) (any, error) {
+		return []byte(secret), nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
+	if err != nil || claims.Namespace == "" {
+		return e.UnauthorizedError("", nil)
+	}
+	ns, err := e.App.FindRecordById("namespaces", claims.Namespace)
+	if err != nil || ns.GetInt("grafana_org_id") <= 0 {
+		return e.UnauthorizedError("", nil)
 	}
 	e.Response.Header().Set("Remote-User", grafanaLogin(ns.Id))
 	return e.NoContent(http.StatusOK)

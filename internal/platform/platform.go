@@ -132,8 +132,7 @@ func Register(app core.App) *Platform {
 		se.Router.GET("/api/namespaces/{id}/usage", p.namespaceUsageHandler).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/namespaces/{id}/members", p.listNamespaceMembers).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/namespaces/{id}/members", requireApproved(p.addNamespaceMember)).Bind(apis.RequireAuth("users"))
-		// The console's token comes in the form body: the monitoring frame can't send headers.
-		se.Router.POST("/api/monitoring/services/{id}", p.openMonitoring)
+		se.Router.GET("/api/monitoring/services/{id}", p.monitoringDashboardURL).Bind(apis.RequireAuth("users"))
 		se.Router.GET("/api/monitoring/verify", p.verifyMonitoring)
 
 		if err := p.serveGRPC(); err != nil {
