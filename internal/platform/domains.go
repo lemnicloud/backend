@@ -25,7 +25,7 @@ import (
 	"angelcloud/backend/internal/migrations"
 )
 
-const domainProbePath = "/.well-known/angelcloud/domain"
+const domainProbePath = "/.well-known/angelbase/domain"
 const domainDNSGrace = 24 * time.Hour
 const maxNamespaceDomains = 100
 
@@ -393,7 +393,7 @@ func lookupDomain(ctx context.Context, app core.App, id string) (*domainVerifica
 	defer cancel()
 	if result.method == "txt" {
 		result.token = d.GetString("verification_token")
-		values, err := net.DefaultResolver.LookupTXT(ctx, "_angelcloud."+d.GetString("hostname"))
+		values, err := net.DefaultResolver.LookupTXT(ctx, "_angelbase."+d.GetString("hostname"))
 		result.matches, result.lookupErr = result.token != "" && slices.Contains(values, result.token), err
 	} else {
 		cname, err := net.DefaultResolver.LookupCNAME(ctx, d.GetString("hostname"))
@@ -467,7 +467,7 @@ func saveDomainVerification(app core.App, id, target, method, token string, matc
 			case lookupErr != nil:
 				d.Set("last_error", "DNS lookup failed. Check the verification record and try again.")
 			case method == "txt":
-				d.Set("last_error", "Set the TXT record at _angelcloud."+d.GetString("hostname")+" to this domain's token. DNS changes may take time to propagate.")
+				d.Set("last_error", "Set the TXT record at _angelbase."+d.GetString("hostname")+" to this domain's token. DNS changes may take time to propagate.")
 			default:
 				d.Set("last_error", "Set a DNS-only CNAME to "+target+". DNS changes may take time to propagate.")
 			}

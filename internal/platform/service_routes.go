@@ -20,7 +20,7 @@ var routePathRe = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
 
 // Paths the platform answers on every hostname: domain checks and certificate validation. The
 // rest of /.well-known is the services', for files like Apple Pay's domain association.
-var reservedRoutePaths = []string{"/.well-known/angelcloud", "/.well-known/acme-challenge"}
+var reservedRoutePaths = []string{"/.well-known/angelbase", "/.well-known/acme-challenge"}
 
 // normalizeRoutePath accepts api, /api and /api/, and returns /api. exact says the route is for
 // that path alone.

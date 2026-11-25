@@ -49,7 +49,7 @@ func TestGoogleDriveConnectionOAuthIsolationSealingAndActivity(t *testing.T) {
 			var metadata struct {
 				Name string `json:"name"`
 			}
-			if json.NewDecoder(r.Body).Decode(&metadata) != nil || metadata.Name != "Angelcloud exports" {
+			if json.NewDecoder(r.Body).Decode(&metadata) != nil || metadata.Name != "Angelbase exports" {
 				t.Error("incorrect export folder name")
 			}
 			if r.Header.Get("Authorization") != "Bearer access-canary" {

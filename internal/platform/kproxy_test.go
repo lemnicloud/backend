@@ -590,7 +590,7 @@ func TestKproxyEndToEnd(t *testing.T) {
 			if len(body) != 0 || response.ContentLength <= 0 {
 				t.Fatal("forbidden HEAD response must advertise page length without a body")
 			}
-		} else if !strings.Contains(string(body), "<h1>This request was blocked.</h1>") || !strings.Contains(string(body), "<footer>angelcloud</footer>") {
+		} else if !strings.Contains(string(body), "<h1>This request was blocked.</h1>") || !strings.Contains(string(body), "<footer>angelbase</footer>") {
 			t.Fatal("branded forbidden page missing")
 		}
 	}

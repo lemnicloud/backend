@@ -13,7 +13,7 @@ import (
 func TestNormalizeRoutePath(t *testing.T) {
 	for raw, want := range map[string]string{"/api": "/api", "api": "/api", "/api/": "/api", " /api/v1/ ": "/api/v1", "/a.b_c-d~e": "/a.b_c-d~e",
 		"/.well-known/apple-developer-merchantid-domain-association": "/.well-known/apple-developer-merchantid-domain-association",
-		"/.well-known/angelcloudish":                                 "/.well-known/angelcloudish", "/.well-known/acme-challenges": "/.well-known/acme-challenges"} {
+		"/.well-known/angelbaseish":                                 "/.well-known/angelbaseish", "/.well-known/acme-challenges": "/.well-known/acme-challenges"} {
 		if got, err := normalizeRoutePath(raw, false); err != nil || got != want {
 			t.Errorf("%q = %q, %v", raw, got, err)
 		}
@@ -23,12 +23,12 @@ func TestNormalizeRoutePath(t *testing.T) {
 	if got, err := normalizeRoutePath("/.well-known/", true); err != nil || got != "/.well-known" {
 		t.Errorf("exact /.well-known = %q, %v", got, err)
 	}
-	for _, raw := range []string{"/.well-known/angelcloud", "/.well-known/acme-challenge/x", "/"} {
+	for _, raw := range []string{"/.well-known/angelbase", "/.well-known/acme-challenge/x", "/"} {
 		if got, err := normalizeRoutePath(raw, true); err == nil {
 			t.Errorf("exact %q accepted as %q", raw, got)
 		}
 	}
-	for _, raw := range []string{"", "/", "//", "/a b", "/api/*", "/a/../b", "/.", "/a//b", "/.well-known", "/.well-known/angelcloud", "/.well-known/angelcloud/domain", "/.WELL-KNOWN/ACME-CHALLENGE/x", "/.well-known/acme-challenge", "/a?b", "/" + strings.Repeat("a", 128)} {
+	for _, raw := range []string{"", "/", "//", "/a b", "/api/*", "/a/../b", "/.", "/a//b", "/.well-known", "/.well-known/angelbase", "/.well-known/angelbase/domain", "/.WELL-KNOWN/ACME-CHALLENGE/x", "/.well-known/acme-challenge", "/a?b", "/" + strings.Repeat("a", 128)} {
 		if got, err := normalizeRoutePath(raw, false); err == nil {
 			t.Errorf("%q accepted as %q", raw, got)
 		}
@@ -93,7 +93,7 @@ func TestServiceRouteAPI(t *testing.T) {
 	post("invalid slot", token, `{"path":"/invalid","target":"`+svc.Id+`","target_port":10}`, 400, "primary port")
 	post("a worker", token, `{"path": "/w", "target": "`+worker.Id+`"}`, 400, "Choose a web service")
 	post("another namespace's service", token, `{"path": "/x", "target": "`+otherSvc.Id+`"}`, 400, "in this namespace")
-	post("a reserved path", token, `{"path": "/.well-known/angelcloud/domain", "target": "`+api.Id+`"}`, 400, "reserved")
+	post("a reserved path", token, `{"path": "/.well-known/angelbase/domain", "target": "`+api.Id+`"}`, 400, "reserved")
 	post("the rest of /.well-known", token, `{"path": "/.well-known/apple-app-site-association", "target": "`+api.Id+`"}`, 200, `"path":"/.well-known/apple-app-site-association"`)
 	post("someone outside the namespace", strangerToken, `{"path": "/y", "target": "`+api.Id+`"}`, 404, "Service not found")
 	row, err := app.FindFirstRecordByFilter("service_routes", "path = '/api' && exact = false")
