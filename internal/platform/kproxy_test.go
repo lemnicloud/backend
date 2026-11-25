@@ -882,6 +882,7 @@ func TestKproxyProvisionImportsNamespaceCertificates(t *testing.T) {
 func TestKproxyCertificateChallengeSelection(t *testing.T) {
 	app, svc, _ := domainFixture(t)
 	edge := kproxyEdge(t, app)
+	setConfig(t, app, storageDomainKey, "storage.example.com")
 	edge.Set("dns_provider", "cloudflare")
 	edge.Set("dns_token_env", "ANGELCLOUD_TEST_DNS_TOKEN")
 	t.Setenv("ANGELCLOUD_TEST_DNS_TOKEN", "ignored-env-token")
@@ -907,6 +908,10 @@ func TestKproxyCertificateChallengeSelection(t *testing.T) {
 	issuer = wildcard.Issuers[0].(*certmagic.ACMEIssuer)
 	if wildcard == custom || issuer.DNS01Solver == nil || !issuer.DisableHTTPChallenge {
 		t.Fatal("wildcard must have a separate DNS-01 issuer in the same namespace")
+	}
+	storage, err := manager.config(app, edge, scope, "tenant.storage.example.com")
+	if err != nil || storage != wildcard {
+		t.Fatalf("path-style S3 endpoint must use the DNS-01 issuer: %v", err)
 	}
 	solver := issuer.DNS01Solver.(*certmagic.DNS01Solver)
 	if solver.DNSProvider.(*cloudflare.Provider).APIToken != "test-token" {

@@ -19,6 +19,7 @@ import (
 
 	edgev1 "angelcloud/backend/api/edge/v1"
 	"angelcloud/backend/internal/platformkey"
+	"angelcloud/backend/s3auth"
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
@@ -200,9 +201,10 @@ func newEdgeCertificateManager() *edgeCertificateManager {
 func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope, host string) (*certmagic.Config, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// Only wildcard subjects require operator DNS access. Customer hostnames
-	// prove routing through HTTP-01, without access to their DNS provider.
-	dnsChallenge := strings.HasPrefix(host, "*.")
+	// The platform controls DNS for the path-style S3 endpoint as well as
+	// wildcard subjects. Custom domains continue to prove routing via HTTP-01.
+	_, _, virtualBucket, storageHost := s3auth.Host(host, configString(app, storageDomainKey))
+	dnsChallenge := strings.HasPrefix(host, "*.") || (storageHost && !virtualBucket)
 	token := ""
 	if dnsChallenge && edge.GetString("dns_provider") != "" {
 		token = configString(app, cloudflareAPITokenKey)
