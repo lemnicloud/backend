@@ -102,7 +102,7 @@ func TestCatalogWordPressConnectionPrefill(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			lib := filepath.Join(catalog, "base-15-1-r6/rootfs/usr/local/share/angelcloud/lua/?.lua")
+			lib := filepath.Join(catalog, "base-15-1-r7/rootfs/usr/local/share/angelcloud/lua/?.lua")
 			libLiteral, _ := json.Marshal(lib)
 			transport := exec.Command(lua, "-e", "package.path="+string(libLiteral)+"..';'..package.path; local r=require('angelcloud.rpc'); io.write(r.json.encode(r.decode(io.read('*a'))))")
 			transport.Stdin = bytes.NewReader(body)
