@@ -23,12 +23,17 @@ import (
 //   - networks: how many private networks it has.
 //   - limit_repo_mb: the cap on the namespace's repository datasets. The runner sets it
 //     as the ZFS quota of repos/<namespace>. It is not checked when a service is saved.
+//   - limit_build_seconds: the longest one build may run. The runner stops a build that
+//     takes longer, and refuses to start one when it is 0.
+//   - limit_build_mb: the ZFS quota of a build's writable clone, which holds everything
+//     a build writes outside /srv and the build cache.
 //
 // Operators set one default for every namespace in platform_config, a plain number per key
 // (namespaces.limit_cpu, namespaces.limit_memory_mb, namespaces.limit_storage_mb,
-// namespaces.limit_networks, namespaces.limit_repo_mb), and override any of them on one
-// namespace with its limit_cpu, limit_memory_mb, limit_storage_mb, limit_networks and
-// limit_repo_mb fields: 0 uses the default, -1 allows none, above 0 is its own limit. A
+// namespaces.limit_networks, namespaces.limit_repo_mb, namespaces.limit_build_seconds,
+// namespaces.limit_build_mb), and override any of them on one namespace with its limit_cpu,
+// limit_memory_mb, limit_storage_mb, limit_networks, limit_repo_mb, limit_build_seconds and
+// limit_build_mb fields: 0 uses the default, -1 allows none, above 0 is its own limit. A
 // limit set in neither place is no limit. System namespaces have none. Only a change that
 // adds to a namespace's allocation is checked, so lowering a limit never breaks what's running.
 
@@ -40,6 +45,10 @@ type Limits struct {
 	Networks  *int     `json:"networks,omitempty"`
 	// RepoQuotaMB caps the namespace's repository datasets, in MB.
 	RepoQuotaMB *int `json:"limit_repo_mb,omitempty"`
+	// BuildSeconds is the longest one build may run, in seconds. 0 allows no builds.
+	BuildSeconds *int `json:"limit_build_seconds,omitempty"`
+	// BuildMB is the quota of a build's writable clone, in MB. 0 allows no builds.
+	BuildMB *int `json:"limit_build_mb,omitempty"`
 }
 
 // Usage is what a namespace has allocated against its limits.
@@ -77,6 +86,8 @@ const (
 	limitStorageKey   = "namespaces.limit_storage_mb"
 	limitNetworksKey  = "namespaces.limit_networks"
 	limitRepoKey      = "namespaces.limit_repo_mb"
+	limitBuildSecKey  = "namespaces.limit_build_seconds"
+	limitBuildMBKey   = "namespaces.limit_build_mb"
 	userNamespacesKey = "namespaces.user_creation"
 	cpuEpsilon        = 1e-9
 )
@@ -92,8 +103,10 @@ func validateLimitConfig(key, raw string) error {
 			msg = "Must be a number of vCPU, 0 or more."
 		case limitNetworksKey:
 			msg = "Must be a whole number, 0 or more."
-		case limitRepoKey:
+		case limitRepoKey, limitBuildMBKey:
 			msg = "Must be a whole number of MB, 0 or more."
+		case limitBuildSecKey:
+			msg = "Must be a whole number of seconds, 0 or more."
 		}
 		return validation.Errors{"value": validation.NewError("validation_limit", msg)}
 	}
@@ -136,7 +149,7 @@ func userMayCreateNamespaces(app core.App, user *core.Record) bool {
 
 // namespaceLimitFields are a namespace's own limits: 0 uses the default, -1 allows none.
 // credits is not one of them. 0 is an empty balance and a negative number is debt.
-var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "limit_networks", "limit_repo_mb"}
+var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "limit_networks", "limit_repo_mb", "limit_build_seconds", "limit_build_mb"}
 
 // namespaceLimits is a namespace's effective limits: the platform default, with the
 // namespace's own limit fields taking precedence one by one.
@@ -184,6 +197,22 @@ func namespaceLimits(app core.App, ns *core.Record) Limits {
 		repo := max(v, 0)
 		l.RepoQuotaMB = &repo
 	}
+	if v, ok := configNumber(app, limitBuildSecKey); ok {
+		secs := int(v)
+		l.BuildSeconds = &secs
+	}
+	if v, ok := configNumber(app, limitBuildMBKey); ok {
+		mb := int(v)
+		l.BuildMB = &mb
+	}
+	if v := ns.GetInt("limit_build_seconds"); v != 0 {
+		secs := max(v, 0)
+		l.BuildSeconds = &secs
+	}
+	if v := ns.GetInt("limit_build_mb"); v != 0 {
+		mb := max(v, 0)
+		l.BuildMB = &mb
+	}
 	return l
 }
 
@@ -194,6 +223,15 @@ func repoQuotaBytes(mb *int) *int64 {
 	}
 	b := int64(*mb) << 20
 	return &b
+}
+
+// wholeInt64 widens an optional whole-number limit for the runner protocol.
+func wholeInt64(n *int) *int64 {
+	if n == nil {
+		return nil
+	}
+	v := int64(*n)
+	return &v
 }
 
 // validateNamespaceLimits refuses a limit field below 0 other than -1, such as -0.5.

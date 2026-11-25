@@ -381,7 +381,7 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 				return app
 			},
 			ExpectedStatus:  200,
-			ExpectedContent: []string{`"limits":{"memory_mb":2048}`, `"used":{"cpu":0,"memory_mb":0,"storage_mb":0,"volume_used_bytes":0,"volume_snapshot_used_bytes":0,"networks":0,"credits_per_hour":0,"storage_credits_per_hour":0,"repo_mb":0}`},
+			ExpectedContent: []string{`"limits":{"memory_mb":2048,"limit_build_seconds":300,"limit_build_mb":1024}`, `"used":{"cpu":0,"memory_mb":0,"storage_mb":0,"volume_used_bytes":0,"volume_snapshot_used_bytes":0,"networks":0,"credits_per_hour":0,"storage_credits_per_hour":0,"repo_mb":0}`},
 		},
 		{
 			Name:            "outsiders don't",

@@ -85,11 +85,16 @@ type NamespaceKey struct {
 	ZFSKey      []byte
 }
 
-// NamespaceQuota is the repository cap for one namespace, in bytes.
-// A nil Bytes is no cap. 0 allows nothing.
+// NamespaceQuota is the repository cap and the build limits for one namespace.
+// A nil value is no limit. 0 allows nothing.
 type NamespaceQuota struct {
 	NamespaceID string `json:"namespace_id"`
-	Bytes       *int64 `json:"bytes,omitempty"`
+	// Bytes caps repos/<namespace>.
+	Bytes *int64 `json:"bytes,omitempty"`
+	// BuildSeconds is the longest one build may run.
+	BuildSeconds *int64 `json:"build_seconds,omitempty"`
+	// BuildBytes is the quota of a build's writable clone.
+	BuildBytes *int64 `json:"build_bytes,omitempty"`
 }
 
 // Repo is one service whose checkout lives on this runner.

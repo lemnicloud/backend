@@ -447,7 +447,11 @@ func fillRepoState(tx core.App, s *api.WatchResponse, runnerID string) error {
 		if err != nil {
 			continue
 		}
-		s.Quotas = append(s.Quotas, api.NamespaceQuota{NamespaceID: ns.Id, Bytes: repoQuotaBytes(namespaceLimits(tx, ns).RepoQuotaMB)})
+		limits := namespaceLimits(tx, ns)
+		s.Quotas = append(s.Quotas, api.NamespaceQuota{
+			NamespaceID: ns.Id, Bytes: repoQuotaBytes(limits.RepoQuotaMB),
+			BuildSeconds: wholeInt64(limits.BuildSeconds), BuildBytes: repoQuotaBytes(limits.BuildMB),
+		})
 	}
 	return nil
 }

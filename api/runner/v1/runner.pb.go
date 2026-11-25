@@ -4209,7 +4209,11 @@ type NamespaceQuota struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	NamespaceId string                 `protobuf:"bytes,1,opt,name=namespace_id,json=namespaceId,proto3" json:"namespace_id,omitempty"`
 	// Absent means no cap. 0 means nothing is allowed.
-	Bytes         *int64 `protobuf:"varint,2,opt,name=bytes,proto3,oneof" json:"bytes,omitempty"`
+	Bytes *int64 `protobuf:"varint,2,opt,name=bytes,proto3,oneof" json:"bytes,omitempty"`
+	// Longest wall time of one build, in seconds. Absent means no limit. 0 means builds are not allowed.
+	BuildSeconds *int64 `protobuf:"varint,3,opt,name=build_seconds,json=buildSeconds,proto3,oneof" json:"build_seconds,omitempty"`
+	// Quota of a build's writable clone, in bytes. Absent means no quota. 0 means builds are not allowed.
+	BuildBytes    *int64 `protobuf:"varint,4,opt,name=build_bytes,json=buildBytes,proto3,oneof" json:"build_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4254,6 +4258,20 @@ func (x *NamespaceQuota) GetNamespaceId() string {
 func (x *NamespaceQuota) GetBytes() int64 {
 	if x != nil && x.Bytes != nil {
 		return *x.Bytes
+	}
+	return 0
+}
+
+func (x *NamespaceQuota) GetBuildSeconds() int64 {
+	if x != nil && x.BuildSeconds != nil {
+		return *x.BuildSeconds
+	}
+	return 0
+}
+
+func (x *NamespaceQuota) GetBuildBytes() int64 {
+	if x != nil && x.BuildBytes != nil {
+		return *x.BuildBytes
 	}
 	return 0
 }
@@ -8321,11 +8339,16 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x13copy_from_volume_id\x18\b \x01(\tR\x10copyFromVolumeId\x12.\n" +
 	"\x13restore_snapshot_id\x18\t \x01(\tR\x11restoreSnapshotId\x12B\n" +
 	"\tsnapshots\x18\n" +
-	" \x03(\v2$.angelcloud.runner.v1.VolumeSnapshotR\tsnapshots\"X\n" +
+	" \x03(\v2$.angelcloud.runner.v1.VolumeSnapshotR\tsnapshots\"\xca\x01\n" +
 	"\x0eNamespaceQuota\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12\x19\n" +
-	"\x05bytes\x18\x02 \x01(\x03H\x00R\x05bytes\x88\x01\x01B\b\n" +
-	"\x06_bytes\"\xb1\x03\n" +
+	"\x05bytes\x18\x02 \x01(\x03H\x00R\x05bytes\x88\x01\x01\x12(\n" +
+	"\rbuild_seconds\x18\x03 \x01(\x03H\x01R\fbuildSeconds\x88\x01\x01\x12$\n" +
+	"\vbuild_bytes\x18\x04 \x01(\x03H\x02R\n" +
+	"buildBytes\x88\x01\x01B\b\n" +
+	"\x06_bytesB\x10\n" +
+	"\x0e_build_secondsB\x0e\n" +
+	"\f_build_bytes\"\xb1\x03\n" +
 	"\x04Repo\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12\x1d\n" +
 	"\n" +

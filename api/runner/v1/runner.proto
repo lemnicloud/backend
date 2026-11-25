@@ -525,6 +525,10 @@ message NamespaceQuota {
   string namespace_id = 1;
   // Absent means no cap. 0 means nothing is allowed.
   optional int64 bytes = 2;
+  // Longest wall time of one build, in seconds. Absent means no limit. 0 means builds are not allowed.
+  optional int64 build_seconds = 3;
+  // Quota of a build's writable clone, in bytes. Absent means no quota. 0 means builds are not allowed.
+  optional int64 build_bytes = 4;
 }
 
 message Repo {
