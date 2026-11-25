@@ -11,7 +11,7 @@ import (
 // This catches fields that pass local file-shape validation but violate runtime
 // kind rules at record creation (for example smoke_tests on a base).
 func TestCatalogRPCBasesPassBackendValidation(t *testing.T) {
-	for _, name := range []string{"base-15-1-r6", "base-15-1-r7"} {
+	for _, name := range []string{"base-15-1-r7"} {
 		t.Run(name, func(t *testing.T) { validateCatalogBase(t, name) })
 	}
 }
@@ -81,7 +81,7 @@ func catalogRuntimePayload(t *testing.T, name string) map[string]any {
 func TestCatalogWordPressPassesBackendValidation(t *testing.T) {
 	app := newApp(t)
 	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "x", "cpu_overcommit": 1, "memory_overcommit": 1})
-	basePayload := catalogRuntimePayload(t, "base-15-1-r6")
+	basePayload := catalogRuntimePayload(t, "base-15-1-r7")
 	basePayload["pools"] = []string{pool.Id}
 	base, err := create(t, app, "runtimes", basePayload)
 	if err != nil {
