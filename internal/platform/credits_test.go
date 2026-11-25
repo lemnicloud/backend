@@ -335,6 +335,8 @@ func TestVolumeCreateNeedsCredits(t *testing.T) {
 		t.Fatal("expected a new namespace at zero")
 	}
 	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	// Users can only place volumes in a pool with a public tier.
+	mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "credits_per_hour": 4})
 	srv := serveApp(t, app)
 	token := userToken(t, app, "erin")
 	body := fmt.Sprintf(`{"namespace":"%s","name":"data","pool":"%s","size_mb":1024}`, ns.Id, pool.Id)

@@ -314,7 +314,9 @@ type pushPayload struct {
 var errWebhookPayload = errors.New("The payload isn't a push event this webhook can read.")
 
 func (p *Platform) receiveWebhook(e *core.RequestEvent) error {
-	ip := e.RealIP()
+	// Failures are limited per webhook and caller. Keyed on the IP alone, callers behind one
+	// proxy, or GitHub's shared delivery addresses, would throttle every tenant's webhooks.
+	ip := e.Request.PathValue("id") + "|" + e.RealIP()
 	if wait := p.webhookFailures.wait(ip); wait > 0 {
 		return tooManyWebhooks(e, wait)
 	}
@@ -365,6 +367,26 @@ func (p *Platform) receiveWebhook(e *core.RequestEvent) error {
 func tooManyWebhooks(e *core.RequestEvent, wait time.Duration) error {
 	e.Response.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 	return e.TooManyRequestsError("Too many requests. Try again later.", nil)
+}
+
+// webhookCreatorProblem says why the webhook's creator can't deploy any more: their account
+// was disabled, or they lost write access to the namespace. Scheduled jobs check the same.
+func webhookCreatorProblem(app core.App, hook, svc *core.Record) string {
+	creator := hook.GetString("created_by")
+	if creator != "" {
+		if _, err := app.FindRecordById(core.CollectionNameSuperusers, creator); err == nil {
+			return ""
+		}
+	}
+	user, err := app.FindRecordById("users", creator)
+	if err != nil || !user.GetBool("approved") {
+		return "The account that created this webhook is unavailable or disabled. Create the webhook again with an approved account."
+	}
+	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil || !hasNamespaceAccess(app, ns, user.Id, "writers") {
+		return "The account that created this webhook no longer has write access. Create the webhook again as a namespace writer."
+	}
+	return ""
 }
 
 // webhookAuthorized checks a delivery's signature or token against the webhook's secret, in
@@ -591,6 +613,9 @@ func deliverWebhook(app core.App, hook, svc *core.Record, push webhookPush) (int
 // webhookDeploy starts the deploy a delivery asks for. A deploy the service can't start now is
 // a rejected delivery, not an error.
 func webhookDeploy(tx core.App, hook, svc *core.Record, push webhookPush) (outcome, message string, status int, body map[string]any, err error) {
+	if message := webhookCreatorProblem(tx, hook, svc); message != "" {
+		return "rejected", message, http.StatusForbidden, map[string]any{"message": message}, nil
+	}
 	if ok, err := gitBacked(tx, svc); err != nil {
 		return "", "", 0, nil, err
 	} else if !ok {

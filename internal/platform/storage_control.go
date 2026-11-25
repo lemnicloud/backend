@@ -43,18 +43,7 @@ type storageControl struct {
 }
 
 func directS3Enabled(app core.App, ns string) bool {
-	var enabled []string
-	rows, err := app.FindRecordsByFilter("platform_config", "key='storage.direct_namespaces' && scope='global'", "", 1, 0)
-	if err != nil || len(rows) == 0 {
-		return false
-	}
-	_ = rows[0].UnmarshalJSONField("value", &enabled)
-	for _, id := range enabled {
-		if id == ns {
-			return true
-		}
-	}
-	return false
+	return directS3Namespaces(app)[ns]
 }
 func storageToken(app core.App, runner, instance string, edge *core.Record) (string, error) {
 	key, err := platformkey.StorageSessionKey(app.DataDir())
@@ -89,66 +78,76 @@ func storageEndpoint(endpoint, private string) error {
 	}
 	return nil
 }
+
+// renderStoragePolicy builds one runner's S3 policy: the buckets, keys and edges of the
+// namespaces with a bucket on that runner. It reads outside any transaction, so a large
+// platform doesn't hold the write lock; the result is hashed, and a change sends it again.
 func renderStoragePolicy(app core.App, runner, instance, session string) (*storagev1.PolicyState, error) {
 	p := &storagev1.PolicyState{RunnerId: runner, InstanceId: instance, SessionId: session, StorageDomain: configString(app, "storage.domain"), ProtocolVersion: 1}
-	err := app.RunInTransaction(func(tx core.App) error {
-		volumes, err := tx.FindRecordsByFilter("volumes", "s3=true && status='ready' && desired_state!='deleted'", "id", 0, 0)
-		if err != nil {
-			return err
+	direct := directS3Namespaces(app)
+	local, err := app.FindRecordsByFilter("volumes", "s3=true && status='ready' && desired_state!='deleted' && runner={:runner}", "", 0, 0, dbx.Params{"runner": runner})
+	if err != nil {
+		return nil, err
+	}
+	var nsIDs []any
+	seen := map[string]bool{}
+	for _, v := range local {
+		id := v.GetString("namespace")
+		if direct[id] && !seen[id] {
+			seen[id] = true
+			nsIDs = append(nsIDs, id)
 		}
-		localNS := map[string]bool{}
+	}
+	if len(nsIDs) > 0 {
+		var volumes []*core.Record
+		if err := app.RecordQuery("volumes").AndWhere(dbx.In("namespace", nsIDs...)).AndWhere(dbx.NewExp("s3=true AND status='ready' AND desired_state!='deleted'")).OrderBy("id").All(&volumes); err != nil {
+			return nil, err
+		}
+		namespaces := map[string]*core.Record{}
+		runners := map[string]*core.Record{}
 		for _, v := range volumes {
-			if v.GetString("runner") == runner && directS3Enabled(tx, v.GetString("namespace")) {
-				localNS[v.GetString("namespace")] = true
+			ns := namespaces[v.GetString("namespace")]
+			if ns == nil {
+				if ns, err = app.FindRecordById("namespaces", v.GetString("namespace")); err != nil {
+					return nil, err
+				}
+				namespaces[ns.Id] = ns
 			}
+			r := runners[v.GetString("runner")]
+			if r == nil {
+				if r, err = app.FindRecordById("runners", v.GetString("runner")); err != nil {
+					return nil, err
+				}
+				runners[r.Id] = r
+			}
+			writable := allowedWhileOverdrawn("upload") || !namespaceOverdrawn(ns)
+			p.Buckets = append(p.Buckets, &storagev1.Bucket{Id: v.Id, NamespaceId: ns.Id, NamespaceSlug: ns.GetString("slug"), Name: v.GetString("name"), RunnerId: r.Id, Endpoint: r.GetString("grpc_endpoint"), InstanceId: r.GetString("storage_instance"), Public: v.GetBool("public"), Writable: writable, LogsAccountId: fmt.Sprint(ns.GetInt("logs_account_id")), CreatedUnixMs: v.GetDateTime("created").Time().UnixMilli()})
 		}
-		for _, v := range volumes {
-			nsID := v.GetString("namespace")
-			if !localNS[nsID] {
-				continue
-			}
-			ns, err := tx.FindRecordById("namespaces", nsID)
-			if err != nil {
-				return err
-			}
-			r, err := tx.FindRecordById("runners", v.GetString("runner"))
-			if err != nil {
-				return err
-			}
-			p.Buckets = append(p.Buckets, &storagev1.Bucket{Id: v.Id, NamespaceId: ns.Id, NamespaceSlug: ns.GetString("slug"), Name: v.GetString("name"), RunnerId: r.Id, Endpoint: r.GetString("grpc_endpoint"), InstanceId: r.GetString("storage_instance"), Public: v.GetBool("public"), Writable: checkVolumeOverdrawn(tx, v, "upload") == nil, LogsAccountId: fmt.Sprint(ns.GetInt("logs_account_id")), CreatedUnixMs: v.GetDateTime("created").Time().UnixMilli()})
-		}
-		secrets, err := tx.FindRecordsByFilter("secrets", "kind='s3'", "id", 0, 0)
-		if err != nil {
-			return err
+		var secrets []*core.Record
+		if err := app.RecordQuery("secrets").AndWhere(dbx.In("namespace", nsIDs...)).AndWhere(dbx.HashExp{"kind": secretS3}).OrderBy("id").All(&secrets); err != nil {
+			return nil, err
 		}
 		for _, secret := range secrets {
-			if !localNS[secret.GetString("namespace")] {
-				continue
-			}
-			value, err := sealedValue(tx, secret, "secret")
+			value, err := sealedValue(app, secret, "secret")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			p.Credentials = append(p.Credentials, &storagev1.Credential{AccessKeyId: secret.GetString("access_key_id"), NamespaceId: secret.GetString("namespace"), Secret: value})
 		}
-		edges, err := tx.FindRecordsByFilter("edges", "", "id", 0, 0)
-		if err != nil {
-			return err
-		}
-		for _, edge := range edges {
-			if len(edge.GetString("token_hash")) != 64 {
-				continue
-			}
-			token, err := storageToken(tx, runner, instance, edge)
-			if err != nil {
-				return err
-			}
-			p.Edges = append(p.Edges, &storagev1.EdgeTrust{EdgeId: edge.Id, Token: token})
-		}
-		return nil
-	})
+	}
+	edges, err := app.FindRecordsByFilter("edges", "", "id", 0, 0)
 	if err != nil {
 		return nil, err
+	}
+	for _, edge := range edges {
+		if len(edge.GetString("token_hash")) != 64 {
+			continue
+		}
+		token, err := storageToken(app, runner, instance, edge)
+		if err != nil {
+			return nil, err
+		}
+		p.Edges = append(p.Edges, &storagev1.EdgeTrust{EdgeId: edge.Id, Token: token})
 	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(p)
 	if err != nil {
@@ -158,6 +157,80 @@ func renderStoragePolicy(app core.App, runner, instance, session string) (*stora
 	p.Revision = hex.EncodeToString(sum[:])
 	return p, nil
 }
+
+// directS3Namespaces is the set of namespaces with direct S3 enabled.
+func directS3Namespaces(app core.App) map[string]bool {
+	var enabled []string
+	rows, err := app.FindRecordsByFilter("platform_config", "key='storage.direct_namespaces' && scope='global'", "", 1, 0)
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	_ = rows[0].UnmarshalJSONField("value", &enabled)
+	out := make(map[string]bool, len(enabled))
+	for _, id := range enabled {
+		out[id] = true
+	}
+	return out
+}
+
+// Fields whose change can alter a storage policy, per collection. Any create or delete in
+// these collections counts too.
+var storagePolicyFields = map[string][]string{
+	"volumes":    {"namespace", "runner", "name", "public", "s3", "status", "desired_state"},
+	"secrets":    {"namespace", "kind", "access_key_id", "secret_sealed"},
+	"runners":    {"grpc_endpoint", "storage_instance"},
+	"edges":      {"token_hash"},
+	"namespaces": {"slug", "logs_account_id", "kind"},
+}
+
+// storagePolicyChanged reports whether a record change can alter a storage policy.
+func storagePolicyChanged(r *core.Record) bool {
+	name := r.Collection().Name
+	if name == "platform_config" {
+		key := func(k string) bool { return k == storageDomainKey || k == "storage.direct_namespaces" }
+		return key(r.GetString("key")) || (!r.IsNew() && key(r.Original().GetString("key")))
+	}
+	if r.IsNew() {
+		return true
+	}
+	orig := r.Original()
+	if name == "namespaces" && namespaceOverdrawn(orig) != namespaceOverdrawn(r) {
+		return true
+	}
+	for _, f := range storagePolicyFields[name] {
+		if fmt.Sprint(orig.Get(f)) != fmt.Sprint(r.Get(f)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Platform) bindStorageRevision() {
+	collections := []string{"volumes", "secrets", "runners", "edges", "namespaces", "platform_config"}
+	bump := func(always bool) func(e *core.RecordEvent) error {
+		return func(e *core.RecordEvent) error {
+			changed := always || storagePolicyChanged(e.Record)
+			if err := e.Next(); err != nil {
+				return err
+			}
+			if changed {
+				p.storageRev.Add(1)
+			}
+			return nil
+		}
+	}
+	p.app.OnRecordCreateExecute(collections...).BindFunc(bump(false))
+	p.app.OnRecordUpdateExecute(collections...).BindFunc(bump(false))
+	p.app.OnRecordDeleteExecute(collections...).BindFunc(bump(true))
+	// Namespace changes don't wake the global notifier; storage watchers need one.
+	p.app.OnRecordAfterUpdateSuccess("namespaces").BindFunc(func(e *core.RecordEvent) error {
+		if storagePolicyChanged(e.Record) {
+			p.notifier.notify()
+		}
+		return e.Next()
+	})
+}
+
 func (s *storageControl) Watch(stream grpc.BidiStreamingServer[storagev1.PolicyAck, storagev1.PolicyState]) error {
 	runner := runnerFromContext(stream.Context())
 	if runner == nil {
@@ -206,6 +279,12 @@ func (s *storageControl) Watch(stream grpc.BidiStreamingServer[storagev1.PolicyA
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 	ackRevision := ""
+	// The last rendered policy and the storage revision it was rendered at. Wakes from the
+	// global notifier (runner heartbeats among them) reuse it unless the revision moved; the
+	// ticker always renders again, as a safety net for changes no hook sees.
+	var cached *storagev1.PolicyState
+	cachedRev := int64(-1)
+	wake := "start"
 	for {
 		expiry, ok := expiryFromContext(stream.Context())
 		if !ok || !time.Now().Before(expiry) {
@@ -219,23 +298,30 @@ func (s *storageControl) Watch(stream grpc.BidiStreamingServer[storagev1.PolicyA
 		if err != nil || current.GetString("storage_session") != session {
 			return status.Error(codes.Aborted, "storage session superseded")
 		}
-		policy, err := renderStoragePolicy(s.p.app, runnerID, hello.InstanceId, session)
-		if err != nil {
-			return status.Error(codes.Unavailable, "storage policy unavailable")
-		}
-		if ackRevision == policy.Revision {
-			policy.ExpiresUnixMs = min(time.Now().Add(time.Minute).UnixMilli(), expiry.UnixMilli())
-			// Operational status updates do not rotate the desired-state revision.
-			_, err = s.p.app.DB().NewQuery("UPDATE runners SET storage_revision={:revision},storage_last_contact={:now} WHERE id={:id} AND storage_session={:session}").Bind(dbx.Params{"revision": policy.Revision, "now": types.NowDateTime().String(), "id": runnerID, "session": session}).Execute()
-			if err != nil {
-				return status.Error(codes.Internal, "storage status unavailable")
+		rev := s.p.storageRev.Load()
+		if wake != "notify" || rev != cachedRev {
+			if cached == nil || rev != cachedRev || wake == "tick" {
+				cached, err = renderStoragePolicy(s.p.app, runnerID, hello.InstanceId, session)
+				if err != nil {
+					return status.Error(codes.Unavailable, "storage policy unavailable")
+				}
+				cachedRev = rev
 			}
-			if current.GetString("storage_revision") != policy.Revision && s.p.edgeNotifier != nil {
-				s.p.edgeNotifier.notify()
+			policy := proto.Clone(cached).(*storagev1.PolicyState)
+			if ackRevision == policy.Revision {
+				policy.ExpiresUnixMs = min(time.Now().Add(time.Minute).UnixMilli(), expiry.UnixMilli())
+				// Operational status updates do not rotate the desired-state revision.
+				_, err = s.p.app.DB().NewQuery("UPDATE runners SET storage_revision={:revision},storage_last_contact={:now} WHERE id={:id} AND storage_session={:session}").Bind(dbx.Params{"revision": policy.Revision, "now": types.NowDateTime().String(), "id": runnerID, "session": session}).Execute()
+				if err != nil {
+					return status.Error(codes.Internal, "storage status unavailable")
+				}
+				if current.GetString("storage_revision") != policy.Revision && s.p.edgeNotifier != nil {
+					s.p.edgeNotifier.notify()
+				}
 			}
-		}
-		if err = stream.Send(policy); err != nil {
-			return err
+			if err = stream.Send(policy); err != nil {
+				return err
+			}
 		}
 		select {
 		case ack := <-incoming:
@@ -243,13 +329,16 @@ func (s *storageControl) Watch(stream grpc.BidiStreamingServer[storagev1.PolicyA
 				return status.Error(codes.InvalidArgument, "invalid storage ack")
 			}
 			ackRevision = ack.AppliedRevision
+			wake = "ack"
 		case err := <-readErrors:
 			if err == io.EOF {
 				return nil
 			}
 			return err
 		case <-tick.C:
+			wake = "tick"
 		case <-s.p.notifier.wait():
+			wake = "notify"
 		case <-stream.Context().Done():
 			return stream.Context().Err()
 		}

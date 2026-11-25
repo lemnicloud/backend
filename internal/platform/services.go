@@ -45,11 +45,19 @@ func (p *Platform) bindServices() {
 		for _, f := range backendFields {
 			e.Record.Set(f, nil)
 		}
+		if err := refusePrivateTier(e); err != nil {
+			return err
+		}
 		return e.Next()
 	})
 	p.app.OnRecordUpdateRequest("services").BindFunc(func(e *core.RecordRequestEvent) error {
 		for _, f := range backendFields {
 			e.Record.Set(f, e.Record.Original().Get(f))
+		}
+		if e.Record.GetString("tier") != e.Record.Original().GetString("tier") {
+			if err := refusePrivateTier(e); err != nil {
+				return err
+			}
 		}
 		return e.Next()
 	})
@@ -283,4 +291,13 @@ func setDefault(r *core.Record, field, value string) {
 	if r.GetString(field) == "" {
 		r.Set(field, value)
 	}
+}
+
+// refusePrivateTier stops users choosing a tier that isn't public. Operators may, and a
+// service already on such a tier keeps it until it changes tier.
+func refusePrivateTier(e *core.RecordRequestEvent) error {
+	if e.HasSuperuserAuth() || publicTier(e.App, e.Record.GetString("tier")) {
+		return nil
+	}
+	return e.BadRequestError("This tier isn't available.", validation.Errors{"tier": validation.NewError("validation_unavailable", "This tier isn't available.")})
 }

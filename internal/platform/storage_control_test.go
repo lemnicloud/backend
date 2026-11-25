@@ -129,6 +129,7 @@ func TestStorageEndpointValidation(t *testing.T) {
 func TestStorageWatchAcknowledgementGatesLease(t *testing.T) {
 	app, _, runner, _, secret := directStorageFixture(t)
 	p := &Platform{app: app, notifier: newNotifier()}
+	p.bindStorageRevision()
 	srv := newRunnerServer(p)
 	listener := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer(srv.serverOptions()...)

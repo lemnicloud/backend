@@ -93,6 +93,9 @@ func (h *shellHub) dropStaleLocked() {
 func (h *shellHub) connectUser(id string, conn *websocket.Conn) *shellSession {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// Expire stale tickets here too, not only when another shell opens: a ticket must not
+	// connect long after the access check that issued it.
+	h.dropStaleLocked()
 	s := h.sessions[id]
 	if s == nil || s.closed || s.user != nil {
 		return nil

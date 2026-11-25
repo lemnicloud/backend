@@ -446,6 +446,11 @@ func TestWebhookResponses(t *testing.T) {
 	if status, _, _ := f.call(t, "POST", "/api/webhooks/"+id, map[string]string{"X-Gitlab-Token": out["secret"].(string)}, ""); status != 429 {
 		t.Fatalf("after 20 failures: %d", status)
 	}
+	// The limit is per webhook: another tenant's webhook from the same address still works.
+	other, otherSecret := f.createHook(t, webhookGitHub)
+	if status, _ := f.push(t, other, otherSecret, "other-1", shaA); status == 429 {
+		t.Fatal("one webhook's failures throttled another webhook")
+	}
 }
 
 func TestWebhookConsoleAccess(t *testing.T) {

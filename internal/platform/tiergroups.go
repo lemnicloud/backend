@@ -80,3 +80,28 @@ func tierPool(app core.App, tier *core.Record) string {
 	}
 	return group.GetString("pool")
 }
+
+// publicTier reports whether users may pick the tier: enabled and public. Non-public tiers
+// are for operators until per-namespace grants exist.
+func publicTier(app core.App, id string) bool {
+	tier, err := app.FindRecordById("tiers", id)
+	return err == nil && tier.GetBool("enabled") && tier.GetBool("public")
+}
+
+// publicPool reports whether users may place volumes in the pool: it has an enabled
+// public tier.
+func publicPool(app core.App, poolID string) bool {
+	if poolID == "" {
+		return false
+	}
+	tiers, err := app.FindAllRecords("tiers", dbx.HashExp{"enabled": true, "public": true})
+	if err != nil {
+		return false
+	}
+	for _, tier := range tiers {
+		if tierPool(app, tier) == poolID {
+			return true
+		}
+	}
+	return false
+}

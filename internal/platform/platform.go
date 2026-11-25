@@ -4,6 +4,7 @@ package platform
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,9 +47,14 @@ type Platform struct {
 
 	favicons favicons
 
-	// Webhook deliveries per webhook, and failed ones (bad secret, unknown webhook) per client IP.
+	// Webhook deliveries per webhook, and failed ones (bad secret, unknown webhook) per
+	// webhook and client IP.
 	webhookLimits   *tokenBuckets
 	webhookFailures *tokenBuckets
+
+	// Bumped when anything in the S3 storage policy may have changed. Heartbeats don't
+	// bump it, so storage watchers only render the policy when it can differ.
+	storageRev atomic.Int64
 }
 
 // Register binds every hook and route to app.
@@ -57,10 +63,27 @@ func Register(app core.App) *Platform {
 		webhookLimits: newTokenBuckets(5, 12*time.Second), webhookFailures: newTokenBuckets(20, 3*time.Second)}
 
 	p.edgeCertificates = newEdgeCertificateManager()
+	// A changed domain, for example one now pointed at the edge, is tried on the next pass.
+	// HTTPS checks save domains often, so only fields that change routing or DNS count.
+	clearCertificateBackoff := func(e *core.RecordEvent) error {
+		changed := e.Record.IsNew()
+		for _, f := range []string{"hostname", "service", "verified_target", "verification_method", "certificate_mode", "dns_failed_since"} {
+			if fmt.Sprint(e.Record.Original().Get(f)) != fmt.Sprint(e.Record.Get(f)) {
+				changed = true
+			}
+		}
+		if changed {
+			p.edgeCertificates.clearBackoff(e.Record.GetString("hostname"))
+		}
+		return e.Next()
+	}
+	p.app.OnRecordAfterCreateSuccess("domains").BindFunc(clearCertificateBackoff)
+	p.app.OnRecordAfterUpdateSuccess("domains").BindFunc(clearCertificateBackoff)
 	p.probeRepo = newGitProbe(p)
 
 	p.bindSealedFields() // before anything else that sees a record being written
 	p.bindRevision()
+	p.bindStorageRevision()
 	p.bindNames()
 	p.bindNamespaces()
 	p.bindCredits()

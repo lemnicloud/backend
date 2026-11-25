@@ -32,6 +32,9 @@ func (p *Platform) bindVolumes() {
 			e.Record.Set(f, nil)
 		}
 		if !e.HasSuperuserAuth() {
+			if !publicPool(e.App, e.Record.GetString("pool")) {
+				return e.BadRequestError("Volumes aren't available here.", validation.Errors{"pool": validation.NewError("validation_unavailable", "Volumes aren't available here.")})
+			}
 			if err := refuseVolumeOnEmptyBalance(e.App, e.Record.GetString("namespace")); err != nil {
 				return err
 			}

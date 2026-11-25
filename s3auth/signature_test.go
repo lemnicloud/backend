@@ -107,3 +107,36 @@ func TestVerifySignedAndPresignedRequests(t *testing.T) {
 		t.Fatal("malformed credentials treated as anonymous")
 	}
 }
+
+// Unsigned x-amz-* headers, an unsigned host, and copy headers on a presigned URL
+// are refused, so a presigned PUT can't be turned into a copy.
+func TestVerifyRequiresSignedHeaders(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	put, _ := http.NewRequest("PUT", "http://public.tenant.s3.example.com/upload.txt", nil)
+	signPresign(put, "access", "secret", now, 60)
+	if !Verify(put, "secret", now) {
+		t.Fatal("valid presigned PUT refused")
+	}
+	put.Header.Set("X-Amz-Copy-Source", "/private/db.sql")
+	if Verify(put, "secret", now) {
+		t.Fatal("unsigned copy source accepted on a presigned PUT")
+	}
+
+	signed, _ := http.NewRequest("GET", "http://files.tenant.s3.example.com/key", nil)
+	signS3(signed, "access", "secret", now)
+	signed.Header.Set("X-Amz-Meta-Extra", "1")
+	if Verify(signed, "secret", now) {
+		t.Fatal("unsigned x-amz header accepted")
+	}
+
+	noHost, _ := http.NewRequest("GET", "http://files.tenant.s3.example.com/key", nil)
+	date := now.Format("20060102T150405Z")
+	noHost.Header.Set("X-Amz-Date", date)
+	noHost.Header.Set("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
+	s := sigV4{accessKey: "access", region: "us-east-1", signedAt: date, payloadHash: "UNSIGNED-PAYLOAD",
+		signedHeaders: []string{"x-amz-content-sha256", "x-amz-date"}}
+	noHost.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=access/"+date[:8]+"/us-east-1/s3/aws4_request, SignedHeaders=x-amz-content-sha256;x-amz-date, Signature="+s3Signature(s, noHost, "secret"))
+	if Verify(noHost, "secret", now) {
+		t.Fatal("request without a signed host accepted")
+	}
+}

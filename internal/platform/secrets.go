@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode"
 
@@ -23,6 +24,9 @@ const (
 	secretGitHTTPS = "git_https"
 	secretGitSSH   = "git_ssh"
 	secretS3       = "s3"
+
+	// The most S3 keys one namespace can have.
+	maxS3KeysPerNamespace = 100
 
 	maxSecretName       = 64
 	maxSecretUsername   = 255
@@ -247,6 +251,16 @@ func (p *Platform) createSecret(e *core.RequestEvent) error {
 	err = e.App.RunInTransaction(func(tx core.App) error {
 		if secretNameTaken(tx, ns.Id, name, "") {
 			return e.BadRequestError("A secret named "+name+" already exists.", nil)
+		}
+		if body.Kind == secretS3 {
+			// Every key is decrypted into each storage policy, so keep the count bounded.
+			n, err := tx.CountRecords("secrets", dbx.HashExp{"namespace": ns.Id, "kind": secretS3})
+			if err != nil {
+				return err
+			}
+			if n >= maxS3KeysPerNamespace {
+				return e.BadRequestError(fmt.Sprintf("This namespace already has the maximum of %d S3 keys. Delete one to add another.", maxS3KeysPerNamespace), nil)
+			}
 		}
 		return tx.Save(r)
 	})

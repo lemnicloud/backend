@@ -77,6 +77,9 @@ func (s sigV4) valid(r *http.Request, secret string, now time.Time) bool {
 	} else if now.Sub(stamp) > 15*time.Minute || stamp.Sub(now) > 15*time.Minute {
 		return false
 	}
+	if !s.coversHeaders(r) {
+		return false
+	}
 	canon := s.canonical(r)
 	scope := s.signedAt[:8] + "/" + s.region + "/s3/aws4_request"
 	sum := sha256.Sum256([]byte(canon))
@@ -86,6 +89,30 @@ func (s sigV4) valid(r *http.Request, secret string, now time.Time) bool {
 	key = hmacSHA256(key, "s3")
 	key = hmacSHA256(key, "aws4_request")
 	return hmac.Equal([]byte(hex.EncodeToString(hmacSHA256(key, stringToSign))), []byte(s.signature))
+}
+
+// coversHeaders requires host and every x-amz-* header to be signed, as AWS does
+// (HeadersNotSigned). Otherwise a holder of a presigned URL could add headers such
+// as X-Amz-Copy-Source, or replay it against another bucket's host. A presigned
+// URL can never copy.
+func (s sigV4) coversHeaders(r *http.Request) bool {
+	signed := make(map[string]bool, len(s.signedHeaders))
+	for _, name := range s.signedHeaders {
+		signed[strings.TrimSpace(strings.ToLower(name))] = true
+	}
+	if !signed["host"] {
+		return false
+	}
+	for name := range r.Header {
+		name = strings.ToLower(name)
+		if strings.HasPrefix(name, "x-amz-") && !signed[name] {
+			return false
+		}
+	}
+	if s.presigned && (r.Header.Get("X-Amz-Copy-Source") != "" || r.Header.Get("X-Amz-Copy-Source-Range") != "") {
+		return false
+	}
+	return true
 }
 
 func (s sigV4) canonical(r *http.Request) string {

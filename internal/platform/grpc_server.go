@@ -183,7 +183,7 @@ func (s *runnerServer) unary(ctx context.Context, req any, info *grpc.UnaryServe
 		return handler(ctx, req)
 	}
 	if isPublicRPC(info.FullMethod) {
-		if !s.limit.allow(info.FullMethod+" "+peerAddr(ctx), runnerAuthAttempts, time.Minute) {
+		if !s.limit.allow(info.FullMethod+" "+peerIP(ctx), runnerAuthAttempts, time.Minute) {
 			return nil, status.Error(codes.ResourceExhausted, "too many attempts")
 		}
 		return handler(ctx, req)
@@ -285,6 +285,16 @@ func peerAddr(ctx context.Context) string {
 	return p.Addr.String()
 }
 
+// peerIP is the caller's address without its port, so each new connection from the same
+// host shares one rate limit.
+func peerIP(ctx context.Context) string {
+	addr := peerAddr(ctx)
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return addr
+}
+
 func (s *runnerServer) Enroll(ctx context.Context, req *runnerv1.EnrollRequest) (*runnerv1.EnrollResponse, error) {
 	if s.draining.Load() {
 		return nil, status.Error(codes.Unavailable, "shutting down")
@@ -366,14 +376,25 @@ func rpcError(s *runnerServer, err error) error {
 }
 
 type attemptLimit struct {
-	mu   sync.Mutex
-	hits map[string][]time.Time
+	mu        sync.Mutex
+	hits      map[string][]time.Time
+	lastPrune time.Time
 }
 
 func (l *attemptLimit) allow(key string, n int, window time.Duration) bool {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// Drop keys with no recent attempt, at most once per window, so the map doesn't grow
+	// with every address that ever called.
+	if now.Sub(l.lastPrune) >= window {
+		for k, at := range l.hits {
+			if len(at) == 0 || now.Sub(at[len(at)-1]) >= window {
+				delete(l.hits, k)
+			}
+		}
+		l.lastPrune = now
+	}
 	old := l.hits[key]
 	kept := make([]time.Time, 0, len(old)+1)
 	for _, at := range old {

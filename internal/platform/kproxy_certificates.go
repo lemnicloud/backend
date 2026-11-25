@@ -196,10 +196,14 @@ type edgeCertificateManager struct {
 	issuers map[string]*certmagic.ACMEIssuer
 	caches  map[*certmagic.Config]*certmagic.Cache
 	managed map[*certmagic.Config]map[string]bool
+	// Per host: when it may be tried again after failing.
+	backoff map[string]certificateBackoff
+	// Wildcards already reported as needing a DNS provider.
+	skipped map[string]bool
 }
 
 func newEdgeCertificateManager() *edgeCertificateManager {
-	return &edgeCertificateManager{configs: map[string]*certmagic.Config{}, issuers: map[string]*certmagic.ACMEIssuer{}, caches: map[*certmagic.Config]*certmagic.Cache{}, managed: map[*certmagic.Config]map[string]bool{}}
+	return &edgeCertificateManager{configs: map[string]*certmagic.Config{}, issuers: map[string]*certmagic.ACMEIssuer{}, caches: map[*certmagic.Config]*certmagic.Cache{}, managed: map[*certmagic.Config]map[string]bool{}, backoff: map[string]certificateBackoff{}, skipped: map[string]bool{}}
 }
 func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope, host string) (*certmagic.Config, error) {
 	m.mu.Lock()
@@ -552,17 +556,127 @@ func manageEdgeCertificate(ctx context.Context, cfg *certmagic.Config, host stri
 	}
 	return err
 }
+
+// Certificate issuance runs a few hosts at a time, so one slow or failing host doesn't hold
+// up the rest. A failing host waits before its next attempt, doubling up to a day, so it
+// doesn't spend the shared ACME account's failure allowance on every pass.
+const (
+	certificateWorkers    = 4
+	certificateBackoffMin = 5 * time.Minute
+	certificateBackoffMax = 24 * time.Hour
+)
+
+// certificateJob is one host's issuance or renewal in a pass.
+type certificateJob struct {
+	key, host, kind string
+	run             func(context.Context) error
+}
+
+type certificateBackoff struct {
+	failures int
+	until    time.Time
+}
+
+// due reports whether a host may be tried now.
+func (m *edgeCertificateManager) due(key string, now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.backoff[key]
+	return !ok || !now.Before(b.until)
+}
+
+// result records an attempt: success clears the host's backoff, failure doubles it.
+func (m *edgeCertificateManager) result(key string, now time.Time, err error) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err == nil {
+		delete(m.backoff, key)
+		return 0
+	}
+	b := m.backoff[key]
+	wait := certificateBackoffMin
+	for i := 0; i < b.failures && wait < certificateBackoffMax; i++ {
+		wait *= 2
+	}
+	wait = min(wait, certificateBackoffMax)
+	m.backoff[key] = certificateBackoff{failures: b.failures + 1, until: now.Add(wait)}
+	return wait
+}
+
+// clearBackoff lets a host be tried on the next pass, after its domain changed.
+func (m *edgeCertificateManager) clearBackoff(host string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key := range m.backoff {
+		if key == host || strings.HasSuffix(key, "|"+host) {
+			delete(m.backoff, key)
+		}
+	}
+}
+
+// skipWildcard reports, once per host, that a wildcard can't be issued without DNS.
+func (m *edgeCertificateManager) skipWildcard(host string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.skipped[host] {
+		return false
+	}
+	m.skipped[host] = true
+	return true
+}
+
+// runCertificateJobs runs the pass's jobs, a few at a time, skipping hosts in backoff.
+func (p *Platform) runCertificateJobs(ctx context.Context, jobs []certificateJob) {
+	sem := make(chan struct{}, certificateWorkers)
+	var wg sync.WaitGroup
+	for _, job := range jobs {
+		if !p.edgeCertificates.due(job.key, time.Now()) {
+			continue
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		}
+		wg.Add(1)
+		go func(job certificateJob) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			issueCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			err := job.run(issueCtx)
+			cancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if wait := p.edgeCertificates.result(job.key, time.Now(), err); err != nil {
+				p.app.Logger().Warn("managing "+job.kind+" certificate", "hostname", job.host, "error", err, "retry_in", wait.String())
+			}
+		}(job)
+	}
+	wg.Wait()
+}
+
 func (p *Platform) runEdgeCertificates(ctx context.Context) {
 	defer p.edgeCertificates.stop()
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		wanted := map[*certmagic.Config]map[string]bool{}
+		var jobs []certificateJob
+		queued := map[string]bool{}
 		edges, err := p.app.FindAllRecords("edges")
 		if err != nil {
 			p.app.Logger().Error("listing edges for certificate management", "error", err)
 		}
 		if err == nil {
+			uploaded := map[string]bool{}
+			domains, _ := p.app.FindAllRecords("domains")
+			for _, d := range domains {
+				if d.GetString("certificate_mode") == "uploaded" {
+					uploaded[d.GetString("hostname")] = true
+				}
+			}
 			for _, edge := range edges {
 				if len(edge.GetString("token_hash")) != 64 {
 					continue
@@ -571,7 +685,8 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 				if err != nil {
 					continue
 				}
-				if edge.GetString("dns_provider") == "" {
+				dns := edge.GetString("dns_provider") != ""
+				if !dns {
 					snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: storageCertificateHosts(snap)})
 				} else {
 					for _, endpoint := range storageCertificateEndpoints(snap) {
@@ -579,22 +694,18 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 							continue
 						}
 						cfg, err := p.edgeCertificates.config(p.app, edge, certificateScope(p.app, endpoint), endpoint)
-						if err == nil {
-							wanted[cfg] = map[string]bool{}
-							issueCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-							err = manageStorageCertificate(issueCtx, cfg, endpoint)
-							cancel()
-						}
 						if err != nil {
 							p.app.Logger().Warn("managing S3 certificate", "hostname", endpoint, "error", err)
+							continue
 						}
-					}
-				}
-				uploaded := map[string]bool{}
-				domains, _ := p.app.FindAllRecords("domains")
-				for _, d := range domains {
-					if d.GetString("certificate_mode") == "uploaded" {
-						uploaded[d.GetString("hostname")] = true
+						wanted[cfg] = map[string]bool{}
+						key := fmt.Sprintf("%p|storage|%s", cfg, endpoint)
+						if !queued[key] {
+							queued[key] = true
+							jobs = append(jobs, certificateJob{key: key, host: endpoint, kind: "S3", run: func(ctx context.Context) error {
+								return manageStorageCertificate(ctx, cfg, endpoint)
+							}})
+						}
 					}
 				}
 				seen := map[string]bool{}
@@ -610,6 +721,13 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 							continue
 						}
 						seen[host] = true
+						// HTTP-01 can't issue a wildcard; without a DNS provider, don't ask.
+						if !dns && strings.HasPrefix(host, "*.") {
+							if p.edgeCertificates.skipWildcard(host) {
+								p.app.Logger().Info("skipping a wildcard certificate: the edge has no DNS provider", "hostname", host, "edge", edge.Id)
+							}
+							continue
+						}
 						cfg, err := p.edgeCertificates.config(p.app, edge, certificateScope(p.app, host), host)
 						if err != nil {
 							p.app.Logger().Error("configuring kproxy certificates", "edge", edge.Id, "error", err)
@@ -623,16 +741,18 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 							wanted[cfg] = map[string]bool{}
 						}
 						wanted[cfg][host] = true
-						issueCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-						err = manageEdgeCertificate(issueCtx, cfg, host)
-						cancel()
-						if err != nil {
-							p.app.Logger().Warn("managing kproxy certificate", "hostname", host, "error", err)
+						key := fmt.Sprintf("%p|%s", cfg, host)
+						if !queued[key] {
+							queued[key] = true
+							jobs = append(jobs, certificateJob{key: key, host: host, kind: "kproxy", run: func(ctx context.Context) error {
+								return manageEdgeCertificate(ctx, cfg, host)
+							}})
 						}
 					}
 				}
 			}
 		}
+		p.runCertificateJobs(ctx, jobs)
 		if err == nil {
 			p.edgeCertificates.retain(wanted)
 		}
