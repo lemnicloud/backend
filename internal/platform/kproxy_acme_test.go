@@ -8,17 +8,26 @@ import (
 	"log"
 	"net"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	edgev1 "angelcloud/backend/api/edge/v1"
 	"github.com/caddyserver/certmagic"
 	"github.com/letsencrypt/pebble/v2/ca"
 	"github.com/letsencrypt/pebble/v2/db"
 	"github.com/letsencrypt/pebble/v2/va"
 	"github.com/letsencrypt/pebble/v2/wfe"
+	"github.com/mholt/acmez/v3/acme"
 )
+
+// Pebble in always-valid mode does not need published challenge records.
+type localDNSSolver struct{}
+
+func (localDNSSolver) Present(context.Context, acme.Challenge) error { return nil }
+func (localDNSSolver) CleanUp(context.Context, acme.Challenge) error { return nil }
 
 // Exercise a real ACME order against a private in-process CA. The test CA
 // accepts validation without public DNS; no public issuer is contacted.
@@ -109,5 +118,44 @@ func TestKproxyACMEPersistsEncryptedCertificateAndAccount(t *testing.T) {
 	recovered := certmagic.New(cache, certmagic.Config{Storage: storage, Issuers: cfg.Issuers})
 	if _, err = recovered.CacheManagedCertificate(ctx, host); err != nil {
 		t.Fatal("recovering issued certificate", err)
+	}
+
+	stopWorker()
+	<-workerDone
+	storageManager := newEdgeCertificateManager()
+	defer storageManager.stop()
+	setConfig(t, app, storageDomainKey, "storage.example.com")
+	endpoint := ns.GetString("slug") + ".storage.example.com"
+	storageCfg, err := storageManager.config(app, edge, ns.Id, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storageCfg.Issuers = []certmagic.Issuer{certmagic.NewACMEIssuer(storageCfg, certmagic.ACMEIssuer{
+		CA: server.URL + "/dir", TestCA: server.URL + "/dir", Agreed: true, TrustedRoots: roots,
+		DNS01Solver: localDNSSolver{}, DisableHTTPChallenge: true, DisableTLSALPNChallenge: true,
+	})}
+	if err := manageStorageCertificate(ctx, storageCfg, endpoint); err != nil {
+		t.Fatal("combined S3 certificate issuance", err)
+	}
+	material, leaf, err := loadStorageCertificate(ctx, storage, endpoint)
+	if err != nil || leaf == nil || !slices.Equal(material.Names, []string{endpoint, "*." + endpoint}) {
+		t.Fatal("recovering the two-name S3 certificate", err)
+	}
+	if err := manageStorageCertificate(ctx, storageCfg, endpoint); err != nil {
+		t.Fatal("reusing the live S3 certificate", err)
+	}
+	_, reusedLeaf, err := loadStorageCertificate(ctx, storage, endpoint)
+	if err != nil || reusedLeaf == nil || reusedLeaf.SerialNumber.Cmp(leaf.SerialNumber) != 0 {
+		t.Fatal("still-valid S3 certificate was reissued", err)
+	}
+	snap := &edgev1.Snapshot{StorageDomain: "storage.example.com", StorageBuckets: []*edgev1.StorageBucket{
+		{NamespaceSlug: ns.GetString("slug"), Name: "first"},
+		{NamespaceSlug: ns.GetString("slug"), Name: "second"},
+	}}
+	if err := appendKproxyCertificates(app, edge, snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Certificates) != 1 || snap.Certificates[0].CertificatePem != material.CertificatePem {
+		t.Fatal("edge must get one shared S3 certificate for the namespace")
 	}
 }

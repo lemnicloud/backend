@@ -3,15 +3,18 @@ package platform
 import (
 	"context"
 	"crypto/cipher"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -408,6 +411,20 @@ func appendKproxyCertificates(app core.App, edge *core.Record, snap *edgev1.Snap
 			covered[name] = true
 		}
 	}
+	for _, endpoint := range storageCertificateEndpoints(snap) {
+		storage := edgeAssetStorage{app, certificateScope(app, endpoint)}
+		cert, leaf, err := loadStorageCertificate(context.Background(), storage, endpoint)
+		if err != nil {
+			return err
+		}
+		if now := time.Now(); leaf != nil && !now.Before(leaf.NotBefore) && now.Before(leaf.NotAfter) {
+			snap.Certificates = append(snap.Certificates, cert)
+			for _, name := range cert.Names {
+				covered[name] = true
+			}
+		}
+	}
+	// Individually managed certificates cover the transition to the paired order.
 	for _, r := range append(append([]*edgev1.Route(nil), snap.Routes...), &edgev1.Route{Hosts: storageCertificateHosts(snap)}) {
 		for _, host := range r.Hosts {
 			subject := certificateSubject(app, edge, host)
@@ -426,6 +443,95 @@ func appendKproxyCertificates(app core.App, edge *core.Record, snap *edgev1.Snap
 		}
 	}
 	return nil
+}
+
+func storageCertificatePath(endpoint string) string {
+	return "storage-certificates/" + certmagic.StorageKeys.Safe(endpoint) + ".json"
+}
+
+func storageCertificateLeaf(cert *edgev1.Certificate, endpoint string) (*x509.Certificate, error) {
+	pair, err := tls.X509KeyPair([]byte(cert.CertificatePem), []byte(cert.PrivateKeyPem))
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, err
+	}
+	if len(leaf.DNSNames) != 2 || !slices.Contains(leaf.DNSNames, endpoint) || !slices.Contains(leaf.DNSNames, "*."+endpoint) {
+		return nil, fmt.Errorf("S3 certificate must contain both exact and wildcard names for %s", endpoint)
+	}
+	return leaf, nil
+}
+
+func loadStorageCertificate(ctx context.Context, storage certmagic.Storage, endpoint string) (*edgev1.Certificate, *x509.Certificate, error) {
+	bundle, err := storage.Load(ctx, storageCertificatePath(endpoint))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	cert := &edgev1.Certificate{}
+	if err := json.Unmarshal(bundle, cert); err != nil {
+		return nil, nil, err
+	}
+	leaf, err := storageCertificateLeaf(cert, endpoint)
+	cert.Names = []string{endpoint, "*." + endpoint}
+	return cert, leaf, err
+}
+
+func manageStorageCertificate(ctx context.Context, cfg *certmagic.Config, endpoint string) error {
+	path := storageCertificatePath(endpoint)
+	if err := cfg.Storage.Lock(ctx, path); err != nil {
+		return err
+	}
+	defer cfg.Storage.Unlock(context.WithoutCancel(ctx), path)
+	_, leaf, err := loadStorageCertificate(ctx, cfg.Storage, endpoint)
+	if err != nil {
+		return err
+	}
+	if leaf != nil && !(certmagic.Certificate{Certificate: tls.Certificate{Leaf: leaf}}).NeedsRenewal(cfg) {
+		return nil
+	}
+	// CertMagic's managed obtain and renew calls build a single-name CSR.
+	// Use its issuer and commit the paired certificate and key as one asset.
+	names := []string{endpoint, "*." + endpoint}
+	issuer := cfg.Issuers[0]
+	if check, ok := issuer.(certmagic.PreChecker); ok {
+		if err := check.PreCheck(ctx, names, false); err != nil {
+			return err
+		}
+	}
+	key, err := cfg.KeySource.GenerateKey()
+	if err != nil {
+		return err
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: names}, key)
+	if err != nil {
+		return err
+	}
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return err
+	}
+	issued, err := issuer.Issue(ctx, csr)
+	if err != nil {
+		return err
+	}
+	keyPEM, err := certmagic.PEMEncodePrivateKey(key)
+	if err != nil {
+		return err
+	}
+	cert := &edgev1.Certificate{CertificatePem: string(issued.Certificate), PrivateKeyPem: string(keyPEM)}
+	if _, err = storageCertificateLeaf(cert, endpoint); err != nil {
+		return err
+	}
+	bundle, err := json.Marshal(cert)
+	if err != nil {
+		return err
+	}
+	return cfg.Storage.Store(ctx, path, bundle)
 }
 
 // The Async-named lower-level methods run non-interactively with retries in
@@ -465,7 +571,25 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 				if err != nil {
 					continue
 				}
-				snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: storageCertificateHosts(snap)})
+				if edge.GetString("dns_provider") == "" {
+					snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: storageCertificateHosts(snap)})
+				} else {
+					for _, endpoint := range storageCertificateEndpoints(snap) {
+						if !certmagic.SubjectQualifiesForPublicCert(endpoint) {
+							continue
+						}
+						cfg, err := p.edgeCertificates.config(p.app, edge, certificateScope(p.app, endpoint), endpoint)
+						if err == nil {
+							wanted[cfg] = map[string]bool{}
+							issueCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+							err = manageStorageCertificate(issueCtx, cfg, endpoint)
+							cancel()
+						}
+						if err != nil {
+							p.app.Logger().Warn("managing S3 certificate", "hostname", endpoint, "error", err)
+						}
+					}
+				}
 				uploaded := map[string]bool{}
 				domains, _ := p.app.FindAllRecords("domains")
 				for _, d := range domains {
@@ -521,17 +645,24 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 }
 
 func storageCertificateHosts(snap *edgev1.Snapshot) []string {
-	seen := map[string]bool{}
 	var names []string
-	for _, bucket := range snap.StorageBuckets {
-		host := bucket.NamespaceSlug + "." + snap.StorageDomain
-		for _, name := range []string{host, "*." + host} {
-			if !seen[name] {
-				seen[name] = true
-				names = append(names, name)
-			}
-		}
+	for _, endpoint := range storageCertificateEndpoints(snap) {
+		names = append(names, endpoint, "*."+endpoint)
 	}
 	sort.Strings(names)
 	return names
+}
+
+func storageCertificateEndpoints(snap *edgev1.Snapshot) []string {
+	seen := map[string]bool{}
+	var endpoints []string
+	for _, bucket := range snap.StorageBuckets {
+		host := bucket.NamespaceSlug + "." + snap.StorageDomain
+		if !seen[host] {
+			seen[host] = true
+			endpoints = append(endpoints, host)
+		}
+	}
+	sort.Strings(endpoints)
+	return endpoints
 }
