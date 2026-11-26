@@ -23,6 +23,11 @@ func (p *Platform) bindPlatformConfig() {
 				return validation.Errors{"value": validation.NewError("validation_url", err.Error())}
 			}
 		}
+		if key := e.Record.GetString("key"); strings.HasPrefix(key, demoKeyPrefix) {
+			if err := validateDemoConfig(key, e.Record.GetString("scope"), e.Record.GetString("value")); err != nil {
+				return err
+			}
+		}
 		if err := validateAgainstSchema(e.Record.GetString("schema"), e.Record.GetString("value")); err != nil {
 			return validation.Errors{"value": validation.NewError("validation_schema", err.Error())}
 		}
@@ -169,7 +174,7 @@ func validateVictoriaLogsURL(raw string) error {
 
 // Backend credentials stay out of general runner config.
 func runnerConfigKey(key string) bool {
-	return key != "" && key != cloudflareAPITokenKey && !strings.HasPrefix(key, "monitoring.") && !strings.HasPrefix(key, "storage.export.") && !strings.HasPrefix(key, "auth.")
+	return key != "" && key != cloudflareAPITokenKey && !strings.HasPrefix(key, "monitoring.") && !strings.HasPrefix(key, "storage.export.") && !strings.HasPrefix(key, "auth.") && !strings.HasPrefix(key, demoKeyPrefix)
 }
 
 // validateAgainstSchema checks a JSON value against a JSON Schema; an empty schema accepts anything.

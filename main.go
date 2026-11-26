@@ -145,6 +145,10 @@ func serveLanding(e *core.RequestEvent, consoleDir string) error {
 		return e.Redirect(http.StatusFound, "/app/")
 	}
 	page := fillDomain(string(raw), platform.ServicesDomain(e.App))
+	page, err = fillDemo(page, e.App)
+	if err != nil {
+		return err
+	}
 	const marker = "<!-- angel-sizes -->"
 	const runtimesMarker = "<!-- angel-runtimes -->"
 	if strings.Contains(page, marker) || strings.Contains(page, runtimesMarker) {
@@ -166,6 +170,25 @@ func serveLanding(e *core.RequestEvent, consoleDir string) error {
 	}
 	e.Response.Header().Set("Cache-Control", "no-cache")
 	return e.HTML(http.StatusOK, page)
+}
+
+// fillDemo puts the landing demo between <!-- angel-demo --> and <!-- /angel-demo -->,
+// replacing the illustration there. With no demo, the illustration stays.
+func fillDemo(page string, app core.App) (string, error) {
+	const open, end = "<!-- angel-demo -->", "<!-- /angel-demo -->"
+	i := strings.Index(page, open)
+	j := strings.Index(page, end)
+	if i < 0 || j < i {
+		return page, nil
+	}
+	demo, err := platform.RenderDemo(app)
+	if err != nil {
+		return "", err
+	}
+	if demo == "" {
+		return page[:i] + page[i+len(open):j] + page[j+len(end):], nil
+	}
+	return page[:i] + demo + page[j+len(end):], nil
 }
 
 // serveConsoleOrFile serves built assets as files. The console document is index.html,
