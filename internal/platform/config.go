@@ -64,6 +64,13 @@ func (p *Platform) bindPlatformConfig() {
 			if _, err := parseGoogleBackupOAuth(e.Record.GetString("value")); err != nil {
 				return validation.Errors{"value": validation.NewError("validation_oauth", "Provide client_id, client_secret, and an HTTPS redirect_url without credentials, query, or fragment.")}
 			}
+		case turnstileConfigKey:
+			if e.Record.GetString("scope") != "global" {
+				return validation.Errors{"scope": validation.NewError("validation_global", "Captcha keys are global.")}
+			}
+			if _, ok := parseTurnstileConfig(e.Record.GetString("value")); !ok {
+				return validation.Errors{"value": validation.NewError("validation_turnstile", `Provide {"site_key": "…", "secret_key": "…"} from the Turnstile widget.`)}
+			}
 		case buildCacheEnvsKey:
 			if err := validateBuildCacheEnvs(e.Record.GetString("value")); err != nil {
 				return validation.Errors{"value": err}
@@ -162,7 +169,7 @@ func validateVictoriaLogsURL(raw string) error {
 
 // Backend credentials stay out of general runner config.
 func runnerConfigKey(key string) bool {
-	return key != "" && key != cloudflareAPITokenKey && !strings.HasPrefix(key, "monitoring.") && !strings.HasPrefix(key, "storage.export.")
+	return key != "" && key != cloudflareAPITokenKey && !strings.HasPrefix(key, "monitoring.") && !strings.HasPrefix(key, "storage.export.") && !strings.HasPrefix(key, "auth.")
 }
 
 // validateAgainstSchema checks a JSON value against a JSON Schema; an empty schema accepts anything.
