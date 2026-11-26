@@ -44,13 +44,15 @@ func ProvisionKproxy(app core.App, edgeID, source, envFile, backendURL string) (
 			uploaded[name] = true
 		}
 	}
+	needs, err := certificateNeeds(app, edge)
+	if err != nil {
+		return 0, err
+	}
+	// The import covers service and custom-domain certificates. S3 certificates are new.
 	needed := map[string]string{}
-	for _, route := range snapshot.Routes {
-		for _, host := range route.Hosts {
-			if !uploaded[host] {
-				subject := certificateSubject(app, edge, host)
-				needed[subject] = certificateScope(app, subject)
-			}
+	for _, n := range needs {
+		if !n.storage && !uploaded[n.subject] {
+			needed[n.subject] = n.scope
 		}
 	}
 	type asset struct {

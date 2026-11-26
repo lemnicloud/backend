@@ -238,9 +238,6 @@ func TestCertificateBackoff(t *testing.T) {
 	if !m.due(key, now) {
 		t.Fatal("success didn't clear the backoff")
 	}
-	if !m.skipWildcard("*.a.example.com") || m.skipWildcard("*.a.example.com") {
-		t.Fatal("wildcard skip should report once")
-	}
 }
 
 // B4: jobs run a few at a time, and hosts in backoff are skipped.

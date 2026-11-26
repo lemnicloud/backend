@@ -133,7 +133,8 @@ func (s *edgeServer) Report(ctx context.Context, req *edgev1.ReportRequest) (*ed
 var acmeTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,512}$`)
 
 func (s *edgeServer) GetACMEChallenge(ctx context.Context, req *edgev1.ACMEChallengeRequest) (*edgev1.ACMEChallengeResponse, error) {
-	if _, err := s.authenticate(ctx, req.EdgeId); err != nil {
+	edge, err := s.authenticate(ctx, req.EdgeId)
+	if err != nil {
 		return nil, err
 	}
 	host := strings.ToLower(strings.TrimSuffix(req.Hostname, "."))
@@ -145,14 +146,15 @@ func (s *edgeServer) GetACMEChallenge(ctx context.Context, req *edgev1.ACMEChall
 			return nil, status.Error(codes.InvalidArgument, "invalid ACME hostname")
 		}
 	}
-	svc, err := webServiceByHost(s.p.app, host, configString(s.p.app, "services.domain"))
+	// Only a name this edge issues with HTTP-01 has a challenge to answer.
+	needs, err := certificateNeeds(s.p.app, edge)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "hostname lookup unavailable")
 	}
-	allowed := svc != nil
-	if !allowed {
-		if domain, err := s.p.app.FindFirstRecordByData("domains", "hostname", host); err == nil {
-			allowed = domainActive(s.p.app, domain)
+	allowed := false
+	for _, n := range needs {
+		if n.subject == host && !n.dns {
+			allowed = true
 		}
 	}
 	if !allowed {

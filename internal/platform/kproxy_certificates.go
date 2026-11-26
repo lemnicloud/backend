@@ -22,7 +22,6 @@ import (
 
 	edgev1 "angelcloud/backend/api/edge/v1"
 	"angelcloud/backend/internal/platformkey"
-	"angelcloud/backend/s3auth"
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
@@ -198,22 +197,28 @@ type edgeCertificateManager struct {
 	managed map[*certmagic.Config]map[string]bool
 	// Per host: when it may be tried again after failing.
 	backoff map[string]certificateBackoff
-	// Wildcards already reported as needing a DNS provider.
-	skipped map[string]bool
+	// Problems already logged, so a pass every minute doesn't repeat them.
+	warned map[string]bool
 }
 
 func newEdgeCertificateManager() *edgeCertificateManager {
-	return &edgeCertificateManager{configs: map[string]*certmagic.Config{}, issuers: map[string]*certmagic.ACMEIssuer{}, caches: map[*certmagic.Config]*certmagic.Cache{}, managed: map[*certmagic.Config]map[string]bool{}, backoff: map[string]certificateBackoff{}, skipped: map[string]bool{}}
+	return &edgeCertificateManager{configs: map[string]*certmagic.Config{}, issuers: map[string]*certmagic.ACMEIssuer{}, caches: map[*certmagic.Config]*certmagic.Cache{}, managed: map[*certmagic.Config]map[string]bool{}, backoff: map[string]certificateBackoff{}, warned: map[string]bool{}}
 }
-func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope, host string) (*certmagic.Config, error) {
+
+// errNoDNSProvider: a platform name needs DNS-01 and the edge has no DNS provider.
+var errNoDNSProvider = errors.New("the edge has no DNS provider; platform certificates need DNS-01")
+
+// config is the CertMagic configuration for one scope and challenge type. dns means
+// DNS-01 only, through the edge's provider; otherwise HTTP-01 only. Neither falls back.
+func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope string, dns bool) (*certmagic.Config, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// The platform controls DNS for the path-style S3 endpoint as well as
-	// wildcard subjects. Custom domains continue to prove routing via HTTP-01.
-	_, _, virtualBucket, storageHost := s3auth.Host(host, configString(app, storageDomainKey))
-	dnsChallenge := strings.HasPrefix(host, "*.") || (storageHost && !virtualBucket)
+	provider := edge.GetString("dns_provider")
+	if dns && provider == "" {
+		return nil, errNoDNSProvider
+	}
 	token := ""
-	if dnsChallenge && edge.GetString("dns_provider") != "" {
+	if dns {
 		token = configString(app, cloudflareAPITokenKey)
 		if token == "" {
 			return nil, errors.New("Cloudflare API token is not configured in platform_config")
@@ -221,7 +226,7 @@ func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope, 
 	}
 	// Token rotation replaces DNS issuers at the next certificate maintenance pass.
 	sum := sha256.Sum256([]byte(edge.GetString("acme_email") + "\x00" + edge.GetString("dns_provider") + "\x00" + configString(app, "edge.acme_ca") + "\x00" + token))
-	key := edge.Id + "/" + scope + fmt.Sprintf("/%t/%x", dnsChallenge, sum[:8])
+	key := edge.Id + "/" + scope + fmt.Sprintf("/%t/%x", dns, sum[:8])
 	if cfg := m.configs[key]; cfg != nil {
 		return cfg, nil
 	}
@@ -230,8 +235,7 @@ func (m *edgeCertificateManager) config(app core.App, edge *core.Record, scope, 
 	cfg = certmagic.New(cache, certmagic.Config{Storage: edgeAssetStorage{app, scope}})
 	iss := certmagic.NewACMEIssuer(cfg, certmagic.ACMEIssuer{CA: configString(app, "edge.acme_ca"), Email: edge.GetString("acme_email"), Agreed: true, DisableTLSALPNChallenge: true, ListenHost: "127.0.0.1", AltHTTPPort: 9089})
 	// DNS credentials remain on the backend; proxies receive only certificates.
-	provider := edge.GetString("dns_provider")
-	if dnsChallenge && provider != "" {
+	if dns {
 		iss.DNS01Solver = &certmagic.DNS01Solver{DNSManager: certmagic.DNSManager{DNSProvider: &cloudflare.Provider{APIToken: token}}}
 		iss.DisableHTTPChallenge = true
 	}
@@ -286,60 +290,17 @@ func (m *edgeCertificateManager) retain(wanted map[*certmagic.Config]map[string]
 		cache.Stop()
 	}
 }
-func certificateScope(app core.App, host string) string {
-	if domain := configString(app, "storage.domain"); domain != "" {
-		name := strings.TrimPrefix(host, "*.")
-		if slug, ok := strings.CutSuffix(name, "."+domain); ok && !strings.Contains(slug, ".") {
-			if ns, err := app.FindFirstRecordByData("namespaces", "slug", slug); err == nil {
-				return ns.Id
-			}
-		}
-	}
 
-	svc, err := webServiceByHost(app, host, configString(app, "services.domain"))
-	if err == nil && svc != nil {
-		return svc.GetString("namespace")
-	}
-	if d, err := app.FindFirstRecordByData("domains", "hostname", host); err == nil {
-		if svc, err := app.FindRecordById("services", d.GetString("service")); err == nil {
-			return svc.GetString("namespace")
-		}
-	}
-	if strings.HasPrefix(host, "*.") {
-		suffix := strings.TrimPrefix(host, "*.")
-		for _, domain := range []string{configString(app, "services.domain"), configString(app, "storage.domain")} {
-			if slug, ok := strings.CutSuffix(suffix, "."+domain); ok {
-				if ns, err := app.FindFirstRecordByData("namespaces", "slug", slug); err == nil {
-					return ns.Id
-				}
-			}
-		}
-	}
-	return "platform"
-}
-
-// DNS-capable platform edges issue one wildcard per namespace, matching the
-// namespace hostnames, including unknown service names.
-func certificateSubject(app core.App, edge *core.Record, host string) string {
-	if edge.GetString("dns_provider") != "" {
-		if svc, err := webServiceByHost(app, host, configString(app, "services.domain")); err == nil && svc != nil {
-			if ns, err := app.FindRecordById("namespaces", svc.GetString("namespace")); err == nil {
-				return "*." + ns.GetString("slug") + "." + configString(app, "services.domain")
-			}
-		}
-	}
-	return host
-}
-func managedCertificatePEM(ctx context.Context, app core.App, edge *core.Record, host string) (*edgev1.Certificate, error) {
-	host = certificateSubject(app, edge, host)
-	scope := certificateScope(app, host)
-	storage := edgeAssetStorage{app, scope}
+// loadManagedCertificate returns the stored certificate for a need, or nil when there is
+// none yet or it has expired.
+func loadManagedCertificate(ctx context.Context, app core.App, n certificateNeed) (*edgev1.Certificate, error) {
+	storage := edgeAssetStorage{app, n.scope}
 	// Only persisted certificate files are exported; account/challenge keys never leave.
 	keys, err := storage.List(ctx, "certificates", true)
 	if err != nil {
 		return nil, err
 	}
-	safe := certmagic.StorageKeys.Safe(host)
+	safe := certmagic.StorageKeys.Safe(n.subject)
 	for _, key := range keys {
 		if strings.HasSuffix(key, "/"+safe+".crt") {
 			chain, err := storage.Load(ctx, key)
@@ -361,7 +322,7 @@ func managedCertificatePEM(ctx context.Context, app core.App, edge *core.Record,
 			if cert.NotAfter.Before(time.Now()) {
 				continue
 			}
-			return &edgev1.Certificate{Names: []string{host}, CertificatePem: string(chain), PrivateKeyPem: string(private)}, nil
+			return &edgev1.Certificate{Names: []string{n.subject}, CertificatePem: string(chain), PrivateKeyPem: string(private)}, nil
 		}
 	}
 	return nil, nil
@@ -415,35 +376,32 @@ func appendKproxyCertificates(app core.App, edge *core.Record, snap *edgev1.Snap
 			covered[name] = true
 		}
 	}
-	for _, endpoint := range storageCertificateEndpoints(snap) {
-		storage := edgeAssetStorage{app, certificateScope(app, endpoint)}
-		cert, leaf, err := loadStorageCertificate(context.Background(), storage, endpoint)
-		if err != nil {
-			return err
-		}
-		if now := time.Now(); leaf != nil && !now.Before(leaf.NotBefore) && now.Before(leaf.NotAfter) {
-			snap.Certificates = append(snap.Certificates, cert)
-			for _, name := range cert.Names {
-				covered[name] = true
-			}
-		}
+	needs, err := certificateNeeds(app, edge)
+	if err != nil {
+		return err
 	}
-	// Individually managed certificates cover the transition to the paired order.
-	for _, r := range append(append([]*edgev1.Route(nil), snap.Routes...), &edgev1.Route{Hosts: storageCertificateHosts(snap)}) {
-		for _, host := range r.Hosts {
-			subject := certificateSubject(app, edge, host)
-			if covered[host] || covered[subject] {
-				continue
-			}
-			covered[subject] = true
-			covered[host] = true
-			cert, err := managedCertificatePEM(context.Background(), app, edge, host)
+	for _, n := range needs {
+		if covered[n.subject] {
+			continue
+		}
+		var cert *edgev1.Certificate
+		if n.storage {
+			stored, leaf, err := loadStorageCertificate(context.Background(), edgeAssetStorage{app, n.scope}, n.subject)
 			if err != nil {
 				return err
 			}
-			if cert != nil {
-				snap.Certificates = append(snap.Certificates, cert)
+			if now := time.Now(); leaf != nil && !now.Before(leaf.NotBefore) && now.Before(leaf.NotAfter) {
+				cert = stored
 			}
+		} else if cert, err = loadManagedCertificate(context.Background(), app, n); err != nil {
+			return err
+		}
+		if cert == nil {
+			continue
+		}
+		snap.Certificates = append(snap.Certificates, cert)
+		for _, name := range cert.Names {
+			covered[name] = true
 		}
 	}
 	return nil
@@ -614,14 +572,14 @@ func (m *edgeCertificateManager) clearBackoff(host string) {
 	}
 }
 
-// skipWildcard reports, once per host, that a wildcard can't be issued without DNS.
-func (m *edgeCertificateManager) skipWildcard(host string) bool {
+// warnOnce reports whether a problem is new, so it is logged once per process.
+func (m *edgeCertificateManager) warnOnce(key string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.skipped[host] {
+	if m.warned[key] {
 		return false
 	}
-	m.skipped[host] = true
+	m.warned[key] = true
 	return true
 }
 
@@ -657,104 +615,60 @@ func (p *Platform) runCertificateJobs(ctx context.Context, jobs []certificateJob
 	wg.Wait()
 }
 
+// How often the certificate worker checks what is needed, and how often it runs a full
+// pass (issuance, renewal) when nothing changed. A change, such as a new web service, an S3
+// volume or a new services.domain, runs a pass at the next check.
+const (
+	certificateCheckInterval = 5 * time.Second
+	certificatePassInterval  = time.Minute
+	certificatePruneInterval = 24 * time.Hour
+)
+
+// edgeCertificatePlan is one edge and the certificates it needs.
+type edgeCertificatePlan struct {
+	edge  *core.Record
+	needs []certificateNeed
+}
+
+func (p *Platform) certificatePlans() ([]edgeCertificatePlan, string, error) {
+	edges, err := p.app.FindAllRecords("edges")
+	if err != nil {
+		return nil, "", err
+	}
+	sort.Slice(edges, func(i, j int) bool { return edges[i].Id < edges[j].Id })
+	var plans []edgeCertificatePlan
+	var key strings.Builder
+	for _, edge := range edges {
+		if len(edge.GetString("token_hash")) != 64 {
+			continue
+		}
+		needs, err := certificateNeeds(p.app, edge)
+		if err != nil {
+			return nil, "", err
+		}
+		plans = append(plans, edgeCertificatePlan{edge, needs})
+		key.WriteString(certificateNeedsKey(edge, needs) + "\n\n")
+	}
+	return plans, key.String(), nil
+}
+
 func (p *Platform) runEdgeCertificates(ctx context.Context) {
 	defer p.edgeCertificates.stop()
-	ticker := time.NewTicker(time.Minute)
+	ticker := time.NewTicker(certificateCheckInterval)
 	defer ticker.Stop()
+	var lastKey string
+	var lastPass, lastPrune time.Time
 	for ctx.Err() == nil {
-		wanted := map[*certmagic.Config]map[string]bool{}
-		var jobs []certificateJob
-		queued := map[string]bool{}
-		edges, err := p.app.FindAllRecords("edges")
+		plans, key, err := p.certificatePlans()
 		if err != nil {
-			p.app.Logger().Error("listing edges for certificate management", "error", err)
-		}
-		if err == nil {
-			uploaded := map[string]bool{}
-			domains, _ := p.app.FindAllRecords("domains")
-			for _, d := range domains {
-				if d.GetString("certificate_mode") == "uploaded" {
-					uploaded[d.GetString("hostname")] = true
-				}
+			p.app.Logger().Error("listing certificates for edges", "error", err)
+		} else if key != lastKey || time.Since(lastPass) >= certificatePassInterval {
+			p.certificatePass(ctx, plans)
+			lastKey, lastPass = key, time.Now()
+			if time.Since(lastPrune) >= certificatePruneInterval {
+				pruneCertificates(ctx, p.app, plans)
+				lastPrune = time.Now()
 			}
-			for _, edge := range edges {
-				if len(edge.GetString("token_hash")) != 64 {
-					continue
-				}
-				snap, err := renderKproxySnapshot(p.app, edge)
-				if err != nil {
-					continue
-				}
-				dns := edge.GetString("dns_provider") != ""
-				if !dns {
-					snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: storageCertificateHosts(snap)})
-				} else {
-					for _, endpoint := range storageCertificateEndpoints(snap) {
-						if !certmagic.SubjectQualifiesForPublicCert(endpoint) {
-							continue
-						}
-						cfg, err := p.edgeCertificates.config(p.app, edge, certificateScope(p.app, endpoint), endpoint)
-						if err != nil {
-							p.app.Logger().Warn("managing S3 certificate", "hostname", endpoint, "error", err)
-							continue
-						}
-						wanted[cfg] = map[string]bool{}
-						key := fmt.Sprintf("%p|storage|%s", cfg, endpoint)
-						if !queued[key] {
-							queued[key] = true
-							jobs = append(jobs, certificateJob{key: key, host: endpoint, kind: "S3", run: func(ctx context.Context) error {
-								return manageStorageCertificate(ctx, cfg, endpoint)
-							}})
-						}
-					}
-				}
-				seen := map[string]bool{}
-				for _, r := range snap.Routes {
-					for _, host := range r.Hosts {
-						if uploaded[host] {
-							continue
-						}
-						host = certificateSubject(p.app, edge, host)
-						// certificate_file only imports the platform certificate. A new
-						// namespace still needs its own wildcard or hostname certificate.
-						if seen[host] || uploaded[host] {
-							continue
-						}
-						seen[host] = true
-						// HTTP-01 can't issue a wildcard; without a DNS provider, don't ask.
-						if !dns && strings.HasPrefix(host, "*.") {
-							if p.edgeCertificates.skipWildcard(host) {
-								p.app.Logger().Info("skipping a wildcard certificate: the edge has no DNS provider", "hostname", host, "edge", edge.Id)
-							}
-							continue
-						}
-						cfg, err := p.edgeCertificates.config(p.app, edge, certificateScope(p.app, host), host)
-						if err != nil {
-							p.app.Logger().Error("configuring kproxy certificates", "edge", edge.Id, "error", err)
-							continue
-						}
-						// Non-public development names never cause public CA requests.
-						if !certmagic.SubjectQualifiesForPublicCert(host) {
-							continue
-						}
-						if wanted[cfg] == nil {
-							wanted[cfg] = map[string]bool{}
-						}
-						wanted[cfg][host] = true
-						key := fmt.Sprintf("%p|%s", cfg, host)
-						if !queued[key] {
-							queued[key] = true
-							jobs = append(jobs, certificateJob{key: key, host: host, kind: "kproxy", run: func(ctx context.Context) error {
-								return manageEdgeCertificate(ctx, cfg, host)
-							}})
-						}
-					}
-				}
-			}
-		}
-		p.runCertificateJobs(ctx, jobs)
-		if err == nil {
-			p.edgeCertificates.retain(wanted)
 		}
 		select {
 		case <-ctx.Done():
@@ -764,25 +678,114 @@ func (p *Platform) runEdgeCertificates(ctx context.Context) {
 	}
 }
 
-func storageCertificateHosts(snap *edgev1.Snapshot) []string {
-	var names []string
-	for _, endpoint := range storageCertificateEndpoints(snap) {
-		names = append(names, endpoint, "*."+endpoint)
-	}
-	sort.Strings(names)
-	return names
-}
-
-func storageCertificateEndpoints(snap *edgev1.Snapshot) []string {
-	seen := map[string]bool{}
-	var endpoints []string
-	for _, bucket := range snap.StorageBuckets {
-		host := bucket.NamespaceSlug + "." + snap.StorageDomain
-		if !seen[host] {
-			seen[host] = true
-			endpoints = append(endpoints, host)
+// certificatePass issues or renews every needed certificate and stops maintaining the rest.
+func (p *Platform) certificatePass(ctx context.Context, plans []edgeCertificatePlan) {
+	wanted := map[*certmagic.Config]map[string]bool{}
+	queued := map[string]bool{}
+	var jobs []certificateJob
+	for _, plan := range plans {
+		for _, n := range plan.needs {
+			// Non-public development names never cause public CA requests.
+			if !certmagic.SubjectQualifiesForPublicCert(n.subject) {
+				continue
+			}
+			cfg, err := p.edgeCertificates.config(p.app, plan.edge, n.scope, n.dns)
+			if errors.Is(err, errNoDNSProvider) {
+				if p.edgeCertificates.warnOnce("no-dns|" + plan.edge.Id) {
+					p.app.Logger().Warn("platform certificates need a DNS provider on the edge; none are issued", "edge", plan.edge.Id)
+				}
+				continue
+			}
+			if err != nil {
+				p.app.Logger().Error("configuring kproxy certificates", "edge", plan.edge.Id, "hostname", n.subject, "error", err)
+				continue
+			}
+			if wanted[cfg] == nil {
+				wanted[cfg] = map[string]bool{}
+			}
+			key := fmt.Sprintf("%p|%s", cfg, n.subject)
+			if queued[key] {
+				continue
+			}
+			queued[key] = true
+			subject := n.subject
+			if n.storage {
+				// The two-name S3 certificate is issued directly, not kept in the cache.
+				jobs = append(jobs, certificateJob{key: key, host: subject, kind: "S3", run: func(ctx context.Context) error {
+					return manageStorageCertificate(ctx, cfg, subject)
+				}})
+				continue
+			}
+			wanted[cfg][subject] = true
+			jobs = append(jobs, certificateJob{key: key, host: subject, kind: "kproxy", run: func(ctx context.Context) error {
+				return manageEdgeCertificate(ctx, cfg, subject)
+			}})
 		}
 	}
-	sort.Strings(endpoints)
-	return endpoints
+	p.runCertificateJobs(ctx, jobs)
+	if ctx.Err() == nil {
+		p.edgeCertificates.retain(wanted)
+	}
+}
+
+// pruneCertificates deletes stored certificates that no edge needs and that have expired,
+// for example those of a previous services.domain. A certificate that is still valid is
+// kept, so a namespace that gets a service again soon reuses it. ACME accounts stay.
+func pruneCertificates(ctx context.Context, app core.App, plans []edgeCertificatePlan) {
+	needed := map[string]bool{}
+	for _, plan := range plans {
+		for _, n := range plan.needs {
+			needed[certmagic.StorageKeys.Safe(n.subject)] = true
+		}
+	}
+	rows, err := app.FindRecordsByFilter("kproxy_assets", "path ~ 'certificates/'", "path", 0, 0)
+	if err != nil {
+		app.Logger().Warn("listing stored certificates", "error", err)
+		return
+	}
+	for _, row := range rows {
+		path, scope := row.GetString("path"), row.GetString("scope")
+		storage := edgeAssetStorage{app, scope}
+		var name string
+		var paths []string
+		switch {
+		case strings.HasPrefix(path, "certificates/") && strings.HasSuffix(path, ".crt"):
+			base := strings.TrimSuffix(path, ".crt")
+			name = base[strings.LastIndexByte(base, '/')+1:]
+			paths = []string{base + ".crt", base + ".key", base + ".json"}
+		case strings.HasPrefix(path, "storage-certificates/") && strings.HasSuffix(path, ".json"):
+			name = strings.TrimSuffix(strings.TrimPrefix(path, "storage-certificates/"), ".json")
+			paths = []string{path}
+		default:
+			continue
+		}
+		if needed[name] {
+			continue
+		}
+		value, err := storage.Load(ctx, path)
+		if err != nil {
+			continue
+		}
+		if strings.HasPrefix(path, "storage-certificates/") {
+			bundle := &edgev1.Certificate{}
+			if json.Unmarshal(value, bundle) != nil {
+				continue
+			}
+			value = []byte(bundle.CertificatePem)
+		}
+		block, _ := pem.Decode(value)
+		if block == nil {
+			continue
+		}
+		leaf, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || time.Now().Before(leaf.NotAfter) {
+			continue
+		}
+		for _, p := range paths {
+			if err := storage.Delete(ctx, p); err != nil {
+				app.Logger().Warn("deleting an expired certificate", "path", p, "error", err)
+			}
+		}
+		app.Logger().Info("deleted an expired certificate no edge needs", "path", path, "scope", scope)
+	}
 }

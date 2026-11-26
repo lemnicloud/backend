@@ -91,14 +91,21 @@ func TestStoragePolicyScopeAndRevision(t *testing.T) {
 		t.Fatal("edge storage route missing")
 	}
 	storageHost := ns.GetString("slug") + ".s3.example.com"
-	hosts := storageCertificateHosts(snap)
-	if len(hosts) != 2 {
-		t.Fatal("missing storage certificate hosts")
+	needs, err := certificateNeeds(app, edge)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, host := range []string{storageHost, "*." + storageHost} {
-		if certificateScope(app, host) != ns.Id {
-			t.Fatal("storage certificate escaped namespace encryption scope")
+	found := false
+	for _, n := range needs {
+		if n.subject == storageHost {
+			found = true
+			if n.scope != ns.Id {
+				t.Fatal("storage certificate escaped namespace encryption scope")
+			}
 		}
+	}
+	if !found {
+		t.Fatal("missing storage certificate")
 	}
 
 	for _, c := range snap.Certificates {

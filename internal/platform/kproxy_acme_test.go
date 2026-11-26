@@ -48,7 +48,7 @@ func TestKproxyACMEPersistsEncryptedCertificateAndAccount(t *testing.T) {
 	host := serviceHost(svc.GetString("name"), ns.GetString("slug"), "apps.example.com")
 	manager := newEdgeCertificateManager()
 	defer manager.stop()
-	cfg, err := manager.config(app, edge, ns.Id, host)
+	cfg, err := manager.config(app, edge, ns.Id, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestKproxyACMEPersistsEncryptedCertificateAndAccount(t *testing.T) {
 	if err = manageEdgeCertificate(ctx, cfg, host); err != nil {
 		t.Fatal("ACME issuance", err)
 	}
-	material, err := managedCertificatePEM(ctx, app, edge, host)
+	material, err := loadManagedCertificate(ctx, app, certificateNeed{subject: host, scope: ns.Id})
 	if err != nil || material == nil {
 		t.Fatal("issued certificate not exportable", err)
 	}
@@ -101,13 +101,17 @@ func TestKproxyACMEPersistsEncryptedCertificateAndAccount(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		manager.mu.Lock()
-		managed := manager.managed[cfg][host]
+		seen := manager.warned["no-dns|"+edge.Id]
+		managed := len(manager.managed[cfg])
 		manager.mu.Unlock()
-		if managed {
+		if seen {
+			if managed != 0 {
+				t.Fatal("a platform name was managed with HTTP-01")
+			}
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("certificate worker did not manage the edge's service hostname")
+			t.Fatal("certificate worker did not reach the edge's service wildcard")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -126,7 +130,10 @@ func TestKproxyACMEPersistsEncryptedCertificateAndAccount(t *testing.T) {
 	defer storageManager.stop()
 	setConfig(t, app, storageDomainKey, "storage.example.com")
 	endpoint := ns.GetString("slug") + ".storage.example.com"
-	storageCfg, err := storageManager.config(app, edge, ns.Id, endpoint)
+	// S3 certificates are DNS-01 only. The issuer below replaces Cloudflare with a local solver.
+	edge.Set("dns_provider", "cloudflare")
+	setConfig(t, app, cloudflareAPITokenKey, "test-token")
+	storageCfg, err := storageManager.config(app, edge, ns.Id, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,14 +155,25 @@ func TestKproxyACMEPersistsEncryptedCertificateAndAccount(t *testing.T) {
 	if err != nil || reusedLeaf == nil || reusedLeaf.SerialNumber.Cmp(leaf.SerialNumber) != 0 {
 		t.Fatal("still-valid S3 certificate was reissued", err)
 	}
-	snap := &edgev1.Snapshot{StorageDomain: "storage.example.com", StorageBuckets: []*edgev1.StorageBucket{
-		{NamespaceSlug: ns.GetString("slug"), Name: "first"},
-		{NamespaceSlug: ns.GetString("slug"), Name: "second"},
-	}}
+	// Two S3 volumes in the namespace share its one S3 certificate.
+	setConfig(t, app, "storage.direct_namespaces", []string{ns.Id})
+	for _, name := range []string{"first", "second"} {
+		s3TestVolume(t, app, svc, name, true)
+	}
+	snap := &edgev1.Snapshot{}
 	if err := appendKproxyCertificates(app, edge, snap); err != nil {
 		t.Fatal(err)
 	}
-	if len(snap.Certificates) != 1 || snap.Certificates[0].CertificatePem != material.CertificatePem {
+	shared := 0
+	for _, c := range snap.Certificates {
+		if c.CertificatePem == material.CertificatePem {
+			shared++
+		}
+		if slices.Contains(c.Names, "first."+endpoint) || slices.Contains(c.Names, "second."+endpoint) {
+			t.Fatal("bucket hosts must use the namespace's S3 certificate")
+		}
+	}
+	if shared != 1 {
 		t.Fatal("edge must get one shared S3 certificate for the namespace")
 	}
 }

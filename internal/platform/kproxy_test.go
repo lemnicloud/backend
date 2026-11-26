@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/caddyserver/certmagic"
 	"github.com/coder/websocket"
@@ -28,6 +29,7 @@ import (
 
 	edgev1 "angelcloud/backend/api/edge/v1"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -758,7 +760,7 @@ func TestKproxyCertificateManagersRetireRemovedScopes(t *testing.T) {
 	edge := kproxyEdge(t, app)
 	manager := newEdgeCertificateManager()
 	defer manager.stop()
-	cfg, err := manager.config(app, edge, svc.GetString("namespace"), "app.customer.com")
+	cfg, err := manager.config(app, edge, svc.GetString("namespace"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -773,10 +775,17 @@ func TestKproxyCertificateManagersRetireRemovedScopes(t *testing.T) {
 }
 
 func TestKproxyACMEChallengeAuthority(t *testing.T) {
-	app, svc, _ := domainFixture(t)
+	app, svc, d := domainFixture(t)
 	edge := kproxyEdge(t, app)
 	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
-	host := serviceHost(svc.GetString("name"), ns.GetString("slug"), "apps.example.com")
+	// Only an active custom domain answers HTTP-01. Platform names use DNS-01 alone.
+	d.Set("verification_method", "txt")
+	d.Set("verified_at", types.NowDateTime())
+	if err := app.Save(d); err != nil {
+		t.Fatal(err)
+	}
+	host := d.GetString("hostname")
+	platformHost := serviceHost(svc.GetString("name"), ns.GetString("slug"), "apps.example.com")
 	active := true
 	challengeType := "http-01"
 	server := &edgeServer{p: &Platform{app: app}, challengeLookup: func(name string) (certmagic.Challenge, bool) {
@@ -794,7 +803,7 @@ func TestKproxyACMEChallengeAuthority(t *testing.T) {
 	for _, test := range []struct {
 		host, token string
 		code        codes.Code
-	}{{host, "wrong-token", codes.NotFound}, {"unowned.example.com", "valid-token", codes.NotFound}, {host, "../token", codes.InvalidArgument}, {host + ":80", "valid-token", codes.InvalidArgument}} {
+	}{{host, "wrong-token", codes.NotFound}, {"unowned.example.com", "valid-token", codes.NotFound}, {platformHost, "valid-token", codes.NotFound}, {host, "../token", codes.InvalidArgument}, {host + ":80", "valid-token", codes.InvalidArgument}} {
 		_, err := server.GetACMEChallenge(ctx, &edgev1.ACMEChallengeRequest{EdgeId: edge.Id, Hostname: test.host, Token: test.token})
 		if status.Code(err) != test.code {
 			t.Fatalf("challenge validation: %v", err)
@@ -841,15 +850,17 @@ func TestKproxyProvisionImportsNamespaceCertificates(t *testing.T) {
 	app, svc, _ := domainFixture(t)
 	edge := kproxyEdge(t, app)
 	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
-	host := serviceHost(svc.GetString("name"), ns.GetString("slug"), "apps.example.com")
+	// The namespace's services wildcard, as CertMagic stored it on disk.
+	host := "*." + ns.GetString("slug") + ".apps.example.com"
+	safe := certmagic.StorageKeys.Safe(host)
 	chain, key := testCertificate(t, []string{host}, time.Now().Add(90*24*time.Hour))
 	source := t.TempDir()
-	folder := filepath.Join(source, "certificates", "test", host)
+	folder := filepath.Join(source, "certificates", "test", safe)
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		t.Fatal(err)
 	}
 	for ext, value := range map[string]string{".crt": chain, ".key": key, ".json": "{}"} {
-		if err := os.WriteFile(filepath.Join(folder, host+ext), []byte(value), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(folder, safe+ext), []byte(value), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -870,7 +881,7 @@ func TestKproxyProvisionImportsNamespaceCertificates(t *testing.T) {
 	if len(fresh.GetString("token_hash")) != 64 {
 		t.Fatal("edge not provisioned")
 	}
-	material, err := managedCertificatePEM(context.Background(), app, fresh, host)
+	material, err := loadManagedCertificate(context.Background(), app, certificateNeed{subject: host, scope: ns.Id})
 	if err != nil || material == nil || material.PrivateKeyPem != key {
 		t.Fatal("imported key unreadable", err)
 	}
@@ -889,7 +900,7 @@ func TestKproxyCertificateChallengeSelection(t *testing.T) {
 	manager := newEdgeCertificateManager()
 	defer manager.stop()
 	scope := svc.GetString("namespace")
-	custom, err := manager.config(app, edge, scope, "app.customer.com")
+	custom, err := manager.config(app, edge, scope, false)
 	if err != nil {
 		t.Fatal("customer hostname must not require operator DNS credentials", err)
 	}
@@ -897,21 +908,17 @@ func TestKproxyCertificateChallengeSelection(t *testing.T) {
 	if issuer.DNS01Solver != nil || issuer.DisableHTTPChallenge || !issuer.DisableTLSALPNChallenge {
 		t.Fatal("customer hostname must use HTTP-01")
 	}
-	if _, err := manager.config(app, edge, scope, "*.tenant.apps.example.com"); err == nil {
+	if _, err := manager.config(app, edge, scope, true); err == nil {
 		t.Fatal("wildcard issuance accepted missing DNS credentials")
 	}
 	token := mustCreate(t, app, "platform_config", map[string]any{"key": cloudflareAPITokenKey, "scope": "global", "value": "test-token"})
-	wildcard, err := manager.config(app, edge, scope, "*.tenant.apps.example.com")
+	wildcard, err := manager.config(app, edge, scope, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	issuer = wildcard.Issuers[0].(*certmagic.ACMEIssuer)
 	if wildcard == custom || issuer.DNS01Solver == nil || !issuer.DisableHTTPChallenge {
 		t.Fatal("wildcard must have a separate DNS-01 issuer in the same namespace")
-	}
-	storage, err := manager.config(app, edge, scope, "tenant.storage.example.com")
-	if err != nil || storage != wildcard {
-		t.Fatalf("path-style S3 endpoint must use the DNS-01 issuer: %v", err)
 	}
 	solver := issuer.DNS01Solver.(*certmagic.DNS01Solver)
 	if solver.DNSProvider.(*cloudflare.Provider).APIToken != "test-token" {
@@ -921,7 +928,7 @@ func TestKproxyCertificateChallengeSelection(t *testing.T) {
 	if err := app.Save(token); err != nil {
 		t.Fatal(err)
 	}
-	rotated, err := manager.config(app, edge, scope, "*.tenant.apps.example.com")
+	rotated, err := manager.config(app, edge, scope, true)
 	if err != nil || rotated == wildcard {
 		t.Fatal("token rotation reused the old issuer")
 	}
@@ -930,8 +937,13 @@ func TestKproxyCertificateChallengeSelection(t *testing.T) {
 		t.Fatal("rotation did not update DNS credentials")
 	}
 	// Ordinary hostnames still share the HTTP issuer after DNS token rotation.
-	reused, err := manager.config(app, edge, scope, "other.customer.com")
+	reused, err := manager.config(app, edge, scope, false)
 	if err != nil || reused != custom {
 		t.Fatal("ordinary hostnames should share the HTTP issuer")
+	}
+	// Platform names never fall back to HTTP-01 on an edge without a DNS provider.
+	edge.Set("dns_provider", "")
+	if _, err := manager.config(app, edge, scope, true); !errors.Is(err, errNoDNSProvider) {
+		t.Fatal("no DNS provider must refuse DNS-01 names, not fall back", err)
 	}
 }
