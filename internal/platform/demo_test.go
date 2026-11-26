@@ -21,7 +21,7 @@ func TestDemoRenderAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`action="/app/"`, `data-runtime="` + bun.Id + `"`, `data-filename="server.ts"`, `data-entrypoint="bun server.ts"`, `id="demo-code"`, `id="demo-build"`, "bun add elysia@rc", "Bun", "&#34;elysia&#34;"} {
+	for _, want := range []string{`action="/app/"`, `data-runtime="` + bun.Id + `"`, `data-filename="server.ts"`, `data-entrypoint="bun server.ts"`, `id="demo-code"`, `id="demo-build"`, `id="demo-cursor"`, "TypeScript", ">TS<", "<span>1</span>", "bun add elysia@rc", "Bun", "&#34;elysia&#34;"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("demo form is missing %q", want)
 		}
