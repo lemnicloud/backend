@@ -152,8 +152,8 @@ func demoLanguage(filename string) (name, badge string) {
 
 // An editor window in the site's colors: a title bar with Deploy; an explorer with the file
 // and what the build adds; the editor with its tab and line numbers; a panel with the routes
-// the code declares, the address the app would get, the build script as a terminal prompt
-// and the start command; and a status bar. The landing page centers it under the headline on
+// the code declares, the address the app would get, the editable build script and the
+// read-only start command; and a status bar. The landing page centers it under the headline on
 // wide screens and hides it on narrow ones (theme.css, .hero-grid).
 // Class names here are repeated in the frontend's landing.html, so its stylesheet has them,
 // and the demo-* ones are styled at the end of its theme.css.
@@ -191,10 +191,10 @@ var demoTmpl = template.Must(template.New("demo").Parse(`<form id="demo" action=
       <p class="px-4 font-mono break-all text-foreground">demo.<span class="text-muted-foreground">you</span>.{{.Domain}}</p>
       {{- end}}
       <label for="demo-build" class="demo-heading mt-3 block border-t px-4 pt-3 pb-2">Build</label>
-      <div class="mx-4 flex items-start gap-2 border bg-background px-2.5 py-2 font-mono leading-relaxed"><span class="select-none text-brand-turquoise" aria-hidden="true">$</span><textarea id="demo-build" rows="3" class="demo-build block min-w-0 flex-1 resize-none bg-transparent outline-none" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">
+      <div class="mx-4 border bg-background px-2.5 py-2 font-mono leading-relaxed focus-within:border-ring"><textarea id="demo-build" rows="3" class="demo-build block w-full resize-none bg-transparent outline-none" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">
 {{.BuildScript}}</textarea></div>
-      <p class="demo-heading mt-3 px-4 pb-2">Start</p>
-      <p class="mx-4 mb-4 flex gap-2 border bg-background px-2.5 py-2 font-mono"><span class="select-none text-brand-turquoise" aria-hidden="true">$</span><span class="truncate text-foreground">{{.Entrypoint}}</span></p>
+      <p class="demo-heading mt-3 flex items-center gap-1.5 px-4 pb-2">Start<svg viewBox="0 0 5 6" class="h-2.5 w-auto" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 0h3v1H1zM0 1h1v2H0zM4 1h1v2H4zM0 3h5v3H0z" fill="currentColor"></path></svg></p>
+      <p class="mx-4 mb-4 flex cursor-not-allowed items-center gap-2 border border-dashed bg-muted/50 px-2.5 py-2 font-mono text-muted-foreground" title="Change the start command after deploying" aria-readonly="true"><span class="truncate">{{.Entrypoint}}</span><span class="ml-auto shrink-0 font-sans text-[10px]">read-only</span></p>
     </div>
   </div>
   <div class="flex h-7 items-center gap-4 overflow-hidden bg-primary px-4 font-mono text-[11px] text-primary-foreground">
