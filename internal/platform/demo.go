@@ -198,7 +198,7 @@ var demoTmpl = template.Must(template.New("demo").Parse(`<form id="demo" action=
     </div>
   </div>
   <div class="flex h-7 items-center gap-4 overflow-hidden bg-primary px-4 font-mono text-[11px] text-primary-foreground">
-    <span class="shrink-0">{{.RuntimeName}}</span><span class="shrink-0 opacity-80">FreeBSD jail</span><span id="demo-cursor" class="ml-auto shrink-0">Ln 1, Col 1</span><span class="shrink-0">{{.Language}}</span><span class="shrink-0 opacity-80">UTF-8</span>
+    <span class="shrink-0">{{.RuntimeName}}</span><span id="demo-cursor" class="ml-auto shrink-0">Ln 1, Col 1</span><span class="shrink-0">{{.Language}}</span><span class="shrink-0 opacity-80">UTF-8</span>
   </div>
 </form>`))
 
