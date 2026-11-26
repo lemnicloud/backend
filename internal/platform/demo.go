@@ -150,8 +150,8 @@ func demoLanguage(filename string) (name, badge string) {
 	return "JavaScript", "JS"
 }
 
-// An editor window in the site's colors: a title bar with Deploy; an explorer with the file
-// and what the build adds; the editor with its tab and line numbers; a panel with the routes
+// An editor window in the site's colors: a title bar with Deploy; an explorer with the
+// project folder and its file; the editor with its tab and line numbers; a panel with the routes
 // the code declares, the address the app would get, the editable build script and the
 // read-only start command; and a status bar. The landing page centers it under the headline on
 // wide screens and hides it on narrow ones (theme.css, .hero-grid).
@@ -170,11 +170,8 @@ var demoTmpl = template.Must(template.New("demo").Parse(`<form id="demo" action=
   <div class="demo-body grid min-w-0 grid-cols-[13rem_minmax(0,1fr)_18rem]">
     <div class="flex min-w-0 flex-col border-r bg-muted/30 text-xs">
       <p class="demo-heading px-4 pt-3 pb-2">Explorer</p>
-      <p class="flex items-center gap-1.5 px-3 py-1 font-mono text-foreground"><svg viewBox="0 0 5 3" class="h-1.5 w-auto text-muted-foreground" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h1v1h1v1h1V1h1V0h1v1H4v1H3v1H2V2H1V1H0z" fill="currentColor"></path></svg>my-app</p>
-      <p class="relative flex items-center gap-2 bg-primary/10 py-1 pr-3 pl-7 font-mono text-foreground"><span class="absolute inset-y-0 left-0 w-0.5 bg-primary" aria-hidden="true"></span><span class="w-6 text-[10px] font-semibold text-primary" aria-hidden="true">{{.Badge}}</span><span class="truncate">{{.Filename}}</span></p>
-      <p class="flex items-center gap-2 py-1 pr-3 pl-7 font-mono text-muted-foreground/70"><span class="w-6 text-[10px] font-semibold" aria-hidden="true">{}</span><span class="truncate">package.json</span><span class="ml-auto font-sans text-[10px]">build</span></p>
-      <p class="flex items-center gap-2 py-1 pr-3 pl-7 font-mono text-muted-foreground/70"><svg viewBox="0 0 5 3" class="mx-px h-1.5 w-auto -rotate-90" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h1v1h1v1h1V1h1V0h1v1H4v1H3v1H2V2H1V1H0z" fill="currentColor"></path></svg><span class="ml-3 truncate">node_modules</span><span class="ml-auto font-sans text-[10px]">build</span></p>
-      <p class="mt-auto border-t px-4 py-3 leading-relaxed text-muted-foreground">Edit the code, then deploy it to your own account.</p>
+      <button type="button" id="demo-folder" aria-expanded="true" aria-controls="demo-files" class="flex w-full cursor-pointer items-center gap-1.5 px-3 py-1 text-left font-mono text-foreground hover:bg-muted"><svg viewBox="0 0 5 3" class="demo-chevron h-1.5 w-auto text-muted-foreground" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h1v1h1v1h1V1h1V0h1v1H4v1H3v1H2V2H1V1H0z" fill="currentColor"></path></svg>my-app</button>
+      <div id="demo-files"><button type="button" id="demo-file" class="relative flex w-full cursor-pointer items-center gap-2 bg-primary/10 py-1 pr-3 pl-7 text-left font-mono text-foreground hover:bg-primary/15"><span class="absolute inset-y-0 left-0 w-0.5 bg-primary" aria-hidden="true"></span><span class="w-6 text-[10px] font-semibold text-primary" aria-hidden="true">{{.Badge}}</span><span class="truncate">{{.Filename}}</span></button></div>
     </div>
     <div class="flex min-w-0 flex-col">
       <div class="flex h-9 items-stretch border-b bg-muted/30 text-xs">
