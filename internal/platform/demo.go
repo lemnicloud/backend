@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"html/template"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -40,6 +41,8 @@ type Demo struct {
 	Code        string `json:"source_code"`
 	BuildScript string `json:"build_script"`
 	Entrypoint  string `json:"entrypoint"`
+	// Domain is services.domain, for the address the demo would get. Empty leaves it out.
+	Domain string `json:"domain"`
 }
 
 // LoadDemo reads the demo from platform_config. It's shown only when the file name, code and
@@ -50,6 +53,7 @@ func LoadDemo(app core.App) (Demo, bool) {
 		Code:        configString(app, demoCodeKey),
 		BuildScript: configString(app, demoBuildKey),
 		Entrypoint:  configString(app, demoEntrypointKey),
+		Domain:      ServicesDomain(app),
 	}
 	if d.Filename == "" || d.Code == "" || strings.TrimSpace(d.Entrypoint) == "" {
 		return d, false
@@ -101,11 +105,35 @@ func RenderDemoForm(d Demo) (string, error) {
 		Demo
 		Language, Badge string
 		Lines           []int
-	}{d, language, badge, lines}
+		Routes          []DemoRoute
+	}{d, language, badge, lines, DemoRoutes(d.Code)}
 	if err := demoTmpl.Execute(&buf, view); err != nil {
 		return "", err
 	}
 	return buf.String(), nil
+}
+
+// DemoRoute is a route the demo's code declares, for the editor's Routes panel.
+type DemoRoute struct {
+	Method string
+	Path   string
+}
+
+// demoRouteRe finds .get("/path"), .post('/path') and the like. The editor runs the same
+// expression as the code changes (src/landing-editor.ts).
+var demoRouteRe = regexp.MustCompile("\\.(get|post|put|patch|delete|all)\\(\\s*[\"'`]([^\"'`\\n]{1,80})[\"'`]")
+
+// DemoRoutes lists the first eight routes in code, in order.
+func DemoRoutes(code string) []DemoRoute {
+	var out []DemoRoute
+	for _, m := range demoRouteRe.FindAllStringSubmatch(code, 8) {
+		method := strings.ToUpper(m[1])
+		if method == "ALL" {
+			method = "ANY"
+		}
+		out = append(out, DemoRoute{Method: method, Path: m[2]})
+	}
+	return out
 }
 
 // demoLanguage names the file's language for the status bar and the tab, from its extension.
@@ -122,32 +150,55 @@ func demoLanguage(filename string) (name, badge string) {
 	return "JavaScript", "JS"
 }
 
-// An editor window in the site's colors: a title bar with the Deploy button, the file's tab,
-// the code with line numbers, the build script as a terminal prompt, and a status bar.
+// An editor window in the site's colors: a title bar with Deploy; an explorer with the file
+// and what the build adds; the editor with its tab and line numbers; a panel with the routes
+// the code declares, the address the app would get, the build script as a terminal prompt
+// and the start command; and a status bar. The landing page centers it under the headline on
+// wide screens and hides it on narrow ones (theme.css, .hero-grid).
 // Class names here are repeated in the frontend's landing.html, so its stylesheet has them,
 // and the demo-* ones are styled at the end of its theme.css.
 // The textareas have no name: without JavaScript, Deploy only opens the console, and the code
 // never ends up in a URL.
 // A newline right after <textarea> is dropped by the HTML parser, so code that starts with a
 // blank line keeps it.
-var demoTmpl = template.Must(template.New("demo").Parse(`<form id="demo" action="/app/" data-runtime="{{.RuntimeID}}" data-filename="{{.Filename}}" data-entrypoint="{{.Entrypoint}}" class="demo-ide relative flex min-w-0 flex-col border bg-card text-card-foreground shadow-sm">
-  <div class="flex h-10 items-center gap-3 border-b bg-muted/50 pl-3 pr-1.5">
-    <span class="flex shrink-0 gap-1.5" aria-hidden="true"><span class="demo-dot demo-dot-pink size-2"></span><span class="size-2 bg-primary"></span><span class="size-2 bg-brand-turquoise"></span></span>
-    <span class="min-w-0 flex-1 truncate text-center font-mono text-xs text-muted-foreground">my-app</span>
-    <button type="submit" class="pixel-corners inline-flex h-7 shrink-0 items-center gap-1.5 bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/85"><svg viewBox="0 0 4 7" class="h-2.5 w-auto" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h1v7H0zM1 1h1v5H1zM2 2h1v3H2zM3 3h1v1H3z" fill="currentColor"></path></svg>Deploy</button>
+var demoTmpl = template.Must(template.New("demo").Parse(`<form id="demo" action="/app/" data-runtime="{{.RuntimeID}}" data-filename="{{.Filename}}" data-entrypoint="{{.Entrypoint}}" class="demo-ide relative hidden min-w-0 flex-col border bg-card text-card-foreground shadow-xl lg:flex">
+  <div class="flex h-11 items-center gap-4 border-b bg-muted/50 pl-4 pr-2">
+    <span class="flex shrink-0 gap-1.5" aria-hidden="true"><span class="demo-dot-pink size-2.5"></span><span class="size-2.5 bg-primary"></span><span class="size-2.5 bg-brand-turquoise"></span></span>
+    <span class="min-w-0 flex-1 truncate text-center font-mono text-xs text-muted-foreground">my-app <span class="px-1">/</span> <span class="text-foreground">{{.Filename}}</span></span>
+    <button type="submit" class="pixel-corners inline-flex h-8 shrink-0 items-center gap-2 bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/85"><svg viewBox="0 0 4 7" class="h-3 w-auto" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h1v7H0zM1 1h1v5H1zM2 2h1v3H2zM3 3h1v1H3z" fill="currentColor"></path></svg>Deploy</button>
   </div>
-  <div class="flex h-9 items-stretch border-b bg-muted/30 text-xs">
-    <span class="relative flex min-w-0 items-center gap-2 border-r bg-card px-3 font-mono"><span class="brand-gradient absolute inset-x-0 top-0 h-0.5" aria-hidden="true"></span><span class="text-[10px] font-semibold text-primary" aria-hidden="true">{{.Badge}}</span><span class="truncate">{{.Filename}}</span></span>
-  </div>
-  <div id="demo-editor" class="demo-editor relative min-w-0"><div class="demo-gutter" aria-hidden="true">{{range .Lines}}<span>{{.}}</span>{{end}}</div><textarea id="demo-code" class="demo-code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="{{.Filename}}" data-filename="{{.Filename}}">
+  <div class="demo-body grid min-w-0 grid-cols-[13rem_minmax(0,1fr)_18rem]">
+    <div class="flex min-w-0 flex-col border-r bg-muted/30 text-xs">
+      <p class="demo-heading px-4 pt-3 pb-2">Explorer</p>
+      <p class="flex items-center gap-1.5 px-3 py-1 font-mono text-foreground"><svg viewBox="0 0 5 3" class="h-1.5 w-auto text-muted-foreground" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h1v1h1v1h1V1h1V0h1v1H4v1H3v1H2V2H1V1H0z" fill="currentColor"></path></svg>my-app</p>
+      <p class="relative flex items-center gap-2 bg-primary/10 py-1 pr-3 pl-7 font-mono text-foreground"><span class="absolute inset-y-0 left-0 w-0.5 bg-primary" aria-hidden="true"></span><span class="w-6 text-[10px] font-semibold text-primary" aria-hidden="true">{{.Badge}}</span><span class="truncate">{{.Filename}}</span></p>
+      <p class="flex items-center gap-2 py-1 pr-3 pl-7 font-mono text-muted-foreground/70"><span class="w-6 text-[10px] font-semibold" aria-hidden="true">{}</span><span class="truncate">package.json</span><span class="ml-auto font-sans text-[10px]">build</span></p>
+      <p class="flex items-center gap-2 py-1 pr-3 pl-7 font-mono text-muted-foreground/70"><svg viewBox="0 0 5 3" class="mx-px h-1.5 w-auto -rotate-90" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h1v1h1v1h1V1h1V0h1v1H4v1H3v1H2V2H1V1H0z" fill="currentColor"></path></svg><span class="ml-3 truncate">node_modules</span><span class="ml-auto font-sans text-[10px]">build</span></p>
+      <p class="mt-auto border-t px-4 py-3 leading-relaxed text-muted-foreground">Edit the code, then deploy it to your own account.</p>
+    </div>
+    <div class="flex min-w-0 flex-col">
+      <div class="flex h-9 items-stretch border-b bg-muted/30 text-xs">
+        <span class="relative flex min-w-0 items-center gap-2 border-r bg-card px-4 font-mono"><span class="brand-gradient absolute inset-x-0 top-0 h-0.5" aria-hidden="true"></span><span class="text-[10px] font-semibold text-primary" aria-hidden="true">{{.Badge}}</span><span class="truncate">{{.Filename}}</span></span>
+      </div>
+      <div id="demo-editor" class="demo-editor relative min-w-0"><div class="demo-gutter" aria-hidden="true">{{range .Lines}}<span>{{.}}</span>{{end}}</div><textarea id="demo-code" class="demo-code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="{{.Filename}}" data-filename="{{.Filename}}">
 {{.Code}}</textarea></div>
-  <div class="border-t">
-    <div class="flex h-8 items-stretch border-b px-3 font-mono text-[11px] uppercase tracking-wider"><label for="demo-build" class="relative flex items-center text-foreground">Build<span class="absolute inset-x-0 bottom-0 h-px bg-foreground" aria-hidden="true"></span></label></div>
-    <div class="flex items-start gap-2 bg-background px-3 py-2 font-mono text-xs leading-relaxed"><span class="select-none text-brand-turquoise" aria-hidden="true">$</span><textarea id="demo-build" rows="2" class="demo-build block min-w-0 flex-1 resize-none bg-transparent outline-none" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">
+    </div>
+    <div class="flex min-w-0 flex-col border-l bg-muted/30 text-xs">
+      <p class="demo-heading px-4 pt-3 pb-2">Routes</p>
+      <ul id="demo-routes" class="flex min-h-24 flex-col gap-1 px-4 font-mono">{{range .Routes}}<li class="flex min-w-0 gap-3"><span class="demo-method demo-method-{{.Method}} w-12 shrink-0">{{.Method}}</span><span class="truncate text-foreground">{{.Path}}</span></li>{{else}}<li class="text-muted-foreground">No routes yet</li>{{end}}</ul>
+      {{- if .Domain}}
+      <p class="demo-heading mt-3 border-t px-4 pt-3 pb-2">Live at</p>
+      <p class="px-4 font-mono break-all text-foreground">demo.<span class="text-muted-foreground">you</span>.{{.Domain}}</p>
+      {{- end}}
+      <label for="demo-build" class="demo-heading mt-3 block border-t px-4 pt-3 pb-2">Build</label>
+      <div class="mx-4 flex items-start gap-2 border bg-background px-2.5 py-2 font-mono leading-relaxed"><span class="select-none text-brand-turquoise" aria-hidden="true">$</span><textarea id="demo-build" rows="3" class="demo-build block min-w-0 flex-1 resize-none bg-transparent outline-none" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">
 {{.BuildScript}}</textarea></div>
+      <p class="demo-heading mt-3 px-4 pb-2">Start</p>
+      <p class="mx-4 mb-4 flex gap-2 border bg-background px-2.5 py-2 font-mono"><span class="select-none text-brand-turquoise" aria-hidden="true">$</span><span class="truncate text-foreground">{{.Entrypoint}}</span></p>
+    </div>
   </div>
-  <div class="flex h-6 items-center gap-3 overflow-hidden bg-primary px-3 font-mono text-[11px] text-primary-foreground">
-    <span class="shrink-0">{{.RuntimeName}}</span><span class="min-w-0 truncate">Start: {{.Entrypoint}}</span><span id="demo-cursor" class="ml-auto shrink-0">Ln 1, Col 1</span><span class="hidden shrink-0 sm:inline">{{.Language}}</span>
+  <div class="flex h-7 items-center gap-4 overflow-hidden bg-primary px-4 font-mono text-[11px] text-primary-foreground">
+    <span class="shrink-0">{{.RuntimeName}}</span><span class="shrink-0 opacity-80">FreeBSD jail</span><span id="demo-cursor" class="ml-auto shrink-0">Ln 1, Col 1</span><span class="shrink-0">{{.Language}}</span><span class="shrink-0 opacity-80">UTF-8</span>
   </div>
 </form>`))
 

@@ -21,7 +21,7 @@ func TestDemoRenderAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`action="/app/"`, `data-runtime="` + bun.Id + `"`, `data-filename="server.ts"`, `data-entrypoint="bun server.ts"`, `id="demo-code"`, `id="demo-build"`, `id="demo-cursor"`, "TypeScript", ">TS<", "<span>1</span>", "bun add elysia@rc", "Bun", "&#34;elysia&#34;"} {
+	for _, want := range []string{`action="/app/"`, `data-runtime="` + bun.Id + `"`, `data-filename="server.ts"`, `data-entrypoint="bun server.ts"`, `id="demo-code"`, `id="demo-build"`, `id="demo-cursor"`, "TypeScript", ">TS<", "<span>1</span>", "demo-method-GET", "/hello/:name", "demo-method-POST", "bun add elysia@rc", "Bun", "&#34;elysia&#34;"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("demo form is missing %q", want)
 		}
@@ -70,5 +70,31 @@ func TestDemoConfigValidation(t *testing.T) {
 	}
 	if runnerConfigKey(demoCodeKey) {
 		t.Error("runners would receive the demo")
+	}
+}
+
+func TestDemoRoutesAndAddress(t *testing.T) {
+	got := DemoRoutes("new Elysia()\n  .get(\"/\", () => 1)\n  .get('/hello/:name', h)\n  .post(\n    `/echo`,\n    {}, h)\n  .all(\"/any\", h)\n  .listen(3000)\n.get(variable)")
+	want := []DemoRoute{{"GET", "/"}, {"GET", "/hello/:name"}, {"POST", "/echo"}, {"ANY", "/any"}}
+	if len(got) != len(want) {
+		t.Fatalf("routes %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("route %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+
+	html, err := RenderDemoForm(Demo{RuntimeName: "Bun", Filename: "server.js", Code: "x", Entrypoint: "bun server.js", Domain: "apps.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Live at", "apps.example.com", "No routes yet", ">JS<", "JavaScript"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("form is missing %q", want)
+		}
+	}
+	if html, _ := RenderDemoForm(Demo{Filename: "server.ts", Code: "x", Entrypoint: "bun server.ts"}); strings.Contains(html, "Live at") {
+		t.Error("address shown without a services domain")
 	}
 }
