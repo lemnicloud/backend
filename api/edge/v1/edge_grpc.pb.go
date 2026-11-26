@@ -23,6 +23,7 @@ const (
 	Edge_Report_FullMethodName             = "/angelcloud.edge.v1.Edge/Report"
 	Edge_GetACMEChallenge_FullMethodName   = "/angelcloud.edge.v1.Edge/GetACMEChallenge"
 	Edge_ListStorageBuckets_FullMethodName = "/angelcloud.edge.v1.Edge/ListStorageBuckets"
+	Edge_GetCertificates_FullMethodName    = "/angelcloud.edge.v1.Edge/GetCertificates"
 )
 
 // EdgeClient is the client API for Edge service.
@@ -33,6 +34,8 @@ type EdgeClient interface {
 	Report(ctx context.Context, in *ReportRequest, opts ...grpc.CallOption) (*ReportResponse, error)
 	GetACMEChallenge(ctx context.Context, in *ACMEChallengeRequest, opts ...grpc.CallOption) (*ACMEChallengeResponse, error)
 	ListStorageBuckets(ctx context.Context, in *StorageListRequest, opts ...grpc.CallOption) (*StorageListResponse, error)
+	// Protocol 2: certificates the snapshot names by hash, which the edge doesn't hold yet.
+	GetCertificates(ctx context.Context, in *CertificatesRequest, opts ...grpc.CallOption) (*CertificatesResponse, error)
 }
 
 type edgeClient struct {
@@ -92,6 +95,16 @@ func (c *edgeClient) ListStorageBuckets(ctx context.Context, in *StorageListRequ
 	return out, nil
 }
 
+func (c *edgeClient) GetCertificates(ctx context.Context, in *CertificatesRequest, opts ...grpc.CallOption) (*CertificatesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CertificatesResponse)
+	err := c.cc.Invoke(ctx, Edge_GetCertificates_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // EdgeServer is the server API for Edge service.
 // All implementations must embed UnimplementedEdgeServer
 // for forward compatibility.
@@ -100,6 +113,8 @@ type EdgeServer interface {
 	Report(context.Context, *ReportRequest) (*ReportResponse, error)
 	GetACMEChallenge(context.Context, *ACMEChallengeRequest) (*ACMEChallengeResponse, error)
 	ListStorageBuckets(context.Context, *StorageListRequest) (*StorageListResponse, error)
+	// Protocol 2: certificates the snapshot names by hash, which the edge doesn't hold yet.
+	GetCertificates(context.Context, *CertificatesRequest) (*CertificatesResponse, error)
 	mustEmbedUnimplementedEdgeServer()
 }
 
@@ -121,6 +136,9 @@ func (UnimplementedEdgeServer) GetACMEChallenge(context.Context, *ACMEChallengeR
 }
 func (UnimplementedEdgeServer) ListStorageBuckets(context.Context, *StorageListRequest) (*StorageListResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListStorageBuckets not implemented")
+}
+func (UnimplementedEdgeServer) GetCertificates(context.Context, *CertificatesRequest) (*CertificatesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetCertificates not implemented")
 }
 func (UnimplementedEdgeServer) mustEmbedUnimplementedEdgeServer() {}
 func (UnimplementedEdgeServer) testEmbeddedByValue()              {}
@@ -208,6 +226,24 @@ func _Edge_ListStorageBuckets_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Edge_GetCertificates_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CertificatesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EdgeServer).GetCertificates(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Edge_GetCertificates_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EdgeServer).GetCertificates(ctx, req.(*CertificatesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Edge_ServiceDesc is the grpc.ServiceDesc for Edge service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -226,6 +262,10 @@ var Edge_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListStorageBuckets",
 			Handler:    _Edge_ListStorageBuckets_Handler,
+		},
+		{
+			MethodName: "GetCertificates",
+			Handler:    _Edge_GetCertificates_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

@@ -2,6 +2,7 @@ package platform
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -59,6 +60,7 @@ func (p *Platform) bindStorageActivity() {
 	})
 	p.app.OnServe().BindFunc(func(e *core.ServeEvent) error {
 		e.Router.POST("/internal/storage/activity", p.ingestStorageActivity).Bind(apis.BodyLimit(8192))
+		e.Router.POST("/internal/storage/activity/batch", p.ingestStorageActivityBatch).Bind(apis.BodyLimit(maxStorageActivityBatch*8192 + 1024))
 		return e.Next()
 	})
 }
@@ -80,9 +82,15 @@ func storageActivityResource(app core.App, kind, key string) (ns, id, name strin
 	err = app.DB().NewQuery("SELECT namespace,record_id,name FROM s3_activity_resources WHERE kind={:kind} AND lookup_key={:key}").Bind(dbx.Params{"kind": kind, "key": key}).One(&row)
 	return row.Namespace, row.ID, row.Name, err
 }
-func (p *Platform) ingestStorageActivity(e *core.RequestEvent) error {
+
+// storageActivityEdge authenticates the collector's request as its edge.
+func (p *Platform) storageActivityEdge(e *core.RequestEvent) (*core.Record, error) {
 	ctx := metadata.NewIncomingContext(e.Request.Context(), metadata.Pairs("authorization", e.Request.Header.Get("Authorization")))
-	edge, err := (&edgeServer{p: p}).authenticate(ctx, e.Request.Header.Get("X-Edge-Id"))
+	return (&edgeServer{p: p}).authenticate(ctx, e.Request.Header.Get("X-Edge-Id"))
+}
+
+func (p *Platform) ingestStorageActivity(e *core.RequestEvent) error {
+	edge, err := p.storageActivityEdge(e)
 	if err != nil {
 		return e.UnauthorizedError("Edge authentication required.", nil)
 	}
@@ -92,30 +100,92 @@ func (p *Platform) ingestStorageActivity(e *core.RequestEvent) error {
 	if decoder.Decode(&in) != nil || decoder.Decode(&struct{}{}) != io.EOF {
 		return e.BadRequestError("Invalid activity record.", nil)
 	}
+	switch code, message := recordStorageActivity(e.App, edge, in); code {
+	case http.StatusNoContent:
+		return e.NoContent(http.StatusNoContent)
+	case http.StatusBadRequest:
+		return e.BadRequestError(message, nil)
+	case http.StatusForbidden:
+		return e.ForbiddenError(message, nil)
+	default:
+		return e.Error(code, message, nil)
+	}
+}
+
+// maxStorageActivityBatch is the most records the collector sends in one request.
+const maxStorageActivityBatch = 100
+
+// ingestStorageActivityBatch records up to 100 activity records in one transaction and
+// answers each with the status the single endpoint would give. A record that can't be
+// stored yet (503) fails the whole batch, which the collector sends again; records are
+// keyed by edge and request id, so a resent record isn't stored twice.
+func (p *Platform) ingestStorageActivityBatch(e *core.RequestEvent) error {
+	edge, err := p.storageActivityEdge(e)
+	if err != nil {
+		return e.UnauthorizedError("Edge authentication required.", nil)
+	}
+	var in struct {
+		Records []json.RawMessage `json:"records"`
+	}
+	decoder := json.NewDecoder(io.LimitReader(e.Request.Body, maxStorageActivityBatch*8192+1024+1))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&in) != nil || decoder.Decode(&struct{}{}) != io.EOF || len(in.Records) == 0 || len(in.Records) > maxStorageActivityBatch {
+		return e.BadRequestError("Invalid activity batch.", nil)
+	}
+	statuses := make([]int, len(in.Records))
+	err = e.App.RunInTransaction(func(tx core.App) error {
+		for i, raw := range in.Records {
+			var record storageActivity
+			d := json.NewDecoder(strings.NewReader(string(raw)))
+			d.DisallowUnknownFields()
+			if len(raw) > 8192 || d.Decode(&record) != nil || d.Decode(&struct{}{}) != io.EOF {
+				statuses[i] = http.StatusBadRequest
+				continue
+			}
+			code, _ := recordStorageActivity(tx, edge, record)
+			if code == http.StatusServiceUnavailable {
+				return errStorageActivityUnavailable
+			}
+			statuses[i] = code
+		}
+		return nil
+	})
+	if err != nil {
+		return e.Error(http.StatusServiceUnavailable, "Activity storage unavailable.", nil)
+	}
+	return e.JSON(http.StatusOK, map[string]any{"statuses": statuses})
+}
+
+var errStorageActivityUnavailable = errors.New("activity storage unavailable")
+
+// recordStorageActivity checks and stores one record. It answers 204 when stored or no
+// longer relevant (namespace gone), 400 or 403 when the record is invalid for good, and
+// 503 when it can't be stored yet.
+func recordStorageActivity(app core.App, edge *core.Record, in storageActivity) (int, string) {
 	method, ok := storageActions[in.Action]
 	if !ok || in.NamespaceID == "" || len(in.NamespaceID) > 64 || in.VolumeID == "" || len(in.VolumeID) > 64 || in.AccessKeyID == "" || len(in.AccessKeyID) > 128 || len(in.RequestID) != 32 || strings.Trim(in.RequestID, "0123456789abcdef") != "" || len(in.Key) > 4096 || in.AcceptedUnixMs <= 0 || in.AcceptedUnixMs > time.Now().Add(5*time.Minute).UnixMilli() {
-		return e.BadRequestError("Invalid activity record.", nil)
+		return http.StatusBadRequest, "Invalid activity record."
 	}
-	if _, err = e.App.FindRecordById("namespaces", in.NamespaceID); err != nil {
-		return e.NoContent(http.StatusNoContent)
+	if _, err := app.FindRecordById("namespaces", in.NamespaceID); err != nil {
+		return http.StatusNoContent, ""
 	}
-	ns, volumeID, volumeName, err := storageActivityResource(e.App, "volume", in.VolumeID)
+	ns, volumeID, volumeName, err := storageActivityResource(app, "volume", in.VolumeID)
 	if err != nil {
-		return e.Error(503, "Activity resource unavailable.", nil)
+		return http.StatusServiceUnavailable, "Activity resource unavailable."
 	}
-	actorNS, actorID, actorName, err := storageActivityResource(e.App, "credential", in.AccessKeyID)
+	actorNS, actorID, actorName, err := storageActivityResource(app, "credential", in.AccessKeyID)
 	if err != nil {
-		return e.Error(503, "Activity credential unavailable.", nil)
+		return http.StatusServiceUnavailable, "Activity credential unavailable."
 	}
 	if ns != in.NamespaceID || ns != actorNS {
-		return e.ForbiddenError("Activity namespace mismatch.", nil)
+		return http.StatusForbidden, "Activity namespace mismatch."
 	}
-	if _, err = e.App.FindRecordById("namespaces", ns); err != nil {
-		return e.NoContent(http.StatusNoContent)
+	if _, err = app.FindRecordById("namespaces", ns); err != nil {
+		return http.StatusNoContent, ""
 	}
-	err = writeActivity(e.App, activityEvent{Namespace: ns, RequestID: in.RequestID, OperationKey: "direct-s3:" + edge.Id + ":" + in.RequestID, Action: in.Action, Source: "s3", ActorKind: "s3_key", ActorID: actorID, ActorLabel: actorName, ResourceType: "volume", ResourceID: volumeID, ResourceName: volumeName, Result: "accepted", Method: method, Route: "S3 direct operation", Details: map[string]any{"key": activityText(in.Key), "accepted_at": time.UnixMilli(in.AcceptedUnixMs).UTC().Format(time.RFC3339Nano)}})
+	err = writeActivity(app, activityEvent{Namespace: ns, RequestID: in.RequestID, OperationKey: "direct-s3:" + edge.Id + ":" + in.RequestID, Action: in.Action, Source: "s3", ActorKind: "s3_key", ActorID: actorID, ActorLabel: actorName, ResourceType: "volume", ResourceID: volumeID, ResourceName: volumeName, Result: "accepted", Method: method, Route: "S3 direct operation", Details: map[string]any{"key": activityText(in.Key), "accepted_at": time.UnixMilli(in.AcceptedUnixMs).UTC().Format(time.RFC3339Nano)}})
 	if err != nil {
-		return e.Error(503, "Activity storage unavailable.", nil)
+		return http.StatusServiceUnavailable, "Activity storage unavailable."
 	}
-	return e.NoContent(http.StatusNoContent)
+	return http.StatusNoContent, ""
 }

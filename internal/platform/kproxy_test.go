@@ -185,8 +185,20 @@ func TestKproxyEndToEnd(t *testing.T) {
 	if binary == "" {
 		t.Skip("set KPROXY_TEST_BINARY to the built proxy")
 	}
-	app, svc, _ := domainFixture(t)
+	app, svc, custom := domainFixture(t)
 	edge := kproxyEdge(t, app)
+	// Platform names use the namespace wildcard, which needs a DNS provider. HTTP-01 is
+	// only for custom domains, so the challenge checks use an active one.
+	edge.Set("dns_provider", "cloudflare")
+	if err := app.Save(edge); err != nil {
+		t.Fatal(err)
+	}
+	custom.Set("verification_method", "txt")
+	custom.Set("verified_at", types.NowDateTime())
+	if err := app.Save(custom); err != nil {
+		t.Fatal(err)
+	}
+	challengeHost := custom.GetString("hostname")
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/security-echo" {
 			for key := range r.Header {
@@ -258,9 +270,10 @@ func TestKproxyEndToEnd(t *testing.T) {
 	setCellState(t, app, cell, "running", "127.0.0.1")
 	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
 	host := serviceHost(svc.GetString("name"), ns.GetString("slug"), "apps.example.com")
-	chain, key := testCertificate(t, []string{host}, time.Now().Add(time.Hour))
+	wildcard := "*." + ns.GetString("slug") + ".apps.example.com"
+	chain, key := testCertificate(t, []string{wildcard}, time.Now().Add(time.Hour))
 	storage := edgeAssetStorage{app, ns.Id}
-	safe := strings.ReplaceAll(host, "*", "wildcard_")
+	safe := strings.ReplaceAll(wildcard, "*", "wildcard_")
 	prefix := "certificates/test/" + safe + "/" + safe
 	if err := storage.Store(context.Background(), prefix+".crt", []byte(chain)); err != nil {
 		t.Fatal(err)
@@ -274,7 +287,7 @@ func TestKproxyEndToEnd(t *testing.T) {
 	}
 	server := grpc.NewServer()
 	edgev1.RegisterEdgeServer(server, &edgeServer{p: &Platform{app: app}, challengeLookup: func(name string) (certmagic.Challenge, bool) {
-		return certmagic.Challenge{Challenge: acme.Challenge{Type: "http-01", Token: "test-acme-token", KeyAuthorization: "test-acme-token.thumbprint"}}, name == host
+		return certmagic.Challenge{Challenge: acme.Challenge{Type: "http-01", Token: "test-acme-token", KeyAuthorization: "test-acme-token.thumbprint"}}, name == challengeHost
 	}})
 	go server.Serve(listener)
 	defer server.Stop()
@@ -480,7 +493,7 @@ func TestKproxyEndToEnd(t *testing.T) {
 		if err != nil || !strings.Contains(string(output), "real=127.0.0.1") {
 			t.Fatalf("HTTP/3: %s %v", output, err)
 		}
-		output, err = exec.Command(h3, tlsAddr, host, "/.well-known/acme-challenge/test-acme-token", ca).CombinedOutput()
+		output, err = exec.Command(h3, tlsAddr, challengeHost, "/.well-known/acme-challenge/test-acme-token", ca).CombinedOutput()
 		if err != nil || string(output) != "test-acme-token.thumbprint" {
 			t.Fatalf("HTTP/3 gRPC challenge: %s %v", output, err)
 		}
@@ -530,19 +543,19 @@ func TestKproxyEndToEnd(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	res = request("/.well-known/acme-challenge/test-acme-token", host)
+	res = request("/.well-known/acme-challenge/test-acme-token", challengeHost)
 	body, _ = io.ReadAll(res.Body)
 	res.Body.Close()
 	if res.StatusCode != 200 || string(body) != "test-acme-token.thumbprint" || res.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("gRPC ACME response: %d %s", res.StatusCode, body)
 	}
-	res = request("/.well-known/acme-challenge/wrong-token", host)
+	res = request("/.well-known/acme-challenge/wrong-token", challengeHost)
 	res.Body.Close()
 	if res.StatusCode != 404 {
 		t.Fatal("unknown challenge was served")
 	}
 	post, _ := http.NewRequest("POST", "http://"+httpAddr+"/.well-known/acme-challenge/test-acme-token", nil)
-	post.Host = host
+	post.Host = challengeHost
 	res, err = client.Do(post)
 	if err != nil {
 		t.Fatal(err)
@@ -702,7 +715,7 @@ func TestKproxyEndToEnd(t *testing.T) {
 	ipBanned.Store(true)
 	waitStatus("/", 403)
 	assertForbiddenPage("http://"+httpAddr, "GET", "/", client)
-	res = request("/.well-known/acme-challenge/test-acme-token", host)
+	res = request("/.well-known/acme-challenge/test-acme-token", challengeHost)
 	res.Body.Close()
 	if res.StatusCode != 200 {
 		t.Fatal("service IP ban blocked ACME")
@@ -720,7 +733,7 @@ func TestKproxyEndToEnd(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatal("backend outage affected data plane")
 	}
-	res = request("/.well-known/acme-challenge/test-acme-token", host)
+	res = request("/.well-known/acme-challenge/test-acme-token", challengeHost)
 	res.Body.Close()
 	if res.StatusCode != 503 {
 		t.Fatal("backend outage must fail challenge lookup")

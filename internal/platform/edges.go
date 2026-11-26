@@ -8,6 +8,7 @@ import (
 	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"slices"
+	"strings"
 )
 
 var (
@@ -94,8 +95,12 @@ func edgeRecordAffectsConfig(app core.App, r *core.Record) bool {
 	switch r.Collection().Name {
 	case "platform_config":
 		return edgePlatformConfigRecord(r) || edgePlatformConfigRecord(orig)
-	case "edges", "namespaces", "domains", "edge_configs", "service_routes", "kproxy_assets":
+	case "edges", "namespaces", "domains", "edge_configs", "service_routes":
 		return true
+	case "kproxy_assets":
+		// CertMagic also stores accounts, locks and challenge tokens here. Only the files
+		// the edge is sent change its config.
+		return kproxyAssetServed(r.GetString("path")) || (orig != nil && kproxyAssetServed(orig.GetString("path")))
 	case "services":
 		return r.GetString("type") == "web" || (orig != nil && orig.GetString("type") == "web")
 	case "volumes":
@@ -111,6 +116,18 @@ func edgeRecordAffectsConfig(app core.App, r *core.Record) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// kproxyAssetServed reports whether a stored asset is part of what an edge is sent:
+// a certificate or its key, a paired S3 certificate, or an imported platform certificate.
+func kproxyAssetServed(path string) bool {
+	switch {
+	case strings.HasPrefix(path, "certificates/"):
+		return strings.HasSuffix(path, ".crt") || strings.HasSuffix(path, ".key")
+	case strings.HasPrefix(path, "storage-certificates/"), strings.HasPrefix(path, "imported/"):
+		return true
 	}
 	return false
 }

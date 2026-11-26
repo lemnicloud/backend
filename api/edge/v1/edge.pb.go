@@ -82,12 +82,14 @@ func (x *WatchRequest) GetTrafficCapabilities() []string {
 }
 
 type ReportRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	EdgeId        string                 `protobuf:"bytes,1,opt,name=edge_id,json=edgeId,proto3" json:"edge_id,omitempty"`
-	Revision      string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
-	Error         string                 `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	EdgeId   string                 `protobuf:"bytes,1,opt,name=edge_id,json=edgeId,proto3" json:"edge_id,omitempty"`
+	Revision string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	Error    string                 `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	// Names of certificates the edge couldn't load. The rest of the snapshot applied.
+	SkippedCertificates []string `protobuf:"bytes,4,rep,name=skipped_certificates,json=skippedCertificates,proto3" json:"skipped_certificates,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *ReportRequest) Reset() {
@@ -139,6 +141,13 @@ func (x *ReportRequest) GetError() string {
 		return x.Error
 	}
 	return ""
+}
+
+func (x *ReportRequest) GetSkippedCertificates() []string {
+	if x != nil {
+		return x.SkippedCertificates
+	}
+	return nil
 }
 
 type ReportResponse struct {
@@ -589,13 +598,17 @@ func (x *Route) GetAnubisEnabled() bool {
 	return false
 }
 
+// In protocol 1 a snapshot carries each certificate's PEM. In protocol 2 it carries only
+// names and sha256, and the edge fetches what it lacks with GetCertificates.
 type Certificate struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Names          []string               `protobuf:"bytes,1,rep,name=names,proto3" json:"names,omitempty"`
 	CertificatePem string                 `protobuf:"bytes,2,opt,name=certificate_pem,json=certificatePem,proto3" json:"certificate_pem,omitempty"`
 	PrivateKeyPem  string                 `protobuf:"bytes,3,opt,name=private_key_pem,json=privateKeyPem,proto3" json:"private_key_pem,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Hex SHA-256 of certificate_pem, a NUL byte and private_key_pem.
+	Sha256        string `protobuf:"bytes,4,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Certificate) Reset() {
@@ -649,6 +662,109 @@ func (x *Certificate) GetPrivateKeyPem() string {
 	return ""
 }
 
+func (x *Certificate) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+type CertificatesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EdgeId        string                 `protobuf:"bytes,1,opt,name=edge_id,json=edgeId,proto3" json:"edge_id,omitempty"`
+	Sha256        []string               `protobuf:"bytes,2,rep,name=sha256,proto3" json:"sha256,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CertificatesRequest) Reset() {
+	*x = CertificatesRequest{}
+	mi := &file_api_edge_v1_edge_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CertificatesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CertificatesRequest) ProtoMessage() {}
+
+func (x *CertificatesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_edge_v1_edge_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CertificatesRequest.ProtoReflect.Descriptor instead.
+func (*CertificatesRequest) Descriptor() ([]byte, []int) {
+	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *CertificatesRequest) GetEdgeId() string {
+	if x != nil {
+		return x.EdgeId
+	}
+	return ""
+}
+
+func (x *CertificatesRequest) GetSha256() []string {
+	if x != nil {
+		return x.Sha256
+	}
+	return nil
+}
+
+type CertificatesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Certificates  []*Certificate         `protobuf:"bytes,1,rep,name=certificates,proto3" json:"certificates,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CertificatesResponse) Reset() {
+	*x = CertificatesResponse{}
+	mi := &file_api_edge_v1_edge_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CertificatesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CertificatesResponse) ProtoMessage() {}
+
+func (x *CertificatesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_edge_v1_edge_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CertificatesResponse.ProtoReflect.Descriptor instead.
+func (*CertificatesResponse) Descriptor() ([]byte, []int) {
+	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *CertificatesResponse) GetCertificates() []*Certificate {
+	if x != nil {
+		return x.Certificates
+	}
+	return nil
+}
+
 type StorageBucket struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	NamespaceId   string                 `protobuf:"bytes,1,opt,name=namespace_id,json=namespaceId,proto3" json:"namespace_id,omitempty"`
@@ -667,7 +783,7 @@ type StorageBucket struct {
 
 func (x *StorageBucket) Reset() {
 	*x = StorageBucket{}
-	mi := &file_api_edge_v1_edge_proto_msgTypes[9]
+	mi := &file_api_edge_v1_edge_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -679,7 +795,7 @@ func (x *StorageBucket) String() string {
 func (*StorageBucket) ProtoMessage() {}
 
 func (x *StorageBucket) ProtoReflect() protoreflect.Message {
-	mi := &file_api_edge_v1_edge_proto_msgTypes[9]
+	mi := &file_api_edge_v1_edge_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -692,7 +808,7 @@ func (x *StorageBucket) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageBucket.ProtoReflect.Descriptor instead.
 func (*StorageBucket) Descriptor() ([]byte, []int) {
-	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{9}
+	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *StorageBucket) GetNamespaceId() string {
@@ -775,7 +891,7 @@ type StorageListHeader struct {
 
 func (x *StorageListHeader) Reset() {
 	*x = StorageListHeader{}
-	mi := &file_api_edge_v1_edge_proto_msgTypes[10]
+	mi := &file_api_edge_v1_edge_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -787,7 +903,7 @@ func (x *StorageListHeader) String() string {
 func (*StorageListHeader) ProtoMessage() {}
 
 func (x *StorageListHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_api_edge_v1_edge_proto_msgTypes[10]
+	mi := &file_api_edge_v1_edge_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -800,7 +916,7 @@ func (x *StorageListHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageListHeader.ProtoReflect.Descriptor instead.
 func (*StorageListHeader) Descriptor() ([]byte, []int) {
-	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{10}
+	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *StorageListHeader) GetName() string {
@@ -831,7 +947,7 @@ type StorageListRequest struct {
 
 func (x *StorageListRequest) Reset() {
 	*x = StorageListRequest{}
-	mi := &file_api_edge_v1_edge_proto_msgTypes[11]
+	mi := &file_api_edge_v1_edge_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -843,7 +959,7 @@ func (x *StorageListRequest) String() string {
 func (*StorageListRequest) ProtoMessage() {}
 
 func (x *StorageListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_edge_v1_edge_proto_msgTypes[11]
+	mi := &file_api_edge_v1_edge_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -856,7 +972,7 @@ func (x *StorageListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageListRequest.ProtoReflect.Descriptor instead.
 func (*StorageListRequest) Descriptor() ([]byte, []int) {
-	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{11}
+	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *StorageListRequest) GetEdgeId() string {
@@ -914,7 +1030,7 @@ type StorageListResponse struct {
 
 func (x *StorageListResponse) Reset() {
 	*x = StorageListResponse{}
-	mi := &file_api_edge_v1_edge_proto_msgTypes[12]
+	mi := &file_api_edge_v1_edge_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -926,7 +1042,7 @@ func (x *StorageListResponse) String() string {
 func (*StorageListResponse) ProtoMessage() {}
 
 func (x *StorageListResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_edge_v1_edge_proto_msgTypes[12]
+	mi := &file_api_edge_v1_edge_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -939,7 +1055,7 @@ func (x *StorageListResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageListResponse.ProtoReflect.Descriptor instead.
 func (*StorageListResponse) Descriptor() ([]byte, []int) {
-	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{12}
+	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *StorageListResponse) GetStatus() int32 {
@@ -992,7 +1108,7 @@ type TrafficPolicy struct {
 
 func (x *TrafficPolicy) Reset() {
 	*x = TrafficPolicy{}
-	mi := &file_api_edge_v1_edge_proto_msgTypes[13]
+	mi := &file_api_edge_v1_edge_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1004,7 +1120,7 @@ func (x *TrafficPolicy) String() string {
 func (*TrafficPolicy) ProtoMessage() {}
 
 func (x *TrafficPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_api_edge_v1_edge_proto_msgTypes[13]
+	mi := &file_api_edge_v1_edge_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1017,7 +1133,7 @@ func (x *TrafficPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrafficPolicy.ProtoReflect.Descriptor instead.
 func (*TrafficPolicy) Descriptor() ([]byte, []int) {
-	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{13}
+	return file_api_edge_v1_edge_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *TrafficPolicy) GetCrowdsecIp() bool {
@@ -1070,11 +1186,12 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\fWatchRequest\x12\x17\n" +
 	"\aedge_id\x18\x01 \x01(\tR\x06edgeId\x12)\n" +
 	"\x10protocol_version\x18\x02 \x01(\rR\x0fprotocolVersion\x121\n" +
-	"\x14traffic_capabilities\x18\x03 \x03(\tR\x13trafficCapabilities\"Z\n" +
+	"\x14traffic_capabilities\x18\x03 \x03(\tR\x13trafficCapabilities\"\x8d\x01\n" +
 	"\rReportRequest\x12\x17\n" +
 	"\aedge_id\x18\x01 \x01(\tR\x06edgeId\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\tR\brevision\x12\x14\n" +
-	"\x05error\x18\x03 \x01(\tR\x05error\"\x10\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\x121\n" +
+	"\x14skipped_certificates\x18\x04 \x03(\tR\x13skippedCertificates\"\x10\n" +
 	"\x0eReportResponse\"a\n" +
 	"\x14ACMEChallengeRequest\x12\x17\n" +
 	"\aedge_id\x18\x01 \x01(\tR\x06edgeId\x12\x1a\n" +
@@ -1114,11 +1231,17 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\x0fresponse_status\x18\n" +
 	" \x01(\rR\x0eresponseStatus\x12;\n" +
 	"\atraffic\x18\v \x01(\v2!.angelcloud.edge.v1.TrafficPolicyR\atraffic\x12%\n" +
-	"\x0eanubis_enabled\x18\f \x01(\bR\ranubisEnabled\"t\n" +
+	"\x0eanubis_enabled\x18\f \x01(\bR\ranubisEnabled\"\x8c\x01\n" +
 	"\vCertificate\x12\x14\n" +
 	"\x05names\x18\x01 \x03(\tR\x05names\x12'\n" +
 	"\x0fcertificate_pem\x18\x02 \x01(\tR\x0ecertificatePem\x12&\n" +
-	"\x0fprivate_key_pem\x18\x03 \x01(\tR\rprivateKeyPem\"\xd3\x02\n" +
+	"\x0fprivate_key_pem\x18\x03 \x01(\tR\rprivateKeyPem\x12\x16\n" +
+	"\x06sha256\x18\x04 \x01(\tR\x06sha256\"F\n" +
+	"\x13CertificatesRequest\x12\x17\n" +
+	"\aedge_id\x18\x01 \x01(\tR\x06edgeId\x12\x16\n" +
+	"\x06sha256\x18\x02 \x03(\tR\x06sha256\"[\n" +
+	"\x14CertificatesResponse\x12C\n" +
+	"\fcertificates\x18\x01 \x03(\v2\x1f.angelcloud.edge.v1.CertificateR\fcertificates\"\xd3\x02\n" +
 	"\rStorageBucket\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12%\n" +
 	"\x0enamespace_slug\x18\x02 \x01(\tR\rnamespaceSlug\x12\x1b\n" +
@@ -1157,12 +1280,13 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\n" +
 	"timeout_ms\x18\x04 \x01(\rR\ttimeoutMs\x12%\n" +
 	"\x0efailure_action\x18\x05 \x01(\tR\rfailureAction\x12'\n" +
-	"\x0foversize_action\x18\x06 \x01(\tR\x0eoversizeAction2\xf2\x02\n" +
+	"\x0foversize_action\x18\x06 \x01(\tR\x0eoversizeAction2\xd8\x03\n" +
 	"\x04Edge\x12I\n" +
 	"\x05Watch\x12 .angelcloud.edge.v1.WatchRequest\x1a\x1c.angelcloud.edge.v1.Snapshot0\x01\x12O\n" +
 	"\x06Report\x12!.angelcloud.edge.v1.ReportRequest\x1a\".angelcloud.edge.v1.ReportResponse\x12g\n" +
 	"\x10GetACMEChallenge\x12(.angelcloud.edge.v1.ACMEChallengeRequest\x1a).angelcloud.edge.v1.ACMEChallengeResponse\x12e\n" +
-	"\x12ListStorageBuckets\x12&.angelcloud.edge.v1.StorageListRequest\x1a'.angelcloud.edge.v1.StorageListResponseB'Z%angelcloud/backend/api/edge/v1;edgev1b\x06proto3"
+	"\x12ListStorageBuckets\x12&.angelcloud.edge.v1.StorageListRequest\x1a'.angelcloud.edge.v1.StorageListResponse\x12d\n" +
+	"\x0fGetCertificates\x12'.angelcloud.edge.v1.CertificatesRequest\x1a(.angelcloud.edge.v1.CertificatesResponseB'Z%angelcloud/backend/api/edge/v1;edgev1b\x06proto3"
 
 var (
 	file_api_edge_v1_edge_proto_rawDescOnce sync.Once
@@ -1176,7 +1300,7 @@ func file_api_edge_v1_edge_proto_rawDescGZIP() []byte {
 	return file_api_edge_v1_edge_proto_rawDescData
 }
 
-var file_api_edge_v1_edge_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_api_edge_v1_edge_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_api_edge_v1_edge_proto_goTypes = []any{
 	(*WatchRequest)(nil),          // 0: angelcloud.edge.v1.WatchRequest
 	(*ReportRequest)(nil),         // 1: angelcloud.edge.v1.ReportRequest
@@ -1187,33 +1311,38 @@ var file_api_edge_v1_edge_proto_goTypes = []any{
 	(*Identity)(nil),              // 6: angelcloud.edge.v1.Identity
 	(*Route)(nil),                 // 7: angelcloud.edge.v1.Route
 	(*Certificate)(nil),           // 8: angelcloud.edge.v1.Certificate
-	(*StorageBucket)(nil),         // 9: angelcloud.edge.v1.StorageBucket
-	(*StorageListHeader)(nil),     // 10: angelcloud.edge.v1.StorageListHeader
-	(*StorageListRequest)(nil),    // 11: angelcloud.edge.v1.StorageListRequest
-	(*StorageListResponse)(nil),   // 12: angelcloud.edge.v1.StorageListResponse
-	(*TrafficPolicy)(nil),         // 13: angelcloud.edge.v1.TrafficPolicy
+	(*CertificatesRequest)(nil),   // 9: angelcloud.edge.v1.CertificatesRequest
+	(*CertificatesResponse)(nil),  // 10: angelcloud.edge.v1.CertificatesResponse
+	(*StorageBucket)(nil),         // 11: angelcloud.edge.v1.StorageBucket
+	(*StorageListHeader)(nil),     // 12: angelcloud.edge.v1.StorageListHeader
+	(*StorageListRequest)(nil),    // 13: angelcloud.edge.v1.StorageListRequest
+	(*StorageListResponse)(nil),   // 14: angelcloud.edge.v1.StorageListResponse
+	(*TrafficPolicy)(nil),         // 15: angelcloud.edge.v1.TrafficPolicy
 }
 var file_api_edge_v1_edge_proto_depIdxs = []int32{
 	7,  // 0: angelcloud.edge.v1.Snapshot.routes:type_name -> angelcloud.edge.v1.Route
 	8,  // 1: angelcloud.edge.v1.Snapshot.certificates:type_name -> angelcloud.edge.v1.Certificate
-	9,  // 2: angelcloud.edge.v1.Snapshot.storage_buckets:type_name -> angelcloud.edge.v1.StorageBucket
+	11, // 2: angelcloud.edge.v1.Snapshot.storage_buckets:type_name -> angelcloud.edge.v1.StorageBucket
 	6,  // 3: angelcloud.edge.v1.Route.identity:type_name -> angelcloud.edge.v1.Identity
-	13, // 4: angelcloud.edge.v1.Route.traffic:type_name -> angelcloud.edge.v1.TrafficPolicy
-	10, // 5: angelcloud.edge.v1.StorageListRequest.headers:type_name -> angelcloud.edge.v1.StorageListHeader
-	9,  // 6: angelcloud.edge.v1.StorageListResponse.buckets:type_name -> angelcloud.edge.v1.StorageBucket
-	0,  // 7: angelcloud.edge.v1.Edge.Watch:input_type -> angelcloud.edge.v1.WatchRequest
-	1,  // 8: angelcloud.edge.v1.Edge.Report:input_type -> angelcloud.edge.v1.ReportRequest
-	3,  // 9: angelcloud.edge.v1.Edge.GetACMEChallenge:input_type -> angelcloud.edge.v1.ACMEChallengeRequest
-	11, // 10: angelcloud.edge.v1.Edge.ListStorageBuckets:input_type -> angelcloud.edge.v1.StorageListRequest
-	5,  // 11: angelcloud.edge.v1.Edge.Watch:output_type -> angelcloud.edge.v1.Snapshot
-	2,  // 12: angelcloud.edge.v1.Edge.Report:output_type -> angelcloud.edge.v1.ReportResponse
-	4,  // 13: angelcloud.edge.v1.Edge.GetACMEChallenge:output_type -> angelcloud.edge.v1.ACMEChallengeResponse
-	12, // 14: angelcloud.edge.v1.Edge.ListStorageBuckets:output_type -> angelcloud.edge.v1.StorageListResponse
-	11, // [11:15] is the sub-list for method output_type
-	7,  // [7:11] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	15, // 4: angelcloud.edge.v1.Route.traffic:type_name -> angelcloud.edge.v1.TrafficPolicy
+	8,  // 5: angelcloud.edge.v1.CertificatesResponse.certificates:type_name -> angelcloud.edge.v1.Certificate
+	12, // 6: angelcloud.edge.v1.StorageListRequest.headers:type_name -> angelcloud.edge.v1.StorageListHeader
+	11, // 7: angelcloud.edge.v1.StorageListResponse.buckets:type_name -> angelcloud.edge.v1.StorageBucket
+	0,  // 8: angelcloud.edge.v1.Edge.Watch:input_type -> angelcloud.edge.v1.WatchRequest
+	1,  // 9: angelcloud.edge.v1.Edge.Report:input_type -> angelcloud.edge.v1.ReportRequest
+	3,  // 10: angelcloud.edge.v1.Edge.GetACMEChallenge:input_type -> angelcloud.edge.v1.ACMEChallengeRequest
+	13, // 11: angelcloud.edge.v1.Edge.ListStorageBuckets:input_type -> angelcloud.edge.v1.StorageListRequest
+	9,  // 12: angelcloud.edge.v1.Edge.GetCertificates:input_type -> angelcloud.edge.v1.CertificatesRequest
+	5,  // 13: angelcloud.edge.v1.Edge.Watch:output_type -> angelcloud.edge.v1.Snapshot
+	2,  // 14: angelcloud.edge.v1.Edge.Report:output_type -> angelcloud.edge.v1.ReportResponse
+	4,  // 15: angelcloud.edge.v1.Edge.GetACMEChallenge:output_type -> angelcloud.edge.v1.ACMEChallengeResponse
+	14, // 16: angelcloud.edge.v1.Edge.ListStorageBuckets:output_type -> angelcloud.edge.v1.StorageListResponse
+	10, // 17: angelcloud.edge.v1.Edge.GetCertificates:output_type -> angelcloud.edge.v1.CertificatesResponse
+	13, // [13:18] is the sub-list for method output_type
+	8,  // [8:13] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_api_edge_v1_edge_proto_init() }
@@ -1227,7 +1356,7 @@ func file_api_edge_v1_edge_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_edge_v1_edge_proto_rawDesc), len(file_api_edge_v1_edge_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

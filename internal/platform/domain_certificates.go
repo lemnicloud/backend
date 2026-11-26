@@ -3,17 +3,23 @@ package platform
 import (
 	"context"
 	"crypto/cipher"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -48,7 +54,71 @@ func parseDomainCertificate(host, certPEM, keyPEM string) (*x509.Certificate, er
 	if len(leaf.IPAddresses) > 0 {
 		return nil, errors.New("The certificate must not list IP addresses.")
 	}
+	if problem := edgeKeyProblem(leaf.PublicKey); problem != "" {
+		return nil, errors.New(problem)
+	}
 	return leaf, nil
+}
+
+// edgeKeyProblem says why the edge can't serve a certificate with this public key, or
+// returns "". kproxy loads keys with rustls and ring: RSA of 2048 to 8192 bits, ECDSA on
+// P-256 or P-384, and Ed25519.
+func edgeKeyProblem(pub any) string {
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		if bits := k.N.BitLen(); bits < 2048 || bits > 8192 {
+			return fmt.Sprintf("The certificate's RSA key has %d bits. Use an RSA key of 2048 to 8192 bits.", bits)
+		}
+	case *ecdsa.PublicKey:
+		if k.Curve != elliptic.P256() && k.Curve != elliptic.P384() {
+			return "The certificate's ECDSA key uses " + k.Curve.Params().Name + ". Use P-256 or P-384."
+		}
+	case ed25519.PublicKey:
+	default:
+		return "Use a certificate with an RSA, ECDSA (P-256 or P-384) or Ed25519 key."
+	}
+	return ""
+}
+
+// uploadedMaterial is a domain's decrypted certificate and key, and why the edge can't
+// serve them, if it can't.
+type uploadedMaterial struct {
+	chain, key, problem string
+}
+
+// Decrypted uploads, by domain id and update time, so each render doesn't decrypt them again.
+var uploadedMaterialCache sync.Map
+
+func domainUploadedMaterial(app core.App, d *core.Record) (uploadedMaterial, error) {
+	cacheKey := d.Id + "|" + d.GetString("updated")
+	if v, ok := uploadedMaterialCache.Load(cacheKey); ok {
+		return v.(uploadedMaterial), nil
+	}
+	chain, err := decryptDomainMaterial(app, d.Id, "certificate_pem", d.GetString("certificate_pem"))
+	if err != nil {
+		return uploadedMaterial{}, err
+	}
+	key, err := decryptDomainKey(app, d.Id, d.GetString("certificate_key_encrypted"))
+	if err != nil {
+		return uploadedMaterial{}, err
+	}
+	m := uploadedMaterial{chain: chain, key: key}
+	if block, _ := pem.Decode([]byte(chain)); block == nil {
+		m.problem = "The stored certificate is unreadable. Upload it again."
+	} else if leaf, err := x509.ParseCertificate(block.Bytes); err != nil {
+		m.problem = "The stored certificate is unreadable. Upload it again."
+	} else {
+		m.problem = edgeKeyProblem(leaf.PublicKey)
+	}
+	// Older entries for this domain are stale once it has a newer update time.
+	uploadedMaterialCache.Range(func(k, _ any) bool {
+		if id, _, _ := strings.Cut(k.(string), "|"); id == d.Id && k != cacheKey {
+			uploadedMaterialCache.Delete(k)
+		}
+		return true
+	})
+	uploadedMaterialCache.Store(cacheKey, m)
+	return m, nil
 }
 
 // certificateNames are the names the proxy indexes a certificate under: its DNS names
@@ -114,7 +184,18 @@ func (l *domainLookup) uploadedConflict(d *core.Record) string {
 	if err := d.UnmarshalJSONField("certificate_names", &names); err != nil {
 		return "The stored certificate is unreadable. Upload it again."
 	}
-	return l.certificateConflict(d, names)
+	if conflict := l.certificateConflict(d, names); conflict != "" {
+		return conflict
+	}
+	// Uploads from before the key check: one the edge can't load is left out.
+	if d.GetString("certificate_key_encrypted") != "" {
+		m, err := domainUploadedMaterial(l.app, d)
+		if err != nil {
+			return "The stored certificate is unreadable. Upload it again."
+		}
+		return m.problem
+	}
+	return ""
 }
 
 // checkPlatformKey runs before the server starts: certificate keys and namespace keys are

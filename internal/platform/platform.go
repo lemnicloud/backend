@@ -23,8 +23,10 @@ type Platform struct {
 	app          core.App
 	notifier     *notifier
 	edgeNotifier *notifier
-	shells       *shellHub
-	files        *fileHub
+	// The last snapshot each edge's watch stream sent, by edge id: *edgeSentState.
+	edgeSent sync.Map
+	shells   *shellHub
+	files    *fileHub
 
 	// Series that recently had cells, kept at 0 for serviceCellZeroFor after they drop off.
 	cellSeriesMu   sync.Mutex

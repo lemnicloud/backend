@@ -44,7 +44,9 @@ func (s *edgeServer) authenticate(ctx context.Context, id string) (*core.Record,
 	return edge, nil
 }
 func (s *edgeServer) Watch(req *edgev1.WatchRequest, stream grpc.ServerStreamingServer[edgev1.Snapshot]) error {
-	if req.ProtocolVersion != 1 {
+	// Protocol 1 carries certificate PEMs in every snapshot. Protocol 2 carries their
+	// hashes, and the edge fetches what it lacks with GetCertificates.
+	if req.ProtocolVersion != 1 && req.ProtocolVersion != 2 {
 		return status.Error(codes.FailedPrecondition, "unsupported edge protocol")
 	}
 	ticker := time.NewTicker(time.Second)
@@ -85,7 +87,12 @@ func (s *edgeServer) Watch(req *edgev1.WatchRequest, stream grpc.ServerStreaming
 				return status.Error(codes.FailedPrecondition, err.Error())
 			}
 			if snap.Revision != last || time.Since(lastSent) > 30*time.Second {
-				if err = stream.Send(snap); err != nil {
+				s.p.rememberSent(edge.Id, snap)
+				out := snap
+				if req.ProtocolVersion == 2 {
+					out = withoutCertificatePEM(snap)
+				}
+				if err = stream.Send(out); err != nil {
 					return err
 				}
 				last = snap.Revision
@@ -115,14 +122,25 @@ func (s *edgeServer) Report(ctx context.Context, req *edgev1.ReportRequest) (*ed
 	if req.Error != "" {
 		cols["last_error"] = "kproxy rejected configuration"
 	} else {
-		snap, err := renderKproxySnapshot(s.p.app, edge)
-		if err != nil {
-			return nil, status.Error(codes.Unavailable, "edge configuration unavailable")
+		// Compare with what this edge's watch stream sent, without rendering again. After a
+		// backend restart there is nothing remembered yet, so render once.
+		current := ""
+		if sent, ok := s.p.edgeSent.Load(edge.Id); ok {
+			current = sent.(*edgeSentState).revision
+		} else {
+			snap, err := renderKproxySnapshot(s.p.app, edge)
+			if err != nil {
+				return nil, status.Error(codes.Unavailable, "edge configuration unavailable")
+			}
+			current = snap.Revision
 		}
-		if snap.Revision != req.Revision {
+		if current != req.Revision {
 			return nil, status.Error(codes.FailedPrecondition, "configuration has changed")
 		}
 		cols["applied_config"] = req.Revision
+		if skipped := skippedCertificateNames(req.SkippedCertificates); skipped != "" {
+			cols["last_error"] = "Certificates not loaded: " + skipped
+		}
 	}
 	if _, err = s.p.app.DB().Update("edges", cols, dbx.HashExp{"id": edge.Id}).Execute(); err != nil {
 		return nil, status.Error(codes.Internal, "could not record edge status")
@@ -205,14 +223,27 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 	if err != nil {
 		return nil, err
 	}
+	// One query for the releases of every running cell, not one per cell.
+	releaseIDs := make([]string, 0, len(cells))
+	for _, c := range cells {
+		releaseIDs = append(releaseIDs, c.GetString("release"))
+	}
+	releaseRecords, err := app.FindRecordsByIds("releases", releaseIDs)
+	if err != nil {
+		return nil, err
+	}
+	releases := make(map[string]*core.Record, len(releaseRecords))
+	for _, r := range releaseRecords {
+		releases[r.Id] = r
+	}
 	upstreams := func(svc *core.Record, slot int) []string {
 		var out []string
 		for _, c := range cells {
 			if c.GetString("service") != svc.Id || c.GetDateTime("ready_at").IsZero() || net.ParseIP(c.GetString("ip")) == nil {
 				continue
 			}
-			release, err := app.FindRecordById("releases", c.GetString("release"))
-			if err != nil {
+			release := releases[c.GetString("release")]
+			if release == nil {
 				continue
 			}
 			if port := configuredPort(release, slot); port != 0 {
@@ -282,16 +313,12 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 				redirect = d.GetString("hostname")
 			}
 			if d.GetString("certificate_mode") == "uploaded" && lookup.uploadedConflict(d) == "" {
-				chain, err := decryptDomainMaterial(app, d.Id, "certificate_pem", d.GetString("certificate_pem"))
-				if err != nil {
-					return nil, err
-				}
-				key, err := decryptDomainKey(app, d.Id, d.GetString("certificate_key_encrypted"))
+				m, err := domainUploadedMaterial(app, d)
 				if err != nil {
 					return nil, err
 				}
 				// Restrict selection to this domain even when the supplied certificate covers others.
-				snap.Certificates = append(snap.Certificates, &edgev1.Certificate{Names: []string{d.GetString("hostname")}, CertificatePem: chain, PrivateKeyPem: key})
+				snap.Certificates = append(snap.Certificates, &edgev1.Certificate{Names: []string{d.GetString("hostname")}, CertificatePem: m.chain, PrivateKeyPem: m.key})
 			}
 		}
 		if redirect != "" {
@@ -328,6 +355,9 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 	sort.SliceStable(snap.Certificates, func(i, j int) bool {
 		return strings.Join(snap.Certificates[i].Names, ",") < strings.Join(snap.Certificates[j].Names, ",")
 	})
+	for _, c := range snap.Certificates {
+		c.Sha256 = certificateHash(c)
+	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(snap)
 	if err != nil {
 		return nil, err
@@ -336,4 +366,109 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 	snap.Revision = hex.EncodeToString(sum[:])
 	snap.StorageExpiresUnixMs = time.Now().Add(time.Minute).UnixMilli()
 	return snap, nil
+}
+
+// certificateHash identifies a certificate and its key, so protocol 2 can send the hash
+// and the edge fetch only what it doesn't hold.
+func certificateHash(c *edgev1.Certificate) string {
+	sum := sha256.Sum256([]byte(c.CertificatePem + "\x00" + c.PrivateKeyPem))
+	return hex.EncodeToString(sum[:])
+}
+
+// edgeSentState is the last snapshot an edge's watch stream sent: its revision, and its
+// certificates by hash, which GetCertificates serves.
+type edgeSentState struct {
+	revision     string
+	certificates map[string]*edgev1.Certificate
+}
+
+func (p *Platform) rememberSent(edgeID string, snap *edgev1.Snapshot) {
+	certificates := make(map[string]*edgev1.Certificate, len(snap.Certificates))
+	for _, c := range snap.Certificates {
+		certificates[c.Sha256] = c
+	}
+	p.edgeSent.Store(edgeID, &edgeSentState{revision: snap.Revision, certificates: certificates})
+}
+
+// withoutCertificatePEM is the protocol 2 form of a snapshot: certificates by name and hash.
+func withoutCertificatePEM(snap *edgev1.Snapshot) *edgev1.Snapshot {
+	out := proto.Clone(snap).(*edgev1.Snapshot)
+	for _, c := range out.Certificates {
+		c.CertificatePem = ""
+		c.PrivateKeyPem = ""
+	}
+	return out
+}
+
+// skippedCertificateNames turns an edge's list of certificates it couldn't load into a
+// short status line, keeping only names that look like hostnames.
+func skippedCertificateNames(names []string) string {
+	var kept []string
+	for _, name := range names {
+		if len(kept) == 10 {
+			kept = append(kept, fmt.Sprintf("and %d more", len(names)-10))
+			break
+		}
+		host := strings.TrimPrefix(strings.ToLower(name), "*.")
+		valid := host != "" && len(host) <= 253
+		for _, label := range strings.Split(host, ".") {
+			valid = valid && migrations.DNSLabelRe.MatchString(label)
+		}
+		if valid {
+			kept = append(kept, name)
+		}
+	}
+	return strings.Join(kept, ", ")
+}
+
+const maxCertificatesPerRequest = 64
+
+var certificateHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// GetCertificates returns certificates this edge's current snapshot names by hash. A hash
+// the edge wasn't sent, or one that is no longer current, is left out.
+func (s *edgeServer) GetCertificates(ctx context.Context, req *edgev1.CertificatesRequest) (*edgev1.CertificatesResponse, error) {
+	edge, err := s.authenticate(ctx, req.EdgeId)
+	if err != nil {
+		return nil, err
+	}
+	if len(req.Sha256) == 0 || len(req.Sha256) > maxCertificatesPerRequest {
+		return nil, status.Errorf(codes.InvalidArgument, "ask for 1 to %d certificates", maxCertificatesPerRequest)
+	}
+	for _, h := range req.Sha256 {
+		if !certificateHashPattern.MatchString(h) {
+			return nil, status.Error(codes.InvalidArgument, "invalid certificate hash")
+		}
+	}
+	lookup := func() map[string]*edgev1.Certificate {
+		if sent, ok := s.p.edgeSent.Load(edge.Id); ok {
+			return sent.(*edgeSentState).certificates
+		}
+		return nil
+	}
+	known := lookup()
+	missing := known == nil
+	for _, h := range req.Sha256 {
+		if known[h] == nil {
+			missing = true
+		}
+	}
+	// A certificate can change between the snapshot and this call, so look at the current one.
+	if missing {
+		snap, err := renderKproxySnapshot(s.p.app, edge)
+		if err != nil {
+			return nil, status.Error(codes.Unavailable, "edge configuration unavailable")
+		}
+		known = make(map[string]*edgev1.Certificate, len(snap.Certificates))
+		for _, c := range snap.Certificates {
+			known[c.Sha256] = c
+		}
+	}
+	out := &edgev1.CertificatesResponse{}
+	for _, h := range req.Sha256 {
+		if c := known[h]; c != nil {
+			out.Certificates = append(out.Certificates, c)
+		}
+	}
+	return out, nil
 }
