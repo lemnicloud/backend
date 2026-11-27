@@ -3,6 +3,7 @@ package platform
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"time"
 
@@ -60,6 +61,9 @@ func (h backupJobHandler) Start(app core.App, job, run *core.Record, now time.Ti
 	}
 	config, err := backupSettings(job)
 	if err != nil {
+		return "", err
+	}
+	if err = checkExportCredits(app, job.GetString("namespace")); err != nil {
 		return "", err
 	}
 	connection, err := app.FindRecordById("backup_connections", config.Connection)
@@ -148,8 +152,13 @@ func applyBackupStatus(app core.App, s *core.Record, result *api.VolumeBackupSta
 	if b.GetString("status") == "succeeded" || b.GetString("status") == "failed" {
 		return nil
 	}
-	if result.Status != "running" && result.Status != "succeeded" && result.Status != "failed" || result.Bytes < 0 {
+	if result.Status != "running" && result.Status != "succeeded" && result.Status != "failed" || result.Bytes < 0 || result.Archived < 0 {
 		return apis.NewBadRequestError("Invalid backup result.", nil)
+	}
+	// A report states one attempt's total, and a restart starts over from 0, so the most
+	// any report said is what the run archived. Duplicates and restarts can't add twice.
+	if result.Archived > int64(b.GetInt("archived_bytes")) {
+		b.Set("archived_bytes", result.Archived)
 	}
 	if result.Status == "succeeded" && !backupRemoteID.MatchString(result.FileID) {
 		return apis.NewBadRequestError("Invalid backup file identifier.", nil)
@@ -165,6 +174,11 @@ func applyBackupStatus(app core.App, s *core.Record, result *api.VolumeBackupSta
 		message = "Backup completed, but remote retention could not finish."
 	}
 	b.Set("last_error", message)
+	if result.Status != "running" {
+		if err = chargeExport(app, b); err != nil {
+			return err
+		}
+	}
 	if err = app.Save(b); err != nil {
 		return err
 	}
@@ -172,4 +186,40 @@ func applyBackupStatus(app core.App, s *core.Record, result *api.VolumeBackupSta
 		return queueVolumeSnapshotDeletion(app, s)
 	}
 	return nil
+}
+
+// checkExportCredits refuses a new export unless the balance is above zero, as for a new
+// volume. A system namespace is not checked.
+func checkExportCredits(app core.App, namespaceID string) error {
+	ns, err := app.FindRecordById("namespaces", namespaceID)
+	if err != nil {
+		return err
+	}
+	if ns.GetString("kind") == "system" || ns.GetFloat("credits") > 0 {
+		return nil
+	}
+	return apis.NewApiError(http.StatusPaymentRequired, "Not enough credits to run this export.", nil)
+}
+
+// chargeExport subtracts a finished export's cost from its namespace, once. The cost is its
+// archived file data at the current price, rounded up to the next MB. A failed run pays for
+// what it archived. The caller saves b in the same transaction.
+func chargeExport(app core.App, b *core.Record) error {
+	if b.GetBool("charged") {
+		return nil
+	}
+	b.Set("charged", true)
+	ns, err := app.FindRecordById("namespaces", b.GetString("namespace"))
+	if err != nil {
+		return err
+	}
+	if ns.GetString("kind") == "system" {
+		return nil
+	}
+	cost := exportRunCredits(int64(b.GetInt("archived_bytes")), ExportPrice(app))
+	if cost <= 0 {
+		return nil
+	}
+	ns.Set("credits", ns.GetFloat("credits")-cost)
+	return app.Save(ns)
 }

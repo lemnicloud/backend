@@ -165,6 +165,8 @@ func (p *Platform) info(e *core.RequestEvent) error {
 		"monitoring_url":        configString(e.App, "monitoring.public_url"),
 		"file_upload_chunk_mb":  fileUploadChunkMB(e.App),
 		"stay_current_required": stayCurrentRequired(e.App),
+		// Billionths of a dollar per MB of file data an export archives. 0 is free.
+		"export_per_mb": ExportPrice(e.App),
 	})
 }
 

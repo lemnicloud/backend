@@ -27,12 +27,23 @@ func (RetentionError) Error() string {
 // Providers own remote identity, upload, and retention. They receive no live-volume paths.
 type Destination interface {
 	Find(context.Context, Export) (Result, bool, error)
-	Upload(context.Context, Export, io.Reader) (Result, error)
+	// Upload calls sent, when it is not nil, with each run of archive bytes the
+	// destination has acknowledged.
+	Upload(ctx context.Context, export Export, archive io.Reader, sent func(int64)) (Result, error)
 	Prune(context.Context, Export, int) error
 }
 
+// Progress receives byte counts as an export advances. Either func may be nil.
+type Progress struct {
+	// Archived is uncompressed regular-file content copied into the archive.
+	Archived func(int64)
+	// Sent is compressed archive bytes the destination acknowledged.
+	Sent func(int64)
+}
+
 // Run streams an archive with bounded memory. A retry uses the same held snapshot.
-func Run(ctx context.Context, root string, destination Destination, export Export, keep int) (Result, error) {
+// A destination that already holds the export reads nothing and reports no progress.
+func Run(ctx context.Context, root string, destination Destination, export Export, keep int, progress Progress) (Result, error) {
 	result, found, err := destination.Find(ctx, export)
 	if err != nil {
 		return result, err
@@ -41,11 +52,11 @@ func Run(ctx context.Context, root string, destination Destination, export Expor
 		reader, writer := io.Pipe()
 		done := make(chan error, 1)
 		go func() {
-			err := Archive(ctx, root, writer)
+			err := Archive(ctx, root, writer, progress.Archived)
 			writer.CloseWithError(err)
 			done <- err
 		}()
-		result, err = destination.Upload(ctx, export, reader)
+		result, err = destination.Upload(ctx, export, reader, progress.Sent)
 		reader.CloseWithError(errors.New("upload ended"))
 		archiveErr := <-done
 		if err != nil {
@@ -63,7 +74,10 @@ func Run(ctx context.Context, root string, destination Destination, export Expor
 	return result, nil
 }
 
-func Archive(ctx context.Context, dir string, out io.Writer) error {
+// Archive writes dir as a .tar.zst stream. archived, when it is not nil, is called with
+// the regular-file content bytes as they are copied in; headers, directories and links
+// are not counted.
+func Archive(ctx context.Context, dir string, out io.Writer, archived func(int64)) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -131,7 +145,11 @@ func Archive(ctx context.Context, dir string, out io.Writer) error {
 					err = errors.New("snapshot contains a nonregular file")
 				}
 				if err == nil {
-					_, err = io.CopyN(tarWriter, file, info.Size())
+					var w io.Writer = tarWriter
+					if archived != nil {
+						w = countingWriter{w: tarWriter, add: archived}
+					}
+					_, err = io.CopyN(w, file, info.Size())
 				}
 				closeErr := file.Close()
 				if err != nil {
@@ -159,4 +177,18 @@ func Archive(ctx context.Context, dir string, out io.Writer) error {
 		return tarErr
 	}
 	return compressionErr
+}
+
+// countingWriter reports the bytes each write accepted.
+type countingWriter struct {
+	w   io.Writer
+	add func(int64)
+}
+
+func (c countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if n > 0 {
+		c.add(int64(n))
+	}
+	return n, err
 }

@@ -26,11 +26,11 @@ func VolumeBackupStatusProto(s *VolumeBackupStatus) *rv.VolumeBackupStatus {
 	if s == nil {
 		return nil
 	}
-	return &rv.VolumeBackupStatus{Status: s.Status, FileId: s.FileID, Bytes: s.Bytes, Error: s.Error}
+	return &rv.VolumeBackupStatus{Status: s.Status, FileId: s.FileID, Bytes: s.Bytes, Error: s.Error, Archived: s.Archived}
 }
 func VolumeBackupStatusFromProto(s *rv.VolumeBackupStatus) *VolumeBackupStatus {
 	if s == nil {
 		return nil
 	}
-	return &VolumeBackupStatus{Status: s.Status, FileID: s.FileId, Bytes: s.Bytes, Error: s.Error}
+	return &VolumeBackupStatus{Status: s.Status, FileID: s.FileId, Bytes: s.Bytes, Error: s.Error, Archived: s.Archived}
 }

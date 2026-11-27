@@ -20,7 +20,7 @@ import (
 )
 
 // Fields on volumes that only the backend and runners write.
-var volumeBackendFields = []string{"runner", "desired_state", "status", "used_bytes", "last_error", "copy_from", "restore_snapshot", "snapshot_used_bytes", "live_used_bytes"}
+var volumeBackendFields = []string{"runner", "desired_state", "status", "used_bytes", "last_error", "copy_from", "restore_snapshot", "snapshot_used_bytes", "live_used_bytes", "logical_bytes"}
 
 // One mount path segment: no spaces or shell-special characters.
 var mountSegmentRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -376,6 +376,10 @@ func applyVolumeStatusRecord(ctx context.Context, app core.App, v *core.Record, 
 	v.Set("used_bytes", s.UsedBytes)
 	v.Set("snapshot_used_bytes", s.SnapshotUsedBytes)
 	v.Set("live_used_bytes", s.LiveUsedBytes)
+	// A runner without logical sizes reports 0; keep the last known value.
+	if s.LogicalBytes > 0 {
+		v.Set("logical_bytes", s.LogicalBytes)
+	}
 	if err := applyVolumeSnapshotStatuses(app, v, s.Snapshots); err != nil {
 		return err
 	}

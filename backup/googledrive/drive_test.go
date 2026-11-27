@@ -65,9 +65,10 @@ func TestUploadChunkBoundariesAndCompletion(t *testing.T) {
 				w.Header().Set("Range", fmt.Sprintf("bytes=0-%d", received.Len()-1))
 				w.WriteHeader(308)
 			})
-			result, err := f.Upload(context.Background(), backup.Export{ID: "backup", Namespace: "namespace", ScheduleID: "schedule", Filename: "data.tar.zst"}, bytes.NewReader(bytes.Repeat([]byte("a"), size)))
-			if err != nil || !finished || received.Len() != size || result.Bytes != int64(size) {
-				t.Fatalf("upload = %+v %v bytes=%d", result, err, received.Len())
+			var sent int64
+			result, err := f.Upload(context.Background(), backup.Export{ID: "backup", Namespace: "namespace", ScheduleID: "schedule", Filename: "data.tar.zst"}, bytes.NewReader(bytes.Repeat([]byte("a"), size)), func(n int64) { sent += n })
+			if err != nil || !finished || received.Len() != size || result.Bytes != int64(size) || sent != int64(size) {
+				t.Fatalf("upload = %+v %v bytes=%d sent=%d", result, err, received.Len(), sent)
 			}
 		})
 	}
@@ -76,7 +77,7 @@ func TestUploadRejectsPartialArchiveAndUntrustedSession(t *testing.T) {
 	f := testDrive(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "https://attacker.example/session")
 	})
-	if _, err := f.Upload(context.Background(), backup.Export{}, strings.NewReader("data")); err == nil {
+	if _, err := f.Upload(context.Background(), backup.Export{}, strings.NewReader("data"), nil); err == nil {
 		t.Fatal("accepted untrusted credential destination")
 	}
 	f = testDrive(t, func(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +88,7 @@ func TestUploadRejectsPartialArchiveAndUntrustedSession(t *testing.T) {
 		w.Header().Set("Range", "bytes=0-1")
 		w.WriteHeader(308)
 	})
-	if _, err := f.Upload(context.Background(), backup.Export{}, strings.NewReader("data")); err == nil {
+	if _, err := f.Upload(context.Background(), backup.Export{}, strings.NewReader("data"), nil); err == nil {
 		t.Fatal("accepted incomplete final upload")
 	}
 }

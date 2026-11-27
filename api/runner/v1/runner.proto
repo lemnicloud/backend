@@ -307,6 +307,8 @@ message VolumeBackupStatus {
  string file_id = 2;
  int64 bytes = 3;
  string error = 4;
+ // Uncompressed file bytes the current attempt has archived so far. Monotonic per attempt.
+ int64 archived = 5;
 }
 message VolumeSnapshot {
   VolumeBackup backup = 4;
@@ -334,6 +336,8 @@ message VolumeReport {
   int64 snapshot_used_bytes = 6;
   int64 live_used_bytes = 7;
   repeated VolumeSnapshotStatus snapshots = 8;
+  // zfs logicalreferenced: the live data's uncompressed size, without snapshots.
+  int64 logical_bytes = 9;
 }
 
 // Snapshot is one runner's complete desired state at one revision.

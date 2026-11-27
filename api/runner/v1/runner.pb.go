@@ -2467,11 +2467,13 @@ func (x *VolumeBackup) GetDestination() *BackupDestination {
 }
 
 type VolumeBackupStatus struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Status        string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
-	FileId        string                 `protobuf:"bytes,2,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
-	Bytes         int64                  `protobuf:"varint,3,opt,name=bytes,proto3" json:"bytes,omitempty"`
-	Error         string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Status string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
+	FileId string                 `protobuf:"bytes,2,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
+	Bytes  int64                  `protobuf:"varint,3,opt,name=bytes,proto3" json:"bytes,omitempty"`
+	Error  string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
+	// Uncompressed file bytes the current attempt has archived so far. Monotonic per attempt.
+	Archived      int64 `protobuf:"varint,5,opt,name=archived,proto3" json:"archived,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2532,6 +2534,13 @@ func (x *VolumeBackupStatus) GetError() string {
 		return x.Error
 	}
 	return ""
+}
+
+func (x *VolumeBackupStatus) GetArchived() int64 {
+	if x != nil {
+		return x.Archived
+	}
+	return 0
 }
 
 type VolumeSnapshot struct {
@@ -2697,8 +2706,10 @@ type VolumeReport struct {
 	SnapshotUsedBytes int64                   `protobuf:"varint,6,opt,name=snapshot_used_bytes,json=snapshotUsedBytes,proto3" json:"snapshot_used_bytes,omitempty"`
 	LiveUsedBytes     int64                   `protobuf:"varint,7,opt,name=live_used_bytes,json=liveUsedBytes,proto3" json:"live_used_bytes,omitempty"`
 	Snapshots         []*VolumeSnapshotStatus `protobuf:"bytes,8,rep,name=snapshots,proto3" json:"snapshots,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// zfs logicalreferenced: the live data's uncompressed size, without snapshots.
+	LogicalBytes  int64 `protobuf:"varint,9,opt,name=logical_bytes,json=logicalBytes,proto3" json:"logical_bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *VolumeReport) Reset() {
@@ -2785,6 +2796,13 @@ func (x *VolumeReport) GetSnapshots() []*VolumeSnapshotStatus {
 		return x.Snapshots
 	}
 	return nil
+}
+
+func (x *VolumeReport) GetLogicalBytes() int64 {
+	if x != nil {
+		return x.LogicalBytes
+	}
+	return 0
 }
 
 // Snapshot is one runner's complete desired state at one revision.
@@ -8148,12 +8166,13 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"scheduleId\x12\x1a\n" +
 	"\bfilename\x18\x03 \x01(\tR\bfilename\x12\x1b\n" +
 	"\tkeep_last\x18\x04 \x01(\x05R\bkeepLast\x12I\n" +
-	"\vdestination\x18\x05 \x01(\v2'.angelcloud.runner.v1.BackupDestinationR\vdestination\"q\n" +
+	"\vdestination\x18\x05 \x01(\v2'.angelcloud.runner.v1.BackupDestinationR\vdestination\"\x8d\x01\n" +
 	"\x12VolumeBackupStatus\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x17\n" +
 	"\afile_id\x18\x02 \x01(\tR\x06fileId\x12\x14\n" +
 	"\x05bytes\x18\x03 \x01(\x03R\x05bytes\x12\x14\n" +
-	"\x05error\x18\x04 \x01(\tR\x05error\"\x99\x01\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\x12\x1a\n" +
+	"\barchived\x18\x05 \x01(\x03R\barchived\"\x99\x01\n" +
 	"\x0eVolumeSnapshot\x12:\n" +
 	"\x06backup\x18\x04 \x01(\v2\".angelcloud.runner.v1.VolumeBackupR\x06backup\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12#\n" +
@@ -8165,7 +8184,7 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x14\n" +
 	"\x05error\x18\x03 \x01(\tR\x05error\x12)\n" +
 	"\x10referenced_bytes\x18\x04 \x01(\x03R\x0freferencedBytes\x12!\n" +
-	"\funique_bytes\x18\x05 \x01(\x03R\vuniqueBytes\"\xdb\x02\n" +
+	"\funique_bytes\x18\x05 \x01(\x03R\vuniqueBytes\"\x80\x03\n" +
 	"\fVolumeReport\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x129\n" +
 	"\x06status\x18\x02 \x01(\x0e2!.angelcloud.runner.v1.VolumeStateR\x06status\x12\x1d\n" +
@@ -8175,7 +8194,8 @@ const file_api_runner_v1_runner_proto_rawDesc = "" +
 	"\tdestroyed\x18\x05 \x01(\bR\tdestroyed\x12.\n" +
 	"\x13snapshot_used_bytes\x18\x06 \x01(\x03R\x11snapshotUsedBytes\x12&\n" +
 	"\x0flive_used_bytes\x18\a \x01(\x03R\rliveUsedBytes\x12H\n" +
-	"\tsnapshots\x18\b \x03(\v2*.angelcloud.runner.v1.VolumeSnapshotStatusR\tsnapshots\"\xea\x06\n" +
+	"\tsnapshots\x18\b \x03(\v2*.angelcloud.runner.v1.VolumeSnapshotStatusR\tsnapshots\x12#\n" +
+	"\rlogical_bytes\x18\t \x01(\x03R\flogicalBytes\"\xea\x06\n" +
 	"\bSnapshot\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12<\n" +
 	"\x06runner\x18\x02 \x01(\v2$.angelcloud.runner.v1.RunnerIdentityR\x06runner\x12B\n" +

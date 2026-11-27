@@ -141,7 +141,7 @@ type Folder struct {
 	ID string
 }
 
-func (f *Folder) Upload(ctx context.Context, e backup.Export, input io.Reader) (backup.Result, error) {
+func (f *Folder) Upload(ctx context.Context, e backup.Export, input io.Reader, sent func(int64)) (backup.Result, error) {
 	if !ID.MatchString(f.ID) {
 		return backup.Result{}, ErrUnavailable
 	}
@@ -197,6 +197,9 @@ func (f *Folder) Upload(ctx context.Context, e backup.Export, input io.Reader) (
 			if err != nil || !final || !ID.MatchString(file.ID) {
 				return backup.Result{}, ErrUnavailable
 			}
+			if sent != nil && n > 0 {
+				sent(int64(n))
+			}
 			return backup.Result{FileID: file.ID, Bytes: offset + int64(n)}, nil
 		}
 		res.Body.Close()
@@ -209,6 +212,9 @@ func (f *Folder) Upload(ctx context.Context, e backup.Export, input io.Reader) (
 		// The server must acknowledge the entire chunk before the archive advances.
 		if res.Header.Get("Range") != fmt.Sprintf("bytes=0-%d", offset+int64(n)-1) {
 			return backup.Result{}, ErrUnavailable
+		}
+		if sent != nil {
+			sent(int64(n))
 		}
 		offset += int64(n)
 	}

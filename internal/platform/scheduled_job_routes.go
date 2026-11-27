@@ -215,7 +215,7 @@ func (p *Platform) listScheduledRuns(e *core.RequestEvent) error {
 					fileURL = provider.FileURL(b.GetString("file_id"))
 				}
 				run.WithCustomData(true)
-				run.Set("backup", map[string]any{"filename": b.GetString("filename"), "file_id": b.GetString("file_id"), "file_url": fileURL, "bytes": b.GetInt("bytes")})
+				run.Set("backup", map[string]any{"filename": b.GetString("filename"), "file_id": b.GetString("file_id"), "file_url": fileURL, "bytes": b.GetInt("bytes"), "archived_bytes": b.GetInt("archived_bytes")})
 			}
 		}
 	}

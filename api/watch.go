@@ -182,9 +182,11 @@ type VolumeSnapshotStatus struct {
 
 // VolumeStatus is what a runner reports about a volume.
 type VolumeStatus struct {
-	SnapshotUsedBytes int64                  `json:"snapshot_used_bytes"`
-	LiveUsedBytes     int64                  `json:"live_used_bytes"`
-	Snapshots         []VolumeSnapshotStatus `json:"snapshots,omitempty"`
+	SnapshotUsedBytes int64 `json:"snapshot_used_bytes"`
+	LiveUsedBytes     int64 `json:"live_used_bytes"`
+	// LogicalBytes is zfs logicalreferenced: uncompressed live data, without snapshots.
+	LogicalBytes int64                  `json:"logical_bytes,omitempty"`
+	Snapshots    []VolumeSnapshotStatus `json:"snapshots,omitempty"`
 
 	Status    string `json:"status"` // "ready" or "failed"
 	UsedBytes int64  `json:"used_bytes"`

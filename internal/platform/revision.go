@@ -25,7 +25,7 @@ var revisionIgnoredFields = map[string][]string{
 	// routing fields among these, but runners don't get a new revision.
 	"cells": {"actual_state", "ip", "ready_at", "restarts", "last_exit_reason"},
 	// What a runner reports about a volume.
-	"volumes":          {"status", "used_bytes", "last_error", "snapshot_used_bytes", "live_used_bytes"},
+	"volumes":          {"status", "used_bytes", "last_error", "snapshot_used_bytes", "live_used_bytes", "logical_bytes"},
 	"volume_snapshots": {"status", "last_error", "referenced_bytes", "unique_bytes"},
 	// The console's icon for a service, fetched from its site.
 	"services": {"favicon", "favicon_fetched_at", "ref_missing_since"},

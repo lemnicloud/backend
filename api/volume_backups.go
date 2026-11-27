@@ -23,4 +23,6 @@ type VolumeBackupStatus struct {
 	FileID string `json:"file_id,omitempty"`
 	Bytes  int64  `json:"bytes,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Archived is the uncompressed file bytes the current attempt has archived.
+	Archived int64 `json:"archived,omitempty"`
 }

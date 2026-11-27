@@ -29,6 +29,8 @@ import (
 const (
 	storageDiskPriceKey = "storage.disk_per_mb_hour"
 	storageS3PriceKey   = "storage.s3_per_mb_hour"
+	// One MB of uncompressed file data a volume export archives, in billionths of a dollar.
+	storageExportPriceKey = "storage.export_per_mb"
 )
 
 // storagePrice is a storage price key's value, or 0 when it is unset or not a positive number.
@@ -43,6 +45,16 @@ func storagePrice(app core.App, key string) float64 {
 // StoragePrices are the disk and S3 prices per MB-hour.
 func StoragePrices(app core.App) (disk, s3 float64) {
 	return storagePrice(app, storageDiskPriceKey), storagePrice(app, storageS3PriceKey)
+}
+
+// ExportPrice is the price per MB of file data a volume export archives. 0 is free.
+func ExportPrice(app core.App) float64 {
+	return storagePrice(app, storageExportPriceKey)
+}
+
+// exportRunCredits is what one export of this many archived bytes costs, rounded up to the next MB.
+func exportRunCredits(bytes int64, price float64) float64 {
+	return storageCost(float64(bytes), price)
 }
 
 const mebibyte = 1024 * 1024

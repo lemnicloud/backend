@@ -253,7 +253,7 @@ func runtimeReportFromProto(r *runnerv1.RuntimeReport) (RuntimeVersionStatus, er
 }
 
 func volumeReportFromProto(r *runnerv1.VolumeReport) (api.VolumeStatus, error) {
-	out := api.VolumeStatus{UsedBytes: r.GetUsedBytes(), Error: r.GetError(), Destroyed: r.GetDestroyed(), SnapshotUsedBytes: r.GetSnapshotUsedBytes(), LiveUsedBytes: r.GetLiveUsedBytes()}
+	out := api.VolumeStatus{UsedBytes: r.GetUsedBytes(), Error: r.GetError(), Destroyed: r.GetDestroyed(), SnapshotUsedBytes: r.GetSnapshotUsedBytes(), LiveUsedBytes: r.GetLiveUsedBytes(), LogicalBytes: r.GetLogicalBytes()}
 	for _, s := range r.GetSnapshots() {
 		out.Snapshots = append(out.Snapshots, api.VolumeSnapshotStatus{ID: s.GetId(), Status: s.GetStatus(), Error: s.GetError(), ReferencedBytes: s.GetReferencedBytes(), UniqueBytes: s.GetUniqueBytes(), Backup: api.VolumeBackupStatusFromProto(s.GetBackup())})
 	}
