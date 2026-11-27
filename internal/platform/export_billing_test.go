@@ -1,7 +1,6 @@
 package platform
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
@@ -104,33 +103,3 @@ func TestExportNeedsPositiveBalance(t *testing.T) {
 	}
 }
 
-func TestScheduledExportEstimate(t *testing.T) {
-	f := newScheduleFixture(t)
-	now := time.Date(2026, 11, 27, 0, 30, 0, 0, time.UTC)
-	job := f.job(t, "volume.export", now, 0)
-	job.Set("expression", "0 0 * * *")
-	if err := f.app.Save(job); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := scheduledExportCredits(f.app, f.ns.Id, now); err != nil || got != 0 {
-		t.Fatalf("unpriced estimate = %v %v", got, err)
-	}
-	setExportPrice(t, f.app, 1000)
-	// 8192 live bytes until the runner reports a logical size: 1 MB a run, 30 runs.
-	if got, _ := scheduledExportCredits(f.app, f.ns.Id, now); got != 30*1000 {
-		t.Fatalf("estimate = %v", got)
-	}
-	if err := applyVolumeStatus(context.Background(), f.app, f.volume, api.VolumeStatus{Status: "ready", UsedBytes: 8192, LiveUsedBytes: 8192, LogicalBytes: 5 * mebibyte}); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := scheduledExportCredits(f.app, f.ns.Id, now); got != 30*5000 {
-		t.Fatalf("estimate = %v", got)
-	}
-	job.Set("enabled", false)
-	if err := f.app.Save(job); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := scheduledExportCredits(f.app, f.ns.Id, now); got != 0 {
-		t.Fatalf("disabled estimate = %v", got)
-	}
-}

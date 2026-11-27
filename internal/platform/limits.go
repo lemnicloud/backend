@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"angelcloud/backend/api"
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -66,9 +65,6 @@ type Usage struct {
 	// StorageCreditsPerHour is the storage part of CreditsPerHour: repository bytes and volume
 	// bytes used, at the disk price or the S3 price, each rounded up to the next MB.
 	StorageCreditsPerHour float64 `json:"storage_credits_per_hour"`
-	// ExportCreditsPerMonth is what the enabled volume-export schedules would cost over the
-	// next 30 days: each schedule's occurrences times its volume's estimated cost per run.
-	ExportCreditsPerMonth float64 `json:"export_credits_per_month"`
 	// RepoMB is how much repository disk the namespace uses, rounded up to the next MB.
 	RepoMB int `json:"repo_mb"`
 	// Repos is each service's repository disk, in bytes, without its build cache.
@@ -303,60 +299,8 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 	if ns, err := app.FindRecordById("namespaces", namespaceID); err == nil && ns.GetString("kind") != "system" {
 		u.StorageCreditsPerHour = storageHourlyCredits(app, float64(usedBytes.Bytes-usedBytes.S3)+float64(repoBytes), float64(usedBytes.S3))
 		u.CreditsPerHour += u.StorageCreditsPerHour
-		u.ExportCreditsPerMonth, err = scheduledExportCredits(app, namespaceID, time.Now())
-		if err != nil {
-			return u, err
-		}
 	}
 	return u, nil
-}
-
-// exportEstimateWindow is how far ahead scheduled exports are counted: the 30 days the
-// console's monthly estimate covers.
-const exportEstimateWindow = 30 * 24 * time.Hour
-
-// volumeExportEstimateBytes is how much file data an export of v would archive now: its
-// uncompressed live data, or its live usage until its runner reports the logical size.
-func volumeExportEstimateBytes(v *core.Record) int64 {
-	if n := int64(v.GetInt("logical_bytes")); n > 0 {
-		return n
-	}
-	return int64(v.GetInt("live_used_bytes"))
-}
-
-// scheduledExportCredits is the cost of every enabled volume-export occurrence in the
-// namespace from now through the next 30 days, at current volume sizes and price.
-func scheduledExportCredits(app core.App, namespaceID string, now time.Time) (float64, error) {
-	price := ExportPrice(app)
-	if price <= 0 {
-		return 0, nil
-	}
-	jobs, err := app.FindAllRecords("scheduled_jobs", dbx.HashExp{"namespace": namespaceID, "kind": "volume.export", "enabled": true})
-	if err != nil {
-		return 0, err
-	}
-	var total float64
-	for _, job := range jobs {
-		schedule, err := scheduledCron(job.GetString("expression"), job.GetString("timezone"))
-		if err != nil {
-			continue
-		}
-		v, err := app.FindRecordById("volumes", job.GetString("target_id"))
-		if err != nil || v.GetString("namespace") != namespaceID {
-			continue
-		}
-		perRun := exportRunCredits(volumeExportEstimateBytes(v), price)
-		if perRun <= 0 {
-			continue
-		}
-		end := now.Add(exportEstimateWindow)
-		runs := 0
-		for t := schedule.Next(now); !t.IsZero() && !t.After(end); t = schedule.Next(t) {
-			runs++
-		}
-		total += float64(runs) * perRun
-	}
-	return total, nil
 }
 
 // namespaceRepoUsage sums repository bytes runners have reported for one namespace,

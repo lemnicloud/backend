@@ -24,7 +24,6 @@ type scheduledJobRequest struct {
 func (p *Platform) bindScheduledJobRoutes(se *core.ServeEvent) {
 	se.Router.GET("/api/namespaces/{id}/scheduled-jobs", p.listScheduledJobs).Bind(apis.RequireAuth("users"))
 	se.Router.GET("/api/namespaces/{id}/scheduled-jobs/{job}", p.getScheduledJob).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/namespaces/{id}/scheduled-jobs/preview", p.previewScheduledJob).Bind(apis.RequireAuth("users"), apis.BodyLimit(4<<10))
 	se.Router.POST("/api/namespaces/{id}/scheduled-jobs", requireApproved(p.saveScheduledJob)).Bind(apis.RequireAuth("users"), apis.BodyLimit(32<<10))
 	se.Router.PUT("/api/namespaces/{id}/scheduled-jobs/{job}", requireApproved(p.saveScheduledJob)).Bind(apis.RequireAuth("users"), apis.BodyLimit(32<<10))
 	se.Router.DELETE("/api/namespaces/{id}/scheduled-jobs/{job}", requireApproved(p.deleteScheduledJob)).Bind(apis.RequireAuth("users"))
@@ -234,34 +233,3 @@ func (p *Platform) getScheduledJob(e *core.RequestEvent) error {
 	return e.JSON(http.StatusOK, job)
 }
 
-// The guide uses the same parser and timezone data as dispatch, without creating any work.
-func (p *Platform) previewScheduledJob(e *core.RequestEvent) error {
-	if err := scheduledNamespaceAccess(e.App, e.Request.PathValue("id"), e.Auth.Id, false); err != nil {
-		return err
-	}
-	var body struct {
-		Expression string `json:"expression"`
-		Timezone   string `json:"timezone"`
-	}
-	if err := e.BindBody(&body); err != nil {
-		return e.BadRequestError("Invalid schedule preview.", nil)
-	}
-	body.Timezone = strings.TrimSpace(body.Timezone)
-	if body.Timezone == "" {
-		body.Timezone = "UTC"
-	}
-	schedule, err := scheduledCron(body.Expression, body.Timezone)
-	if err != nil {
-		return err
-	}
-	next := time.Now().UTC()
-	times := make([]time.Time, 0, 5)
-	for range 5 {
-		next = schedule.Next(next)
-		if next.IsZero() {
-			return e.BadRequestError("This expression has no upcoming occurrence within five years.", nil)
-		}
-		times = append(times, next.UTC())
-	}
-	return e.JSON(http.StatusOK, map[string]any{"next_runs": times, "timezone": body.Timezone})
-}

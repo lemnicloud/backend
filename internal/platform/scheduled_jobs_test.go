@@ -417,7 +417,7 @@ func TestScheduledSnapshotOfflineRunnerAndPause(t *testing.T) {
 	}
 }
 
-func TestScheduledJobPreviewAndDetail(t *testing.T) {
+func TestScheduledJobDetail(t *testing.T) {
 	f := newScheduleFixture(t)
 	viewer, _ := newUser(t, f.app, "previewviewer")
 	_, _ = newUser(t, f.app, "previewstranger")
@@ -448,49 +448,5 @@ func TestScheduledJobPreviewAndDetail(t *testing.T) {
 	}
 	if code, _ = request("GET", base+"/missing", token, ""); code != 404 {
 		t.Fatalf("missing detail: %d", code)
-	}
-	started := time.Now().UTC()
-	code, b = request("POST", base+"/preview", token, `{"expression":"0 0 * * *","timezone":"UTC"}`)
-	if code != 200 {
-		t.Fatalf("preview: %d %s", code, b)
-	}
-	var preview struct {
-		Next     []time.Time `json:"next_runs"`
-		Timezone string      `json:"timezone"`
-	}
-	if err := json.Unmarshal(b, &preview); err != nil {
-		t.Fatal(err)
-	}
-	if len(preview.Next) != 5 || preview.Timezone != "UTC" {
-		t.Fatalf("preview result: %s", b)
-	}
-	zone := time.UTC
-	previous := started
-	for _, next := range preview.Next {
-		local := next.In(zone)
-		if !next.After(previous) || local.Hour() != 0 || local.Minute() != 0 {
-			t.Fatalf("wrong future occurrence: %v", next)
-		}
-		previous = next
-	}
-	for _, body := range []string{`{"expression":"not a cron","timezone":"UTC"}`, `{"expression":"@every 1s","timezone":"UTC"}`, `{"expression":"0 0 30 2 *","timezone":"UTC"}`, `{"expression":"0 0 * * *","timezone":"Not/AZone"}`, `{"expression":"0 0 * * *","timezone":"Asia/Jakarta"}`} {
-		if code, b = request("POST", base+"/preview", token, body); code != 400 {
-			t.Fatalf("invalid preview accepted: %d %s", code, b)
-		}
-	}
-	if code, _ = request("POST", base+"/preview", userToken(t, f.app, "previewstranger"), `{"expression":"@daily"}`); code != 404 {
-		t.Fatalf("outsider preview: %d", code)
-	}
-	if code, b = request("POST", base+"/preview", token, `{"expression":"@hourly"}`); code != 200 || !strings.Contains(string(b), `"timezone":"UTC"`) {
-		t.Fatalf("default timezone: %d %s", code, b)
-	}
-	if n, _ := f.app.CountRecords("scheduled_jobs"); n != 1 {
-		t.Fatal("preview changed stored jobs")
-	}
-	if n, _ := f.app.CountRecords("scheduled_job_runs"); n != 0 {
-		t.Fatal("preview created a run")
-	}
-	if n, _ := f.app.CountRecords("volume_snapshots"); n != 0 {
-		t.Fatal("preview created a snapshot")
 	}
 }

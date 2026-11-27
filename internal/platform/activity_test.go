@@ -52,7 +52,6 @@ func TestActivityAPIIsolationRedactionAndDeletion(t *testing.T) {
 		t.Fatal("secret leaked")
 	}
 	activityCall(t, app, token, "GET", path, "", 200)
-	activityCall(t, app, token, "POST", "/api/namespaces/"+ns.Id+"/scheduled-jobs/preview", `{"expression":"0 0 * * *"}`, 200)
 	rows, _ = app.FindAllRecords("activity_events")
 	if len(rows) != 1 {
 		t.Fatal("read-only operation was recorded")

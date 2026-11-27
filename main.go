@@ -162,7 +162,7 @@ func serveLanding(e *core.RequestEvent, consoleDir string) error {
 		}
 		page = strings.Replace(page, runtimesMarker, runtimes, 1)
 		disk, s3 := platform.StoragePrices(e.App)
-		fragment, err := platform.RenderSizes(models, disk, s3)
+		fragment, err := platform.RenderSizes(models, disk, s3, platform.ExportPrice(e.App))
 		if err != nil {
 			return err
 		}

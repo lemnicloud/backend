@@ -19,6 +19,8 @@ type sizePage struct {
 	GBMonth     string
 	GBHour      string
 	S3Month     string
+	// ExportPerMB is storage.export_per_mb. The landing prices an export from it.
+	ExportPerMB float64
 }
 
 type sizeGroup struct {
@@ -30,9 +32,10 @@ type sizeGroup struct {
 // RenderSizes writes the landing's sizes table, a header row per tier group (its name and
 // description) and a row per tier, then the volume price. Names and descriptions are
 // escaped. The class names are also listed in the frontend's landing.html, so its stylesheet includes them.
-// The volume block carries the rates for the frontend's storage slider, and shows the prices without it.
-func RenderSizes(models []Model, perMBHour, s3PerMBHour float64) (string, error) {
-	page := sizePage{PerMBHour: max(perMBHour, 0), S3PerMBHour: max(s3PerMBHour, 0), Free: perMBHour <= 0}
+// The volume block carries the rates for the frontend's storage slider and export price, and shows
+// the storage prices without it.
+func RenderSizes(models []Model, perMBHour, s3PerMBHour, exportPerMB float64) (string, error) {
+	page := sizePage{PerMBHour: max(perMBHour, 0), S3PerMBHour: max(s3PerMBHour, 0), Free: perMBHour <= 0, ExportPerMB: max(exportPerMB, 0)}
 	// A GB is 1024 MB. A month is 30 days.
 	perGBHour := func(perMB float64) float64 { return perMB * 1024 / 1000000000 }
 	if !page.Free {
@@ -100,7 +103,7 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	`<td>{{throughput .DiskReadMBps .DiskWriteMBps "MB/s"}}</td><td>{{throughput .NetUpMbps .NetDownMbps "Mbit/s"}}</td>` +
 	`{{if .CreditsPerHour}}<td>${{perHour .CreditsPerHour}}</td><td>${{perMonth .CreditsPerHour}}</td>{{else}}<td>Free</td><td>Free</td>{{end}}` +
 	`</tr>{{end}}</tbody>{{end}}</table></div>{{end}}` +
-	`<div id="volume-price" class="mt-14 border-t border-border pt-12" data-per-mb-hour="{{rate .PerMBHour}}" data-s3-per-mb-hour="{{rate .S3PerMBHour}}">` +
+	`<div id="volume-price" class="mt-14 border-t border-border pt-12" data-per-mb-hour="{{rate .PerMBHour}}" data-s3-per-mb-hour="{{rate .S3PerMBHour}}" data-export-per-mb="{{rate .ExportPerMB}}">` +
 	`<h3 class="text-xl">Volumes</h3>` +
 	`<p class="mt-2 max-w-2xl text-sm text-muted-foreground">Backed by ZFS. You pay for the bytes stored, not the size you reserve.</p>` +
 	`<div class="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">{{if .Free}}` +
