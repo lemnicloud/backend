@@ -418,6 +418,9 @@ func definitionHash(r *core.Record) (string, error) {
 	if rpc := r.GetString("rpc"); rpc != "" {
 		def["rpc"] = rpc
 	}
+	if version := r.GetString("version"); version != "" {
+		def["version"] = version
+	}
 	// encoding/json sorts map keys, so this is canonical.
 	b, err := json.Marshal(def)
 	if err != nil {

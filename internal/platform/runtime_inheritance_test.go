@@ -8,6 +8,24 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
+func TestUpstreamVersionQueuesRuntimeBuild(t *testing.T) {
+	app := newApp(t)
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "amd64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	rt := mustCreate(t, app, "runtimes", map[string]any{
+		"name": "node24", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true,
+	})
+	for _, version := range []string{"24.13.0_1", "24.13.0_1"} {
+		rt.Set("version", version)
+		if err := app.Save(rt); err != nil {
+			t.Fatal(err)
+		}
+		builds, err := app.FindAllRecords("runtime_versions", dbx.HashExp{"runtime": rt.Id})
+		if err != nil || len(builds) != 2 {
+			t.Fatalf("expected two builds after setting version %q, got %d (%v)", version, len(builds), err)
+		}
+	}
+}
+
 func TestRuntimeInheritance(t *testing.T) {
 	app := newApp(t)
 	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
