@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -21,6 +22,13 @@ import (
 const apiKeyPrefix = "ac_key_"
 const apiKeyActorID = "apiKeyActorID"
 const apiKeyNamespace = "apiKeyNamespace"
+
+// Each permission includes the ones before it.
+var apiKeyPermissions = []string{"read", "deploy", "write", "delete"}
+
+func managesResources(permission string) bool {
+	return permission == "write" || permission == "delete"
+}
 
 type apiKeyInfo struct {
 	ID         string `json:"id"`
@@ -82,15 +90,15 @@ func createAPIKey(e *core.RequestEvent) error {
 	if name == "" || utf8.RuneCountInString(name) > 64 {
 		return e.BadRequestError("Enter an API key name of 1 to 64 characters.", nil)
 	}
-	if body.Permission != "read" && body.Permission != "deploy" && body.Permission != "write" {
-		return e.BadRequestError("Choose Read, Read + Write, or Manage resources permission.", nil)
+	if !slices.Contains(apiKeyPermissions, body.Permission) {
+		return e.BadRequestError("Choose Read, Read + Write, Manage resources, or Manage and delete permission.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", body.Namespace)
 	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
 	if body.Permission != "read" && !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
-		return e.ForbiddenError("Deployment and resource management keys require write access to the namespace.", nil)
+		return e.ForbiddenError("Keys that deploy or change resources require write access to the namespace.", nil)
 	}
 	collection, err := e.App.FindCachedCollectionByNameOrId("api_keys")
 	if err != nil {
@@ -196,7 +204,7 @@ func authorizeAPIKey(e *core.RequestEvent, permission string, ns *core.Record, o
 		}
 		return nil
 	case "POST /api/services/{id}/deploy":
-		if permission != "deploy" && permission != "write" {
+		if permission == "read" {
 			return e.ForbiddenError("This API key has read permission.", nil)
 		}
 		fallthrough
@@ -207,8 +215,8 @@ func authorizeAPIKey(e *core.RequestEvent, permission string, ns *core.Record, o
 		}
 		return nil
 	}
-	if permission == "write" {
-		return authorizeResourceKey(e, ns, ownerID)
+	if managesResources(permission) {
+		return authorizeResourceKey(e, permission, ns, ownerID)
 	}
 	return e.ForbiddenError("This endpoint does not accept API keys.", nil)
 }
@@ -224,7 +232,7 @@ func authorizeAPIKeyRecordRead(e *core.RequestEvent, permission, namespace, id s
 		field = "id"
 	case "services", "releases", "deployments":
 	case "networks", "volumes", "namespace_members", "domains", "service_routes":
-		if permission != "write" {
+		if !managesResources(permission) {
 			return e.ForbiddenError("Manage resources permission is required for this collection.", nil)
 		}
 	default:

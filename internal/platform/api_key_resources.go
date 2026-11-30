@@ -21,7 +21,14 @@ var apiKeyUpdateFields = map[string][]string{
 	"namespace_members": {"role"},
 }
 
-func authorizeResourceKey(e *core.RequestEvent, ns *core.Record, ownerID string) error {
+// apiKeyDeleteCollections are the record collections a delete key can remove records from.
+var apiKeyDeleteCollections = []string{"services", "networks", "volumes", "namespace_members"}
+
+func authorizeResourceKey(e *core.RequestEvent, permission string, ns *core.Record, ownerID string) error {
+	// The volume file explorer reads and writes file contents; keys never reach it.
+	if strings.Contains(e.Request.Pattern, " /api/volumes/{id}/files") {
+		return e.ForbiddenError("The volume file explorer does not accept API keys.", nil)
+	}
 	// The existing handlers still enforce the caller's role and validate child IDs.
 	// This allowlist adds the key's namespace boundary before running those handlers.
 	switch e.Request.Pattern {
@@ -44,6 +51,12 @@ func authorizeResourceKey(e *core.RequestEvent, ns *core.Record, ownerID string)
 
 	if !hasNamespaceAccess(e.App, ns, ownerID, "writers") {
 		return e.ForbiddenError("This key's owner needs write access to manage resources.", nil)
+	}
+	if e.Request.Method == http.MethodDelete {
+		if permission != "delete" {
+			return e.ForbiddenError("This API key cannot delete resources.", nil)
+		}
+		return authorizeDeleteKey(e, ns.Id)
 	}
 
 	switch e.Request.Pattern {
@@ -81,6 +94,33 @@ func authorizeResourceKey(e *core.RequestEvent, ns *core.Record, ownerID string)
 	case "POST /api/volumes/{id}/snapshots",
 		"POST /api/volumes/{id}/snapshots/{snapshot}/restore":
 		return apiKeyScopedResource(e, ns.Id, "volumes", e.Request.PathValue("id"))
+	}
+	return e.ForbiddenError("This endpoint does not accept API keys.", nil)
+}
+
+func authorizeDeleteKey(e *core.RequestEvent, namespace string) error {
+	switch e.Request.Pattern {
+	case "DELETE /api/collections/{collection}/records/{id}":
+		collection, err := e.App.FindCachedCollectionByNameOrId(e.Request.PathValue("collection"))
+		if err != nil {
+			return e.NotFoundError("Collection not found.", nil)
+		}
+		if len(e.Request.URL.Query()) != 0 {
+			return e.BadRequestError("API key record deletes do not accept query parameters.", nil)
+		}
+		if slices.Contains(apiKeyDeleteCollections, collection.Name) {
+			return apiKeyScopedResource(e, namespace, collection.Name, e.Request.PathValue("id"))
+		}
+	case "DELETE /api/namespaces/{id}/secrets/{secret}",
+		"DELETE /api/namespaces/{id}/scheduled-jobs/{job}":
+		return apiKeyScopedResource(e, namespace, "namespaces", e.Request.PathValue("id"))
+	case "DELETE /api/services/{id}/domains/{domain}",
+		"DELETE /api/services/{id}/domains/{domain}/certificate",
+		"DELETE /api/services/{id}/routes/{route}",
+		"DELETE /api/services/{id}/webhooks/{webhook}":
+		return apiKeyScopedResource(e, namespace, "services", e.Request.PathValue("id"))
+	case "DELETE /api/volumes/{id}/snapshots/{snapshot}":
+		return apiKeyScopedResource(e, namespace, "volumes", e.Request.PathValue("id"))
 	}
 	return e.ForbiddenError("This endpoint does not accept API keys.", nil)
 }

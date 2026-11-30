@@ -101,10 +101,38 @@ func TestAPIKeyResourceWritesStayInNamespace(t *testing.T) {
 		}
 	}
 
+	// Only a delete key removes resources, and no key reaches the volume file explorer.
+	deleteKey := decodeAPIKey(t, issue("delete", 201))
+	if deleteKey.Permission != "delete" {
+		t.Fatalf("unexpected permission %q", deleteKey.Permission)
+	}
+	activityCall(t, app, deleteKey.Token, "PATCH", service, `{"network":""}`, 200)
+	activityCall(t, app, writeKey.Token, "DELETE", networks+"/"+network.ID, "", 403)
+	activityCall(t, app, deleteKey.Token, "DELETE", networks+"/"+network.ID+"?expand=namespace", "", 400)
+	activityCall(t, app, deleteKey.Token, "DELETE", "/api/collections/namespaces/records/"+namespace, "", 403)
+	activityCall(t, app, deleteKey.Token, "DELETE", "/api/collections/networks/records/"+network.ID, "", 204)
+	if _, err := app.FindRecordById("networks", network.ID); err == nil {
+		t.Fatal("the delete key did not remove the network")
+	}
+	deleted, err := app.FindFirstRecordByData("activity_events", "action", "network.deleted")
+	if err != nil || deleted.GetString("actor_kind") != "api_key" || deleted.GetString("actor_id") != deleteKey.ID {
+		t.Fatalf("network deletion was not attributed to the key (%v)", err)
+	}
+	// Refused before any lookup, so the key learns nothing about the volume.
+	files := "/api/volumes/volume000000001/files"
+	for _, key := range []string{writeKey.Token, deleteKey.Token} {
+		activityCall(t, app, key, "POST", files, `{"op":"list","path":"/"}`, 403)
+		activityCall(t, app, key, "PUT", files+"/upload", "", 403)
+		activityCall(t, app, key, "POST", files+"/download", `{"path":"/"}`, 403)
+		activityCall(t, app, key, "POST", files+"/uploads", `{}`, 403)
+		activityCall(t, app, key, "DELETE", files+"/uploads/upload000000001", "", 403)
+	}
+
 	member.Set("role", "viewer")
 	if err := app.Save(member); err != nil {
 		t.Fatal(err)
 	}
 	activityCall(t, app, writeKey.Token, "POST", networks, networkBody(namespace), 403)
-	activityCall(t, app, writeKey.Token, "GET", networks+"/"+network.ID, "", 200)
+	activityCall(t, app, deleteKey.Token, "DELETE", service, "", 403)
+	activityCall(t, app, writeKey.Token, "GET", "/api/collections/services/records/"+svc.Id, "", 200)
 }
