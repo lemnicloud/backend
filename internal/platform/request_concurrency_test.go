@@ -134,7 +134,7 @@ func TestGitPreflightAllowsHeartbeatAndReply(t *testing.T) {
 }
 
 func TestGitPreflightRejectsConcurrentServiceChanges(t *testing.T) {
-	for _, operation := range []string{"branch", "update", "revoked"} {
+	for _, operation := range []string{"branch", "update", "revoked", "port-revoked"} {
 		t.Run(operation, func(t *testing.T) {
 			f := newBranchFixture(t)
 			f.p.probeRepo = f.p.probeViaRunner
@@ -144,6 +144,9 @@ func TestGitPreflightRejectsConcurrentServiceChanges(t *testing.T) {
 			method, path, body := "POST", "/api/services/"+f.parent.Id+"/branches", `{"name":"hello-conflict","ref":"staging"}`
 			if operation != "branch" {
 				method, path, body = "PATCH", "/api/collections/services/records/"+f.parent.Id, `{"ref":"staging"}`
+			}
+			if operation == "port-revoked" {
+				body = `{"ref":"staging","port":8081}`
 			}
 			done := make(chan fileHTTPResult, 1)
 			go func() { done <- jsonRequest(t, f.base, method, path, f.token, body) }()
@@ -162,6 +165,12 @@ func TestGitPreflightRejectsConcurrentServiceChanges(t *testing.T) {
 					t.Fatal(err)
 				}
 				want = 404
+			} else if operation == "port-revoked" {
+				_, err := f.app.DB().NewQuery("UPDATE namespaces SET admins='[]' WHERE id={:id}").Bind(dbx.Params{"id": f.parent.GetString("namespace")}).Execute()
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = 403
 			} else {
 				current, _ := f.app.FindRecordById("services", f.parent.Id)
 				current.Set("entrypoint", "./bin/concurrent")
@@ -179,7 +188,7 @@ func TestGitPreflightRejectsConcurrentServiceChanges(t *testing.T) {
 				t.Fatal("request did not finish")
 			}
 			current, _ := f.app.FindRecordById("services", f.parent.Id)
-			if current.GetString("ref") == "staging" {
+			if current.GetString("ref") == "staging" || current.GetInt("port") == 8081 {
 				t.Fatal("stale request overwrote service")
 			}
 			events, _ := f.app.FindAllRecords("activity_events")

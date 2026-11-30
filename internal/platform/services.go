@@ -22,11 +22,7 @@ func (p *Platform) bindServices() {
 		// A web or private service listens on a port (an application's own default, or 3000);
 		// a worker has none.
 		if e.Record.GetString("type") == "web" && e.Record.GetInt("port") == 0 {
-			port := 3000
-			if rt, err := e.App.FindRecordById("runtimes", e.Record.GetString("runtime")); err == nil && rt.GetBool("application") {
-				port = rt.GetInt("default_port")
-			}
-			e.Record.Set("port", port)
+			e.Record.Set("port", defaultServicePort(e.App, e.Record))
 		}
 		if !hasPort(e.Record.GetString("type")) {
 			e.Record.Set("port", 0)
@@ -42,6 +38,9 @@ func (p *Platform) bindServices() {
 
 	// The current release and env version are written by the backend, never by users.
 	p.app.OnRecordCreateRequest("services").BindFunc(func(e *core.RecordRequestEvent) error {
+		if err := requireServicePortAdmin(e); err != nil {
+			return err
+		}
 		for _, f := range backendFields {
 			e.Record.Set(f, nil)
 		}
@@ -51,6 +50,9 @@ func (p *Platform) bindServices() {
 		return e.Next()
 	})
 	p.app.OnRecordUpdateRequest("services").BindFunc(func(e *core.RecordRequestEvent) error {
+		if err := requireServicePortAdmin(e); err != nil {
+			return err
+		}
 		for _, f := range backendFields {
 			e.Record.Set(f, e.Record.Original().Get(f))
 		}

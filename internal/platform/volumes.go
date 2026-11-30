@@ -42,6 +42,9 @@ func (p *Platform) bindVolumes() {
 		return e.Next()
 	})
 	p.app.OnRecordUpdateRequest("volumes").BindFunc(func(e *core.RecordRequestEvent) error {
+		if e.Record.GetString("name") != e.Record.Original().GetString("name") {
+			return e.ForbiddenError("A volume's name can't change.", nil)
+		}
 		for _, f := range volumeBackendFields {
 			e.Record.Set(f, e.Record.Original().Get(f))
 		}

@@ -364,11 +364,11 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 			Name:            "a namespace owner can't change its limits",
 			Method:          http.MethodPatch,
 			URL:             "/api/collections/namespaces/records/" + acme,
-			Body:            strings.NewReader(`{"display_name": "Acme", "limit_cpu": 1000}`),
+			Body:            strings.NewReader(`{"limit_cpu": 1000}`),
 			Headers:         headers,
 			TestAppFactory:  factory(false),
 			ExpectedStatus:  200,
-			ExpectedContent: []string{`"display_name":"Acme"`, `"limit_cpu":0`},
+			ExpectedContent: []string{`"limit_cpu":0`},
 		},
 		{
 			Name:    "members see their namespace's limits and usage",
@@ -659,7 +659,7 @@ func TestRepoQuota(t *testing.T) {
 		t.Fatal("changing the repository cap did not wake runners")
 	}
 	ns, _ = app.FindRecordById("namespaces", ns.Id)
-	ns.Set("display_name", "Acme")
+	ns.Set("credits", 1000)
 	if err := app.Save(ns); err != nil {
 		t.Fatal(err)
 	}

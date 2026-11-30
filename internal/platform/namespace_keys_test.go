@@ -55,12 +55,12 @@ func TestNamespaceKeyIsSetAndKept(t *testing.T) {
 		t.Fatalf("the key doesn't unwrap under the namespace's id: %v", err)
 	}
 	ns.Set("encryption_key", "")
-	ns.Set("display_name", "Renamed")
+	ns.Set("limit_cpu", 4)
 	if err := app.Save(ns); err != nil {
 		t.Fatal(err)
 	}
 	ns, _ = app.FindRecordById("namespaces", ns.Id)
-	if ns.GetString("encryption_key") != wrapped || ns.GetString("display_name") != "Renamed" {
+	if ns.GetString("encryption_key") != wrapped || ns.GetInt("limit_cpu") != 4 {
 		t.Fatal("saving a namespace changed its key")
 	}
 }

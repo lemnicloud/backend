@@ -41,7 +41,7 @@ type ModelTier struct {
 }
 
 type ModelRuntime struct {
-	RPC         string `json:"rpc,omitempty"`
+	RPC         bool   `json:"rpc,omitempty"`
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Slug        string `json:"slug"`
@@ -72,8 +72,8 @@ type ModelRuntime struct {
 	// Smallest tier a service on this runtime may use. Zero means no minimum.
 	MinCPU      float64 `json:"min_cpu,omitempty"`
 	MinMemoryMB int     `json:"min_memory_mb,omitempty"`
-	// The program a console shell runs. Empty means the runtime has no shell.
-	Shell string `json:"shell,omitempty"`
+	// Whether the runtime offers a console shell.
+	Shell bool `json:"shell,omitempty"`
 	// Where an application keeps its data, relative to /srv. Empty means the user chooses.
 	RequiredMountPath string `json:"required_mount_path,omitempty"`
 	// A link to the runtime's own documentation of its environment variables.
@@ -109,8 +109,8 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	if requirements, err := parseRuntimeRequirements(r.GetString("requirements")); err == nil && requirementActive(requirements) {
 		mr.Requirements = requirements
 	}
-	mr.RPC = r.GetString("rpc")
-	mr.Shell = strings.TrimSpace(r.GetString("shell"))
+	mr.RPC = r.GetString("rpc") != ""
+	mr.Shell = strings.TrimSpace(r.GetString("shell")) != ""
 	mr.EnvReference = r.GetString("env_reference")
 	if r.GetBool("application") {
 		mr.RequiredMountPath = strings.TrimSpace(r.GetString("required_mount_path"))

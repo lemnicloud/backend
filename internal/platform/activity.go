@@ -74,7 +74,7 @@ func writeActivity(app core.App, event activityEvent) error {
 	})
 }
 
-var activityFields = strings.Fields("credits limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb limit_build_seconds limit_build_mb mount_path name display_name avatar run_as kind type tier cell_count desired_state network service path size_mb s3 public runtime stay_current repo_url ref root_dir build_script entrypoint port additional_ports target_port edge_configs compiled target_binary source_filename source_code git_secret role user enabled expression timezone config verification_method redirect_url certificate")
+var activityFields = strings.Fields("credits limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb limit_build_seconds limit_build_mb mount_path name avatar run_as kind type tier cell_count desired_state network service path size_mb s3 public runtime stay_current repo_url ref root_dir build_script entrypoint port additional_ports target_port edge_configs compiled target_binary source_filename source_code git_secret role user enabled expression timezone config verification_method redirect_url certificate")
 var activityValueFields = strings.Fields("credits limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb limit_build_seconds limit_build_mb mount_path tier cell_count desired_state network service path size_mb s3 public runtime stay_current type compiled role user run_as enabled expression timezone")
 
 func activityState(r *core.Record) map[string]any {
@@ -180,6 +180,9 @@ func (p *Platform) bindActivity() {
 				if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
 					return e.NotFoundError("Service not found.", nil)
 				}
+			}
+			if err := requireServicePortAdmin(e); err != nil {
+				return err
 			}
 			if !e.Record.IsNew() {
 				current, err := e.App.FindRecordById("services", e.Record.Id)

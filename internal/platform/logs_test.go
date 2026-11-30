@@ -47,15 +47,15 @@ func TestLogAccountIsAssignedOnce(t *testing.T) {
 	kept := first.GetInt("logs_account_id")
 	scenario := tests.ApiScenario{
 		Name: "an API update cannot change the log account", Method: http.MethodPatch,
-		URL: "/api/collections/namespaces/records/" + first.Id, Body: strings.NewReader(`{"display_name":"renamed","logs_account_id":999}`),
+		URL: "/api/collections/namespaces/records/" + first.Id, Body: strings.NewReader(`{"limit_cpu":4,"logs_account_id":999}`),
 		Headers: map[string]string{"Authorization": superuserToken(t, app)}, ExpectedStatus: http.StatusOK,
-		ExpectedContent:       []string{`"display_name":"renamed"`, `"logs_account_id":` + strconv.Itoa(kept)},
+		ExpectedContent:       []string{`"limit_cpu":4`, `"logs_account_id":` + strconv.Itoa(kept)},
 		DisableTestAppCleanup: true, TestAppFactory: func(testing.TB) *tests.TestApp { return app },
 	}
 	scenario.Test(t)
 	first, _ = app.FindRecordById("namespaces", first.Id)
-	if first.GetInt("logs_account_id") != kept || first.GetString("display_name") != "renamed" {
-		t.Fatalf("account=%d name=%q", first.GetInt("logs_account_id"), first.GetString("display_name"))
+	if first.GetInt("logs_account_id") != kept || first.GetInt("limit_cpu") != 4 {
+		t.Fatalf("account=%d limit_cpu=%d", first.GetInt("logs_account_id"), first.GetInt("limit_cpu"))
 	}
 }
 

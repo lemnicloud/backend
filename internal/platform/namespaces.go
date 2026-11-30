@@ -377,7 +377,6 @@ func createPersonalNamespace(app core.App, user *core.Record) error {
 	}
 	ns := core.NewRecord(col)
 	ns.Set("slug", user.GetString("handle"))
-	ns.Set("display_name", user.GetString("handle"))
 	ns.Set("kind", "personal")
 	ns.Set("personal_for", user.Id)
 	if err := app.Save(ns); err != nil {

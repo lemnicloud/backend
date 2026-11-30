@@ -44,6 +44,37 @@ func additionalPortNumbers(r *core.Record) []int {
 	return ports
 }
 
+func defaultServicePort(app core.App, r *core.Record) int {
+	if runtime, err := app.FindRecordById("runtimes", r.GetString("runtime")); err == nil && runtime.GetBool("application") {
+		return runtime.GetInt("default_port")
+	}
+	if r.GetString("type") == "web" {
+		return 3000
+	}
+	return 0
+}
+
+func requireServicePortAdmin(e *core.RecordRequestEvent) error {
+	r := e.Record
+	port := r.GetInt("port")
+	ports := additionalPorts(r)
+	changed := false
+	if r.IsNew() {
+		changed = len(ports) > 0 || (port != 0 && port != defaultServicePort(e.App, r))
+	} else {
+		before := r.Original()
+		changed = port != before.GetInt("port") || !slices.Equal(ports, additionalPorts(before))
+	}
+	if !changed || e.HasSuperuserAuth() {
+		return nil
+	}
+	ns, err := e.App.FindRecordById("namespaces", r.GetString("namespace"))
+	if err != nil || e.Auth == nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "admins") {
+		return e.ForbiddenError("Only namespace administrators can configure service ports.", nil)
+	}
+	return nil
+}
+
 func validateServicePorts(app core.App, r *core.Record) error {
 	fail := func(field, msg string) error {
 		return validation.Errors{field: validation.NewError("validation_ports", msg)}
