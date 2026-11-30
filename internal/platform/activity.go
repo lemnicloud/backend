@@ -115,6 +115,12 @@ func activityLabel(r *core.Record) string {
 	return r.Id
 }
 func activityUser(e *core.RequestEvent, event *activityEvent) {
+	if keyID, _ := e.Get(apiKeyActorID).(string); keyID != "" {
+		event.ActorKind = "api_key"
+		event.ActorID = keyID
+		event.ActorLabel = "API key (@" + e.Auth.GetString("handle") + ")"
+		return
+	}
 	event.ActorKind = "user"
 	if e.HasSuperuserAuth() || isNamespaceSuperadmin(e.Auth) {
 		event.ActorKind = "operator"

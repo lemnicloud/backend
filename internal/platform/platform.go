@@ -129,6 +129,7 @@ func Register(app core.App) *Platform {
 		p.bindSecretRoutes(se)
 		p.bindWebhookRoutes(se)
 		p.bindCaptcha(se)
+		bindAPIKeys(se)
 		se.Router.GET("/api/services/{id}/traffic-configs", p.serviceTrafficConfigs).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/deploy", requireApproved(p.deploy)).Bind(apis.RequireAuth("users"))
 		se.Router.POST("/api/services/{id}/branches", requireApproved(p.createBranch)).Bind(apis.RequireAuth("users"), apis.BodyLimit(1<<20))
