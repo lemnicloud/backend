@@ -53,14 +53,20 @@ func main() {
 			se.Router.GET("/app/{path...}", func(e *core.RequestEvent) error {
 				return serveConsoleOrFile(e, consoleDir, files)
 			})
-			se.Router.GET("/app", func(e *core.RequestEvent) error { return e.Redirect(http.StatusFound, "/app/") })
+			se.Router.GET("/app", func(e *core.RequestEvent) error {
+				return e.Redirect(http.StatusMovedPermanently, "/app/")
+			})
 			se.Router.GET("/{$}", func(e *core.RequestEvent) error {
 				return serveLanding(e, consoleDir)
 			})
-			// Served from the console build at the site root, not under /app, so social previews can fetch it.
-			se.Router.GET("/social-card.png", func(e *core.RequestEvent) error {
-				return serveConsoleStaticFile(e, consoleDir, "social-card.png")
-			})
+			// Served from the console build at the site root, not under /app, so crawlers and
+			// social previews can fetch them without following the disallowed /app/ tree.
+			for _, name := range []string{"social-card.png", "favicon.svg", "favicon.ico", "apple-touch-icon.png"} {
+				rootFile := name
+				se.Router.GET("/"+rootFile, func(e *core.RequestEvent) error {
+					return serveConsoleStaticFile(e, consoleDir, rootFile)
+				})
+			}
 			bindLegalPages(se.Router, consoleDir)
 			// Leave API and admin misses as PocketBase errors; website misses get HTML.
 			se.Router.GET("/{path...}", func(e *core.RequestEvent) error {
