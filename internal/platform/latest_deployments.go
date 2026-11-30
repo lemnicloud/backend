@@ -8,7 +8,7 @@ import (
 // latestDeployments is a summary, not deployment history: one row per service.
 func (p *Platform) latestDeployments(e *core.RequestEvent) error {
 	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
 	sourceOnly := e.Request.URL.Query().Get("source_only") == "true"

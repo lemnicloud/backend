@@ -60,13 +60,19 @@ func nextScheduledRun(job *core.Record, after time.Time) (time.Time, error) {
 	}
 	return next.UTC(), nil
 }
+
+// scheduledPrincipal is who a schedule runs as: the user or API key that last saved it.
+func scheduledPrincipal(app core.App, job *core.Record) (*core.Record, error) {
+	return actingPrincipal(app, job.GetString("run_as"), job.GetString("run_as_key"))
+}
+
 func scheduledActor(app core.App, job *core.Record) error {
-	actor, err := app.FindRecordById("users", job.GetString("run_as"))
-	if err != nil || !actor.GetBool("approved") {
-		return apis.NewForbiddenError("The schedule’s execution account is unavailable or disabled. Save the schedule with an approved account to resume it.", nil)
+	actor, err := scheduledPrincipal(app, job)
+	if err != nil || !principalActive(app, actor) {
+		return apis.NewForbiddenError("The schedule’s execution account or API key is unavailable or disabled. Save the schedule with an approved account or an active key to resume it.", nil)
 	}
 	ns, err := app.FindRecordById("namespaces", job.GetString("namespace"))
-	if err != nil || !hasNamespaceAccess(app, ns, actor.Id, "writers") {
+	if err != nil || !canAccess(app, actor, ns, "writers") {
 		return apis.NewForbiddenError("The schedule’s execution account no longer has write access. Save the schedule as a namespace writer to resume it.", nil)
 	}
 	return nil
@@ -151,6 +157,9 @@ func (p *Platform) tickScheduledJobs(now time.Time) error {
 			if err = scheduledActor(tx, current); err != nil {
 				return nil
 			} // Never delete on a revoked account's authority.
+			if actor, err := scheduledPrincipal(tx, current); err != nil || (isAPIKey(actor) && !levelCovers(actor.GetString("level"), levelDelete)) {
+				return nil
+			} // A key deletes old snapshots only with the Delete level.
 			return handler.Maintain(tx, current)
 		})
 		if err != nil {
@@ -209,11 +218,11 @@ func (p *Platform) pollScheduledRun(id string, now time.Time) error {
 }
 
 // A due slot and its effect are committed together. Missed intervals coalesce into one run.
-func (p *Platform) dispatchScheduledJob(id string, now time.Time, manual bool, requester ...string) (*core.Record, error) {
+func (p *Platform) dispatchScheduledJob(id string, now time.Time, manual bool, requester ...*core.Record) (*core.Record, error) {
 	return p.dispatchScheduledJobWithApp(p.app, id, now, manual, requester...)
 }
 
-func (p *Platform) dispatchScheduledJobWithApp(app core.App, id string, now time.Time, manual bool, requester ...string) (*core.Record, error) {
+func (p *Platform) dispatchScheduledJobWithApp(app core.App, id string, now time.Time, manual bool, requester ...*core.Record) (*core.Record, error) {
 	if p.scheduledStopped.Load() {
 		return nil, apis.NewApiError(503, "The scheduler is shutting down.", nil)
 	}

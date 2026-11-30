@@ -161,7 +161,7 @@ func (p *Platform) info(e *core.RequestEvent) error {
 	return e.JSON(200, map[string]any{
 		"services_domain":       configString(e.App, "services.domain"),
 		"storage_domain":        configString(e.App, "storage.domain"),
-		"namespace_creation":    userMayCreateNamespaces(e.App, e.Auth),
+		"namespace_creation":    isUser(e.Auth) && userMayCreateNamespaces(e.App, e.Auth),
 		"monitoring_url":        configString(e.App, "monitoring.public_url"),
 		"file_upload_chunk_mb":  fileUploadChunkMB(e.App),
 		"stay_current_required": stayCurrentRequired(e.App),

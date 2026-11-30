@@ -28,12 +28,12 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "writers") {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	var req deployRequest
 	_ = e.BindBody(&req)
-	deployment, err := startDeploy(e.App, svc, deployOptions{Ref: req.Ref, CreatedBy: e.Auth.Id})
+	deployment, err := startDeploy(e.App, svc, deployOptions{Ref: req.Ref, CreatedBy: principalUserID(e.Auth)})
 	var unmet *unmetEnvError
 	switch {
 	case errors.As(err, &unmet):

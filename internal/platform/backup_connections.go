@@ -76,10 +76,12 @@ type driveAuthorizations struct {
 }
 
 func (p *Platform) bindBackupConnections(se *core.ServeEvent) {
-	se.Router.GET("/api/namespaces/{id}/backup-connections", p.listBackupConnections).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/namespaces/{id}/backup-connections/google-drive", requireApproved(p.startGoogleBackupConnection)).Bind(apis.RequireAuth("users"), apis.BodyLimit(4096))
-	se.Router.POST("/api/backup-connections/google-drive/complete", requireApproved(p.completeGoogleBackupConnection)).Bind(apis.RequireAuth("users"), apis.BodyLimit(16384))
-	se.Router.DELETE("/api/namespaces/{id}/backup-connections/{connection}", requireApproved(p.deleteBackupConnection)).Bind(apis.RequireAuth("users"))
+	r := newRoutes(se)
+	r.GET("/api/namespaces/{id}/backup-connections", p.listBackupConnections, readAccess(namespacePath("id")))
+	// Connecting Google Drive is a browser sign-in.
+	r.POST("/api/namespaces/{id}/backup-connections/google-drive", requireApproved(p.startGoogleBackupConnection), userOnly()).Bind(apis.BodyLimit(4096))
+	r.POST("/api/backup-connections/google-drive/complete", requireApproved(p.completeGoogleBackupConnection), userOnly()).Bind(apis.BodyLimit(16384))
+	r.DELETE("/api/namespaces/{id}/backup-connections/{connection}", requireApproved(p.deleteBackupConnection), deleteAccess(namespacePath("id")))
 }
 func backupConnectionView(r *core.Record) map[string]any {
 	return map[string]any{"id": r.Id, "name": r.GetString("name"), "provider": r.GetString("provider"), "folder_id": r.GetString("folder_id")}
@@ -164,7 +166,7 @@ func (p *Platform) completeGoogleBackupConnection(e *core.RequestEvent) (result 
 	if !ok || pending.user != e.Auth.Id || time.Now().After(pending.expires) {
 		return e.BadRequestError("This connection request expired. Connect Google Drive again.", nil)
 	}
-	if err := scheduledNamespaceAccess(e.App, pending.namespace, e.Auth.Id, true); err != nil {
+	if err := scheduledNamespaceAccess(e.App, pending.namespace, e.Auth, true); err != nil {
 		return err
 	}
 	event := activityEvent{Namespace: pending.namespace, Action: activityExplicitActions["POST backup-connections/google-drive/complete"], ResourceType: "namespace", ResourceID: pending.namespace}
@@ -193,7 +195,7 @@ func (p *Platform) completeGoogleBackupConnection(e *core.RequestEvent) (result 
 	}
 	var saved *core.Record
 	err = e.App.RunInTransaction(func(tx core.App) error {
-		if err := scheduledNamespaceAccess(tx, pending.namespace, e.Auth.Id, true); err != nil {
+		if err := scheduledNamespaceAccess(tx, pending.namespace, e.Auth, true); err != nil {
 			return err
 		}
 		c, err := tx.FindCollectionByNameOrId("backup_connections")
@@ -226,7 +228,7 @@ func (p *Platform) deleteBackupConnection(e *core.RequestEvent) error {
 	}
 	var event *activityEvent
 	err = e.App.RunInTransaction(func(tx core.App) error {
-		if err := scheduledNamespaceAccess(tx, ns.Id, e.Auth.Id, true); err != nil {
+		if err := scheduledNamespaceAccess(tx, ns.Id, e.Auth, true); err != nil {
 			return err
 		}
 		r, err := tx.FindRecordById("backup_connections", e.Request.PathValue("connection"))

@@ -160,7 +160,7 @@ func (p *Platform) monitoringDashboardURL(e *core.RequestEvent) error {
 		return e.ForbiddenError("You can't view this service.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "readers") {
 		return e.ForbiddenError("You can't view this service.", nil)
 	}
 
@@ -169,7 +169,7 @@ func (p *Platform) monitoringDashboardURL(e *core.RequestEvent) error {
 		return e.InternalServerError("Monitoring is unavailable. Try again later.", nil)
 	}
 	// Another visit may have just created the org.
-	if ns, err = e.App.FindRecordById("namespaces", ns.Id); err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
+	if ns, err = e.App.FindRecordById("namespaces", ns.Id); err != nil || !canAccess(e.App, e.Auth, ns, "readers") {
 		return e.ForbiddenError("You can't view this service.", nil)
 	}
 

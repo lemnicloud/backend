@@ -33,10 +33,11 @@ func fileUploadChunkMB(app core.App) int {
 }
 
 func (p *Platform) bindVolumeUploads(se *core.ServeEvent) {
-	se.Router.POST("/api/volumes/{id}/files/uploads", requireApproved(p.volumeUploadStart)).Bind(apis.RequireAuth("users"), apis.BodyLimit(64<<10))
-	se.Router.PUT("/api/volumes/{id}/files/uploads/{upload}/parts/{number}", requireApproved(p.volumeUploadPart)).Bind(apis.RequireAuth("users"), apis.BodyLimit(0))
-	se.Router.POST("/api/volumes/{id}/files/uploads/{upload}/complete", requireApproved(p.volumeUploadComplete)).Bind(apis.RequireAuth("users"), apis.BodyLimit(4<<20))
-	se.Router.DELETE("/api/volumes/{id}/files/uploads/{upload}", requireApproved(p.volumeUploadAbort)).Bind(apis.RequireAuth("users"))
+	r := newRoutes(se)
+	r.POST("/api/volumes/{id}/files/uploads", requireApproved(p.volumeUploadStart), userOnly()).Bind(apis.BodyLimit(64 << 10))
+	r.PUT("/api/volumes/{id}/files/uploads/{upload}/parts/{number}", requireApproved(p.volumeUploadPart), userOnly()).Bind(apis.BodyLimit(0))
+	r.POST("/api/volumes/{id}/files/uploads/{upload}/complete", requireApproved(p.volumeUploadComplete), userOnly()).Bind(apis.BodyLimit(4 << 20))
+	r.DELETE("/api/volumes/{id}/files/uploads/{upload}", requireApproved(p.volumeUploadAbort), userOnly())
 }
 
 // volumeUploadStart begins a chunked upload to path and returns its upload_id. Without replace,

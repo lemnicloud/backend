@@ -22,15 +22,16 @@ type scheduledJobRequest struct {
 }
 
 func (p *Platform) bindScheduledJobRoutes(se *core.ServeEvent) {
-	se.Router.GET("/api/namespaces/{id}/scheduled-jobs", p.listScheduledJobs).Bind(apis.RequireAuth("users"))
-	se.Router.GET("/api/namespaces/{id}/scheduled-jobs/{job}", p.getScheduledJob).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/namespaces/{id}/scheduled-jobs", requireApproved(p.saveScheduledJob)).Bind(apis.RequireAuth("users"), apis.BodyLimit(32<<10))
-	se.Router.PUT("/api/namespaces/{id}/scheduled-jobs/{job}", requireApproved(p.saveScheduledJob)).Bind(apis.RequireAuth("users"), apis.BodyLimit(32<<10))
-	se.Router.DELETE("/api/namespaces/{id}/scheduled-jobs/{job}", requireApproved(p.deleteScheduledJob)).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/namespaces/{id}/scheduled-jobs/{job}/run", requireApproved(p.runScheduledJob)).Bind(apis.RequireAuth("users"))
-	se.Router.GET("/api/namespaces/{id}/scheduled-jobs/{job}/runs", p.listScheduledRuns).Bind(apis.RequireAuth("users"))
+	r, ns := newRoutes(se), namespacePath("id")
+	r.GET("/api/namespaces/{id}/scheduled-jobs", p.listScheduledJobs, readAccess(ns))
+	r.GET("/api/namespaces/{id}/scheduled-jobs/{job}", p.getScheduledJob, readAccess(ns))
+	r.POST("/api/namespaces/{id}/scheduled-jobs", requireApproved(p.saveScheduledJob), writeAccess(ns).logs("scheduled_job.created")).Bind(apis.BodyLimit(32 << 10))
+	r.PUT("/api/namespaces/{id}/scheduled-jobs/{job}", requireApproved(p.saveScheduledJob), writeAccess(ns).logs("scheduled_job.updated")).Bind(apis.BodyLimit(32 << 10))
+	r.DELETE("/api/namespaces/{id}/scheduled-jobs/{job}", requireApproved(p.deleteScheduledJob), deleteAccess(ns).logs("scheduled_job.deleted"))
+	r.POST("/api/namespaces/{id}/scheduled-jobs/{job}/run", requireApproved(p.runScheduledJob), writeAccess(ns).logs("scheduled_job.run_requested"))
+	r.GET("/api/namespaces/{id}/scheduled-jobs/{job}/runs", p.listScheduledRuns, readAccess(ns))
 }
-func scheduledNamespaceAccess(app core.App, ns, user string, write bool) error {
+func scheduledNamespaceAccess(app core.App, ns string, auth *core.Record, write bool) error {
 	namespace, err := app.FindRecordById("namespaces", ns)
 	if err != nil {
 		return apis.NewNotFoundError("Namespace not found.", nil)
@@ -39,14 +40,11 @@ func scheduledNamespaceAccess(app core.App, ns, user string, write bool) error {
 	if write {
 		field = "writers"
 	}
-	if !hasNamespaceAccess(app, namespace, user, field) {
+	if !canAccess(app, auth, namespace, field) {
 		return apis.NewNotFoundError("Namespace not found.", nil)
 	}
-	if write {
-		actor, err := app.FindRecordById("users", user)
-		if err != nil || !actor.GetBool("approved") {
-			return apis.NewForbiddenError("An approved account is required to manage schedules.", nil)
-		}
+	if write && !principalActive(app, auth) {
+		return apis.NewForbiddenError("An approved account is required to manage schedules.", nil)
 	}
 	return nil
 }
@@ -59,7 +57,7 @@ func scheduledJobInNamespace(app core.App, namespace, id string) (*core.Record, 
 }
 func (p *Platform) listScheduledJobs(e *core.RequestEvent) error {
 	ns := e.Request.PathValue("id")
-	if err := scheduledNamespaceAccess(e.App, ns, e.Auth.Id, false); err != nil {
+	if err := scheduledNamespaceAccess(e.App, ns, e.Auth, false); err != nil {
 		return err
 	}
 	jobs, err := e.App.FindRecordsByFilter("scheduled_jobs", "namespace = {:ns}", "created,id", 0, 0, dbx.Params{"ns": ns})
@@ -80,7 +78,7 @@ func (p *Platform) saveScheduledJob(e *core.RequestEvent) error {
 	now := time.Now().UTC()
 	err := e.App.RunInTransaction(func(tx core.App) error {
 		ns := e.Request.PathValue("id")
-		if err := scheduledNamespaceAccess(tx, ns, e.Auth.Id, true); err != nil {
+		if err := scheduledNamespaceAccess(tx, ns, e.Auth, true); err != nil {
 			return err
 		}
 		id := e.Request.PathValue("job")
@@ -116,7 +114,9 @@ func (p *Platform) saveScheduledJob(e *core.RequestEvent) error {
 		}
 		saved.Set("timezone", timezone)
 		saved.Set("enabled", body.Enabled)
-		saved.Set("run_as", e.Auth.Id)
+		user, key := principalRefs(e.Auth)
+		saved.Set("run_as", user)
+		saved.Set("run_as_key", key)
 		if len(body.Config) == 0 {
 			body.Config = json.RawMessage(`{}`)
 		}
@@ -148,7 +148,7 @@ func (p *Platform) saveScheduledJob(e *core.RequestEvent) error {
 func (p *Platform) deleteScheduledJob(e *core.RequestEvent) error {
 	err := e.App.RunInTransaction(func(tx core.App) error {
 		ns := e.Request.PathValue("id")
-		if err := scheduledNamespaceAccess(tx, ns, e.Auth.Id, true); err != nil {
+		if err := scheduledNamespaceAccess(tx, ns, e.Auth, true); err != nil {
 			return err
 		}
 		job, err := scheduledJobInNamespace(tx, ns, e.Request.PathValue("job"))
@@ -164,7 +164,7 @@ func (p *Platform) deleteScheduledJob(e *core.RequestEvent) error {
 }
 func (p *Platform) runScheduledJob(e *core.RequestEvent) error {
 	ns := e.Request.PathValue("id")
-	if err := scheduledNamespaceAccess(e.App, ns, e.Auth.Id, true); err != nil {
+	if err := scheduledNamespaceAccess(e.App, ns, e.Auth, true); err != nil {
 		return err
 	}
 	job, err := scheduledJobInNamespace(e.App, ns, e.Request.PathValue("job"))
@@ -172,7 +172,7 @@ func (p *Platform) runScheduledJob(e *core.RequestEvent) error {
 		return err
 	}
 	// Requester authorization is checked again in the dispatch transaction.
-	run, err := p.dispatchScheduledJobWithApp(e.App, job.Id, time.Now().UTC(), true, e.Auth.Id)
+	run, err := p.dispatchScheduledJobWithApp(e.App, job.Id, time.Now().UTC(), true, e.Auth)
 	if err != nil {
 		return err
 	}
@@ -180,7 +180,7 @@ func (p *Platform) runScheduledJob(e *core.RequestEvent) error {
 }
 func (p *Platform) listScheduledRuns(e *core.RequestEvent) error {
 	ns := e.Request.PathValue("id")
-	if err := scheduledNamespaceAccess(e.App, ns, e.Auth.Id, false); err != nil {
+	if err := scheduledNamespaceAccess(e.App, ns, e.Auth, false); err != nil {
 		return err
 	}
 	job, err := scheduledJobInNamespace(e.App, ns, e.Request.PathValue("job"))
@@ -223,7 +223,7 @@ func (p *Platform) listScheduledRuns(e *core.RequestEvent) error {
 
 func (p *Platform) getScheduledJob(e *core.RequestEvent) error {
 	ns := e.Request.PathValue("id")
-	if err := scheduledNamespaceAccess(e.App, ns, e.Auth.Id, false); err != nil {
+	if err := scheduledNamespaceAccess(e.App, ns, e.Auth, false); err != nil {
 		return err
 	}
 	job, err := scheduledJobInNamespace(e.App, ns, e.Request.PathValue("job"))

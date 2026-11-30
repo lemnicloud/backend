@@ -116,6 +116,9 @@ func (p *Platform) bindNamespaces() {
 			}
 			return e.Next()
 		}
+		if !isUser(e.Auth) {
+			return e.ForbiddenError("API keys cannot create namespaces.", nil)
+		}
 		if !userMayCreateNamespaces(e.App, e.Auth) {
 			return e.ForbiddenError("Creating namespaces is turned off. Contact your administrator.", nil)
 		}
@@ -282,7 +285,7 @@ type namespaceMemberView struct {
 // namespace. The users collection stays private, so a membership expand cannot load another account.
 func (p *Platform) listNamespaceMembers(e *core.RequestEvent) error {
 	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
 	members, err := e.App.FindAllRecords("namespace_members", dbx.HashExp{"namespace": ns.Id})
@@ -315,14 +318,15 @@ func (p *Platform) listNamespaceMembers(e *core.RequestEvent) error {
 // records API, where the collection rules and request hooks enforce the same role boundaries.
 func (p *Platform) addNamespaceMember(e *core.RequestEvent) error {
 	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
 	if ns.GetString("kind") != "shared" {
 		return e.BadRequestError("Members can only be added to a shared namespace.", nil)
 	}
 	isOwner := isNamespaceSuperadmin(e.Auth) || isRole(e.App, ns.Id, e.Auth.Id, "owner")
-	if !isOwner && !isRole(e.App, ns.Id, e.Auth.Id, "admin") {
+	// A key with Write can manage members as an admin can, but never ownership.
+	if !isOwner && !isRole(e.App, ns.Id, e.Auth.Id, "admin") && !(isAPIKey(e.Auth) && canAccess(e.App, e.Auth, ns, "admins")) {
 		return e.ForbiddenError("Only an owner or admin can manage members.", nil)
 	}
 

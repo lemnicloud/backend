@@ -1,0 +1,160 @@
+package platform
+
+import (
+	"bufio"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Routes are registered only through apiRoutes, so each one declares its access.
+func TestRoutesAreRegisteredWithAccess(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := regexp.MustCompile(`\bRouter\.(GET|POST|PUT|PATCH|DELETE|HEAD|SEARCH|Any|Route|Group)\(`)
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") || file == "access.go" {
+			continue
+		}
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(src), "\n") {
+			if direct.MatchString(line) {
+				t.Errorf("%s:%d registers a route without an access declaration; use newRoutes", file, i+1)
+			}
+		}
+	}
+}
+
+// Every collection is either declared for API keys or closed to them.
+func TestCollectionsDeclareKeyAccess(t *testing.T) {
+	app := newApp(t)
+	collections, err := app.FindAllCollections()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range collections {
+		_, declared := collectionPolicies[c.Name]
+		closed := slices.Contains(keyClosedCollections, c.Name)
+		if declared == closed {
+			t.Errorf("collection %s must be in exactly one of collectionPolicies and keyClosedCollections", c.Name)
+		}
+	}
+	for _, name := range append(slices.Collect(maps.Keys(collectionPolicies)), keyClosedCollections...) {
+		if _, err := app.FindCollectionByNameOrId(name); err != nil {
+			t.Errorf("a key access list names a missing collection %s", name)
+		}
+	}
+}
+
+var pathParam = regexp.MustCompile(`\{[a-z_]+\}`)
+
+// A key below a route's level is refused before the handler runs, and routes that don't
+// accept keys refuse every key.
+func TestRouteLevelsRefuseLowerKeys(t *testing.T) {
+	app := newApp(t)
+	svc, _, _ := deployFixture(t, app, 1)
+	session := userToken(t, app, "erin")
+	keys := map[string]createdAPIKey{}
+	for _, level := range accessLevels {
+		keys[level] = issueKey(t, app, session, svc.GetString("namespace"), level)
+	}
+	patterns := routePatterns()
+	if len(patterns) < 60 {
+		t.Fatalf("only %d routes registered", len(patterns))
+	}
+	for _, pattern := range patterns {
+		a, _ := routePolicy(pattern)
+		method, path, _ := strings.Cut(pattern, " ")
+		path = pathParam.ReplaceAllString(path, "abcdefghijklmno")
+		switch a.kind {
+		case accessKeyed:
+			for _, level := range accessLevels {
+				if !levelCovers(level, a.level) {
+					activityCall(t, app, keys[level].Token, method, path, "{}", 403)
+				}
+			}
+		case accessUserOnly, accessPublic:
+			activityCall(t, app, keys[levelDelete].Token, method, path, "{}", 403)
+		default:
+			t.Errorf("%s has no access declaration", pattern)
+		}
+	}
+}
+
+// The API reference documents each key-accessible operation at its declared level.
+func TestAPIReferenceMatchesRouteLevels(t *testing.T) {
+	spec, err := os.Open("../../../frontend/api-reference/openapi.yaml")
+	if err != nil {
+		t.Skip("frontend repository not checked out beside the backend")
+	}
+	defer spec.Close()
+	app := newApp(t)
+	svc, _, _ := deployFixture(t, app, 1)
+	activityCall(t, app, userToken(t, app, "erin"), "GET", "/api/namespaces/"+svc.GetString("namespace")+"/usage", "", 200)
+
+	documented := map[string]string{}
+	path, method := "", ""
+	scanner := bufio.NewScanner(spec)
+	for scanner.Scan() {
+		line := scanner.Text()
+		switch {
+		case strings.HasPrefix(line, "  /") && strings.HasSuffix(line, ":"):
+			path, method = strings.TrimSuffix(strings.TrimSpace(line), ":"), ""
+		case path != "" && len(line) > 4 && line[:4] == "    " && line[4] != ' ' && strings.HasSuffix(line, ":"):
+			method = strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(line), ":"))
+		case strings.HasPrefix(line, "components:"):
+			path = ""
+		case path != "" && method != "" && strings.Contains(line, "x-access-level:"):
+			documented[method+" "+path] = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(documented) == 0 {
+		t.Fatal("the API reference documents no x-access-level values")
+	}
+	recordOp := regexp.MustCompile(`^(GET|POST|PATCH|DELETE) /api/collections/([a-z_]+)/records(/\{id\})?$`)
+	for op, level := range documented {
+		if m := recordOp.FindStringSubmatch(op); m != nil {
+			policy, ok := collectionPolicies[m[2]]
+			want, allowed := levelRead, ok && policy.read
+			switch {
+			case m[1] == "POST":
+				want, allowed = levelWrite, ok && policy.create != nil
+			case m[1] == "PATCH":
+				want, allowed = levelWrite, ok && policy.update != nil
+			case m[1] == "DELETE":
+				want, allowed = levelDelete, ok && policy.delete
+			}
+			if !allowed || level != want {
+				t.Errorf("%s is documented at %s; the collection declaration allows %v at %s", op, level, allowed, want)
+			}
+			continue
+		}
+		a, ok := routePolicy(op)
+		if !ok || a.kind != accessKeyed {
+			t.Errorf("%s is documented for API keys but does not accept them", op)
+			continue
+		}
+		if a.level != level {
+			t.Errorf("%s is documented at %s but declared at %s", op, level, a.level)
+		}
+	}
+	for _, pattern := range routePatterns() {
+		if a, _ := routePolicy(pattern); a.kind == accessKeyed {
+			if _, ok := documented[pattern]; !ok {
+				t.Errorf("%s accepts API keys but is missing from the API reference", pattern)
+			}
+		}
+	}
+}

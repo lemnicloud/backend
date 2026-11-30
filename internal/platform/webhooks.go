@@ -54,15 +54,16 @@ var commitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func (p *Platform) bindWebhookRoutes(se *core.ServeEvent) {
 	// The delivery handler validates webhook signatures and bearer secrets itself.
-	se.Router.POST("/api/webhooks/{id}", p.receiveWebhook).
+	r, svc := newRoutes(se), servicePath("id")
+	r.POST("/api/webhooks/{id}", p.receiveWebhook, publicAccess()).
 		Unbind(apis.DefaultRejectUnknownTokenMiddlewareId).
 		Bind(apis.BodyLimit(maxWebhookBody))
-	se.Router.GET("/api/services/{id}/webhooks", p.listWebhooks).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/services/{id}/webhooks", requireApproved(p.createWebhook)).Bind(apis.RequireAuth("users"))
-	se.Router.PATCH("/api/services/{id}/webhooks/{webhook}", requireApproved(p.updateWebhook)).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/services/{id}/webhooks/{webhook}/rotate", requireApproved(p.rotateWebhook)).Bind(apis.RequireAuth("users"))
-	se.Router.DELETE("/api/services/{id}/webhooks/{webhook}", requireApproved(p.deleteWebhook)).Bind(apis.RequireAuth("users"))
-	se.Router.GET("/api/services/{id}/webhooks/{webhook}/deliveries", p.listWebhookDeliveries).Bind(apis.RequireAuth("users"))
+	r.GET("/api/services/{id}/webhooks", p.listWebhooks, readAccess(svc))
+	r.POST("/api/services/{id}/webhooks", requireApproved(p.createWebhook), writeAccess(svc).logs("webhook.created"))
+	r.PATCH("/api/services/{id}/webhooks/{webhook}", requireApproved(p.updateWebhook), writeAccess(svc).logs("webhook.updated"))
+	r.POST("/api/services/{id}/webhooks/{webhook}/rotate", requireApproved(p.rotateWebhook), writeAccess(svc).logs("webhook.rotated"))
+	r.DELETE("/api/services/{id}/webhooks/{webhook}", requireApproved(p.deleteWebhook), deleteAccess(svc).logs("webhook.deleted"))
+	r.GET("/api/services/{id}/webhooks/{webhook}/deliveries", p.listWebhookDeliveries, readAccess(svc))
 }
 
 func (p *Platform) bindWebhooks() {
@@ -82,7 +83,7 @@ func webhookService(e *core.RequestEvent, role string) (*core.Record, error) {
 		return nil, apis.NewNotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || e.Auth == nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, role) {
+	if err != nil || e.Auth == nil || !canAccess(e.App, e.Auth, ns, role) {
 		return nil, apis.NewNotFoundError("Service not found.", nil)
 	}
 	return svc, nil
@@ -195,7 +196,9 @@ func (p *Platform) createWebhook(e *core.RequestEvent) error {
 	hook.Set("id", core.GenerateDefaultRandomId())
 	hook.Set("service", svc.Id)
 	hook.Set("namespace", svc.GetString("namespace"))
-	hook.Set("created_by", e.Auth.Id)
+	user, key := principalRefs(e.Auth)
+	hook.Set("created_by", user)
+	hook.Set("created_by_key", key)
 	if err := applyWebhookBody(hook, body); err != nil {
 		return e.BadRequestError(err.Error(), nil)
 	}
@@ -375,6 +378,13 @@ func tooManyWebhooks(e *core.RequestEvent, wait time.Duration) error {
 // webhookCreatorProblem says why the webhook's creator can't deploy any more: their account
 // was disabled, or they lost write access to the namespace. Scheduled jobs check the same.
 func webhookCreatorProblem(app core.App, hook, svc *core.Record) string {
+	if keyID := hook.GetString("created_by_key"); keyID != "" {
+		key, err := app.FindRecordById(apiKeysCollection, keyID)
+		if err != nil || !principalActive(app, key) || !canAccessID(app, key, svc.GetString("namespace"), "writers") {
+			return "The API key that created this webhook was revoked or can no longer deploy. Create the webhook again."
+		}
+		return ""
+	}
 	creator := hook.GetString("created_by")
 	if creator != "" {
 		if _, err := app.FindRecordById(core.CollectionNameSuperusers, creator); err == nil {

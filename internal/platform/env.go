@@ -86,7 +86,7 @@ func (p *Platform) getEnv(e *core.RequestEvent) error {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "readers") {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	rows, values, err := envValues(e.App, svc)
@@ -114,7 +114,7 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "writers") {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	var req putEnvRequest
@@ -254,7 +254,7 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 		return e.JSON(200, map[string]any{"changed": true})
 	}
 
-	dep, err := envRelease(e.App, svc.Id, e.Auth.Id, changed)
+	dep, err := envRelease(e.App, svc.Id, principalUserID(e.Auth), changed)
 	if err != nil {
 		return err
 	}

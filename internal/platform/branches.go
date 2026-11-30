@@ -294,7 +294,7 @@ func (p *Platform) resetRepository(e *core.RequestEvent) error {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "writers") {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	root := familyRoot(e.App, svc)
@@ -375,7 +375,7 @@ func (p *Platform) clearBuildCache(e *core.RequestEvent) error {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "writers") {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	root := familyRoot(e.App, svc)
@@ -393,7 +393,7 @@ func (p *Platform) createBranch(e *core.RequestEvent) error {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", parent.GetString("namespace"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "writers") {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	var req branchRequest
@@ -476,7 +476,7 @@ func (p *Platform) createBranch(e *core.RequestEvent) error {
 			return e.NotFoundError("Service not found.", nil)
 		}
 		ns, err := e.App.FindRecordById("namespaces", current.GetString("namespace"))
-		if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+		if err != nil || !canAccess(e.App, e.Auth, ns, "writers") {
 			return e.NotFoundError("Service not found.", nil)
 		}
 		if !reflect.DeepEqual(current.FieldsData(), parent.FieldsData()) {
@@ -530,7 +530,7 @@ func (p *Platform) createBranch(e *core.RequestEvent) error {
 		}
 
 		out := map[string]any{"service": branch}
-		dep, err := startDeploy(e.App, branch, deployOptions{CreatedBy: e.Auth.Id})
+		dep, err := startDeploy(e.App, branch, deployOptions{CreatedBy: principalUserID(e.Auth)})
 		if err != nil {
 			// The branch exists either way; its page says why it isn't deploying.
 			out["deploy_error"] = deployErrorMessage(err)

@@ -277,3 +277,13 @@ func StorageSessionKey(dataDir string) ([]byte, error) {
 	}
 	return hkdf.Key(sha256.New, key, nil, "angelcloud/storage-session/v1", 32)
 }
+
+// APIKeyHashKey derives the key that digests namespace API key tokens. A copied database
+// without the platform key can't check or forge a token.
+func APIKeyHashKey(dataDir string) ([]byte, error) {
+	key, err := read(Location(dataDir))
+	if err != nil {
+		return nil, err
+	}
+	return hkdf.Key(sha256.New, key, nil, "angelcloud/api-key/v1", 32)
+}

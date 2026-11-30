@@ -69,7 +69,7 @@ func requireServicePortAdmin(e *core.RecordRequestEvent) error {
 		return nil
 	}
 	ns, err := e.App.FindRecordById("namespaces", r.GetString("namespace"))
-	if err != nil || e.Auth == nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "admins") {
+	if err != nil || e.Auth == nil || !canAccess(e.App, e.Auth, ns, "admins") {
 		return e.ForbiddenError("Only namespace administrators can configure service ports.", nil)
 	}
 	return nil

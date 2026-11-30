@@ -6,11 +6,13 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"angelcloud/backend/internal/platformkey"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
@@ -19,103 +21,141 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/security"
 )
 
+// API keys are namespace credentials. A key holds one access level and acts as itself:
+// it has no user and no role. Owners and admins manage a namespace's keys on its Secrets
+// page. A request with a key is checked against the route's or collection's declaration
+// before it runs; see access.go and collection_access.go.
+
 const apiKeyPrefix = "ac_key_"
-const apiKeyActorID = "apiKeyActorID"
-const apiKeyNamespace = "apiKeyNamespace"
 
-// Each permission includes the ones before it.
-var apiKeyPermissions = []string{"read", "deploy", "write", "delete"}
-
-func managesResources(permission string) bool {
-	return permission == "write" || permission == "delete"
-}
+// Last-use times are written at most this often per key.
+const apiKeyUseInterval = time.Minute
 
 type apiKeyInfo struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Namespace  string `json:"namespace"`
-	Permission string `json:"permission"`
+	Level      string `json:"level"`
+	Preview    string `json:"preview,omitempty"`
+	CreatedBy  string `json:"created_by,omitempty"`
 	Created    string `json:"created"`
-	Preview    string `json:"preview"`
+	LastUsedAt string `json:"last_used_at,omitempty"`
 }
 
 func apiKeyMetadata(key *core.Record) apiKeyInfo {
-	return apiKeyInfo{
-		ID: key.Id, Name: key.GetString("name"), Namespace: key.GetString("namespace"),
-		Permission: key.GetString("permission"), Created: key.GetString("created"),
-		Preview: apiKeyPrefix + key.Id[:min(5, len(key.Id))] + "…" + key.GetString("suffix"),
+	info := apiKeyInfo{
+		ID: key.Id, Name: key.GetString("name"), Namespace: key.GetString("namespace"), Level: key.GetString("level"),
+		CreatedBy: key.GetString("created_by"), Created: key.GetString("created"), LastUsedAt: key.GetString("last_used_at"),
 	}
+	if suffix := key.GetString("suffix"); suffix != "" {
+		info.Preview = apiKeyPrefix + key.Id[:5] + "…" + suffix
+	}
+	return info
 }
 
-func bindAPIKeys(se *core.ServeEvent) {
+func (p *Platform) bindAPIKeys(se *core.ServeEvent) {
 	se.Router.Bind(&hook.Handler[*core.RequestEvent]{
-		Id: "personalAPIKey", Priority: apis.DefaultLoadAuthTokenMiddlewarePriority - 1, Func: authenticateAPIKey,
+		Id: "namespaceAPIKey", Priority: apis.DefaultLoadAuthTokenMiddlewarePriority - 1, Func: authenticateAPIKey,
 	})
-	keys := se.Router.Group("/api/account/keys").Bind(apis.RequireAuth("users"))
-	keys.GET("", listAPIKeys)
-	keys.POST("", requireApproved(createAPIKey)).Bind(apis.BodyLimit(4096))
-	keys.DELETE("/{key}", revokeAPIKey)
+	r := newRoutes(se)
+	r.GET("/api/namespaces/{id}/api-keys", listAPIKeys, userOnly())
+	r.POST("/api/namespaces/{id}/api-keys", requireApproved(createAPIKey), userOnly().logs("api_key.created")).Bind(apis.BodyLimit(4096))
+	r.PATCH("/api/namespaces/{id}/api-keys/{key}", requireApproved(updateAPIKey), userOnly().logs("api_key.updated")).Bind(apis.BodyLimit(4096))
+	r.DELETE("/api/namespaces/{id}/api-keys/{key}", requireApproved(revokeAPIKey), userOnly().logs("api_key.revoked"))
 }
 
-func bindAPIKeyRecordWrites(app core.App) {
-	guard := &hook.Handler[*core.RecordRequestEvent]{Priority: -100, Func: checkAPIKeyRecordWrite}
-	app.OnRecordCreateRequest(userWritableCollections...).Bind(guard)
-	app.OnRecordUpdateRequest(userWritableCollections...).Bind(guard)
+// keyNamespace is the namespace in the path, for a user who may manage its keys: an owner
+// or admin. Anyone else gets not found.
+func keyNamespace(e *core.RequestEvent) (*core.Record, error) {
+	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
+	if err != nil || !canAccess(e.App, e.Auth, ns, "admins") {
+		return nil, e.NotFoundError("Namespace not found.", nil)
+	}
+	return ns, nil
+}
+
+func namespaceKey(e *core.RequestEvent, ns *core.Record) (*core.Record, error) {
+	key, err := e.App.FindRecordById(apiKeysCollection, e.Request.PathValue("key"))
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && key.GetString("namespace") != ns.Id) {
+		return nil, e.NotFoundError("API key not found.", nil)
+	}
+	return key, err
 }
 
 func listAPIKeys(e *core.RequestEvent) error {
 	e.Response.Header().Set("Cache-Control", "no-store")
-	keys, err := e.App.FindRecordsByFilter("api_keys", "owner = {:owner}", "-created,-id", 0, 0, dbx.Params{"owner": e.Auth.Id})
+	ns, err := keyNamespace(e)
 	if err != nil {
-		return e.InternalServerError("Could not list API keys.", err)
+		return err
 	}
-	result := make([]apiKeyInfo, 0, len(keys))
+	keys, err := e.App.FindRecordsByFilter(apiKeysCollection, "namespace = {:ns}", "-created,-id", 0, 0, dbx.Params{"ns": ns.Id})
+	if err != nil {
+		return err
+	}
+	out := make([]apiKeyInfo, 0, len(keys))
 	for _, key := range keys {
-		result = append(result, apiKeyMetadata(key))
+		out = append(out, apiKeyMetadata(key))
 	}
-	return e.JSON(http.StatusOK, result)
+	return e.JSON(http.StatusOK, out)
 }
+
+type apiKeyBody struct {
+	Name  *string `json:"name"`
+	Level *string `json:"level"`
+}
+
+func applyAPIKeyBody(e *core.RequestEvent, key *core.Record, body apiKeyBody) error {
+	if body.Name != nil {
+		name := strings.TrimSpace(*body.Name)
+		if name == "" || utf8.RuneCountInString(name) > 64 || strings.ContainsFunc(name, isControl) {
+			return e.BadRequestError("Enter an API key name of 1 to 64 characters.", nil)
+		}
+		key.Set("name", name)
+	}
+	if body.Level != nil {
+		if !slices.Contains(accessLevels, *body.Level) {
+			return e.BadRequestError("Choose Read, Read + Write, or Read + Write + Delete access.", nil)
+		}
+		key.Set("level", *body.Level)
+	}
+	return nil
+}
+
+func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 
 func createAPIKey(e *core.RequestEvent) error {
 	e.Response.Header().Set("Cache-Control", "no-store")
-	var body struct {
-		Name       string `json:"name"`
-		Namespace  string `json:"namespace"`
-		Permission string `json:"permission"`
+	ns, err := keyNamespace(e)
+	if err != nil {
+		return err
 	}
-	if err := e.BindBody(&body); err != nil {
-		return e.BadRequestError("Invalid API key request.", nil)
+	var body apiKeyBody
+	if err := e.BindBody(&body); err != nil || body.Name == nil || body.Level == nil {
+		return e.BadRequestError("Name the API key and choose its access.", nil)
 	}
-	name := strings.TrimSpace(body.Name)
-	if name == "" || utf8.RuneCountInString(name) > 64 {
-		return e.BadRequestError("Enter an API key name of 1 to 64 characters.", nil)
+	collection, err := e.App.FindCachedCollectionByNameOrId(apiKeysCollection)
+	if err != nil {
+		return err
 	}
-	if !slices.Contains(apiKeyPermissions, body.Permission) {
-		return e.BadRequestError("Choose Read, Read + Write, Manage resources, or Manage and delete permission.", nil)
+	key := core.NewRecord(collection)
+	if err := applyAPIKeyBody(e, key, body); err != nil {
+		return err
 	}
-	ns, err := e.App.FindRecordById("namespaces", body.Namespace)
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
-		return e.NotFoundError("Namespace not found.", nil)
-	}
-	if body.Permission != "read" && !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
-		return e.ForbiddenError("Keys that deploy or change resources require write access to the namespace.", nil)
-	}
-	collection, err := e.App.FindCachedCollectionByNameOrId("api_keys")
+	hashKey, err := platformkey.APIKeyHashKey(e.App.DataDir())
 	if err != nil {
 		return e.InternalServerError("Could not create API key.", err)
 	}
-	key := core.NewRecord(collection)
 	key.Id = security.RandomStringWithAlphabet(core.DefaultIdLength, core.DefaultIdAlphabet)
 	secret := randomHex(32)
 	token := apiKeyPrefix + key.Id + "." + secret
-	key.Set("owner", e.Auth.Id)
 	key.Set("namespace", ns.Id)
-	key.Set("permission", body.Permission)
-	key.Set("name", name)
-	key.Set("token_hash", apiKeyHash(e.Auth, token))
+	key.Set("token_hash", apiKeyHash(hashKey, token))
 	key.Set("suffix", secret[len(secret)-4:])
+	key.Set("created_by", principalUserID(e.Auth))
+	// Auth records need a password. Nothing signs in with it: password auth is off.
+	key.SetPassword(randomHex(32))
 	if err := e.App.Save(key); err != nil {
-		return e.InternalServerError("Could not create API key.", err)
+		return err
 	}
 	return e.JSON(http.StatusCreated, struct {
 		apiKeyInfo
@@ -123,30 +163,67 @@ func createAPIKey(e *core.RequestEvent) error {
 	}{apiKeyMetadata(key), token})
 }
 
-func revokeAPIKey(e *core.RequestEvent) error {
-	key, err := e.App.FindRecordById("api_keys", e.Request.PathValue("key"), func(query *dbx.SelectQuery) error {
-		query.AndWhere(dbx.HashExp{"owner": e.Auth.Id})
-		return nil
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return e.NotFoundError("API key not found.", nil)
-	}
+func updateAPIKey(e *core.RequestEvent) error {
+	ns, err := keyNamespace(e)
 	if err != nil {
-		return e.InternalServerError("Could not load API key.", err)
+		return err
+	}
+	key, err := namespaceKey(e, ns)
+	if err != nil {
+		return err
+	}
+	var body apiKeyBody
+	if err := e.BindBody(&body); err != nil {
+		return e.BadRequestError("Invalid API key change.", nil)
+	}
+	if err := applyAPIKeyBody(e, key, body); err != nil {
+		return err
+	}
+	if err := e.App.Save(key); err != nil {
+		return err
+	}
+	return e.JSON(http.StatusOK, apiKeyMetadata(key))
+}
+
+func revokeAPIKey(e *core.RequestEvent) error {
+	ns, err := keyNamespace(e)
+	if err != nil {
+		return err
+	}
+	key, err := namespaceKey(e, ns)
+	if err != nil {
+		return err
 	}
 	if err := e.App.Delete(key); err != nil {
-		return e.InternalServerError("Could not revoke API key.", err)
+		return err
 	}
 	return e.NoContent(http.StatusNoContent)
 }
 
-func apiKeyHash(owner *core.Record, token string) string {
-	// PocketBase rotates the owner's token key on password changes.
-	mac := hmac.New(sha256.New, []byte(owner.TokenKey()))
+func apiKeyHash(hashKey []byte, token string) string {
+	mac := hmac.New(sha256.New, hashKey)
 	mac.Write([]byte(token))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// apiKeyUsable says why a key can't act: its namespace is gone, or the account a personal
+// namespace belongs to is disabled.
+func apiKeyUsable(app core.App, key *core.Record) error {
+	ns, err := app.FindRecordById("namespaces", key.GetString("namespace"))
+	if err != nil {
+		return errors.New("the key's namespace no longer exists")
+	}
+	if owner := ns.GetString("personal_for"); owner != "" {
+		user, err := app.FindRecordById("users", owner)
+		if err != nil || !user.GetBool("approved") {
+			return errors.New("the namespace's account is disabled")
+		}
+	}
+	return nil
+}
+
+// authenticateAPIKey makes a valid key the request's auth record and checks the request
+// against the route's declaration. Other requests pass through to PocketBase's own auth.
 func authenticateAPIKey(e *core.RequestEvent) error {
 	token := e.Request.Header.Get("Authorization")
 	if len(token) > 7 && strings.EqualFold(token[:7], "Bearer ") {
@@ -162,99 +239,39 @@ func authenticateAPIKey(e *core.RequestEvent) error {
 	if !ok || len(id) != core.DefaultIdLength || len(secret) != 64 {
 		return e.UnauthorizedError("Invalid API key.", nil)
 	}
-	key, err := e.App.FindRecordById("api_keys", id)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return e.UnauthorizedError("Invalid API key.", nil)
-		}
-		return e.InternalServerError("Could not verify API key.", err)
-	}
-	owner, err := e.App.FindRecordById("users", key.GetString("owner"))
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return e.UnauthorizedError("Invalid API key.", nil)
-		}
-		return e.InternalServerError("Could not verify API key owner.", err)
-	}
-	if !owner.GetBool("approved") || !hmac.Equal([]byte(key.GetString("token_hash")), []byte(apiKeyHash(owner, token))) {
+	key, err := e.App.FindRecordById(apiKeysCollection, id)
+	if errors.Is(err, sql.ErrNoRows) {
 		return e.UnauthorizedError("Invalid API key.", nil)
 	}
-	ns, err := e.App.FindRecordById("namespaces", key.GetString("namespace"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, owner.Id, "readers") {
-		return e.NotFoundError("Namespace not found.", nil)
+	if err != nil {
+		return e.InternalServerError("Could not verify API key.", err)
 	}
-	if err := authorizeAPIKey(e, key.GetString("permission"), ns, owner.Id); err != nil {
+	hashKey, err := platformkey.APIKeyHashKey(e.App.DataDir())
+	if err != nil {
+		return e.InternalServerError("Could not verify API key.", err)
+	}
+	if !hmac.Equal([]byte(key.GetString("token_hash")), []byte(apiKeyHash(hashKey, token))) {
+		return e.UnauthorizedError("Invalid API key.", nil)
+	}
+	if apiKeyUsable(e.App, key) != nil {
+		return e.UnauthorizedError("Invalid API key.", nil)
+	}
+	e.Auth = key
+	if err := authorizeKeyRoute(e, key); err != nil {
 		return err
 	}
-	e.Auth = owner
-	e.Set(apiKeyActorID, key.Id)
-	e.Set(apiKeyNamespace, ns.Id)
+	touchAPIKey(e.App, key)
 	return e.Next()
 }
 
-func authorizeAPIKey(e *core.RequestEvent, permission string, ns *core.Record, ownerID string) error {
-	namespace := ns.Id
-	id := e.Request.PathValue("id")
-	switch e.Request.Pattern {
-	case "GET /api/collections/{collection}/records", "GET /api/collections/{collection}/records/{id}":
-		return authorizeAPIKeyRecordRead(e, permission, namespace, id)
-	case "GET /api/namespaces/{id}/usage", "GET /api/namespaces/{id}/activity", "GET /api/namespaces/{id}/latest-deployments":
-		if id != namespace {
-			return e.NotFoundError("Namespace not found.", nil)
-		}
-		return nil
-	case "POST /api/services/{id}/deploy":
-		if permission == "read" {
-			return e.ForbiddenError("This API key has read permission.", nil)
-		}
-		fallthrough
-	case "GET /api/services/{id}/releases/{release}/build-log":
-		record, err := e.App.FindRecordById("services", id)
-		if err != nil || record.GetString("namespace") != namespace {
-			return e.NotFoundError("Service not found.", nil)
-		}
-		return nil
+// touchAPIKey records when a key was last used, without hooks or activity.
+func touchAPIKey(app core.App, key *core.Record) {
+	now := time.Now().UTC()
+	if last := key.GetDateTime("last_used_at"); !last.IsZero() && now.Sub(last.Time()) < apiKeyUseInterval {
+		return
 	}
-	if managesResources(permission) {
-		return authorizeResourceKey(e, permission, ns, ownerID)
-	}
-	return e.ForbiddenError("This endpoint does not accept API keys.", nil)
-}
-
-func authorizeAPIKeyRecordRead(e *core.RequestEvent, permission, namespace, id string) error {
-	collection, err := e.App.FindCachedCollectionByNameOrId(e.Request.PathValue("collection"))
+	_, err := app.DB().Update(apiKeysCollection, dbx.Params{"last_used_at": now.Format("2006-01-02 15:04:05.000Z")}, dbx.HashExp{"id": key.Id}).Execute()
 	if err != nil {
-		return e.NotFoundError("Collection not found.", nil)
+		app.Logger().Warn("recording API key use", "key", key.Id, "error", err)
 	}
-	field := "namespace"
-	switch collection.Name {
-	case "namespaces":
-		field = "id"
-	case "services", "releases", "deployments":
-	case "networks", "volumes", "namespace_members", "domains", "service_routes":
-		if !managesResources(permission) {
-			return e.ForbiddenError("Manage resources permission is required for this collection.", nil)
-		}
-	default:
-		return e.ForbiddenError("This collection does not accept API keys.", nil)
-	}
-
-	query := e.Request.URL.Query()
-	for param := range query {
-		// Arbitrary filters, sorts and expansions can traverse relations outside the key's namespace.
-		if id != "" || (param != "page" && param != "perPage" && param != "skipTotal") {
-			return e.BadRequestError("API key record reads support only list pagination parameters.", nil)
-		}
-	}
-	if id != "" {
-		record, err := e.App.FindRecordById(collection, id)
-		if err != nil || record.GetString(field) != namespace {
-			return e.NotFoundError("Record not found.", nil)
-		}
-		return nil
-	}
-	query.Set("filter", fmt.Sprintf("%s = %q", field, namespace))
-	query.Set("sort", "id")
-	e.Request.URL.RawQuery = query.Encode()
-	return nil
 }

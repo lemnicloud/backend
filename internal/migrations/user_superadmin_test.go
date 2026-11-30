@@ -27,6 +27,10 @@ func TestSuperadminRulesRollback(t *testing.T) {
 		return out
 	}
 	upgraded := rules()
+	// Migrations roll back newest first: the API key clauses come off before this one.
+	if err := app.RunInTransaction(func(tx core.App) error { return setAPIKeyRules(tx, false) }); err != nil {
+		t.Fatal(err)
+	}
 	if err := app.RunInTransaction(userSuperadminDown); err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +48,9 @@ func TestSuperadminRulesRollback(t *testing.T) {
 		t.Fatal("env records exposed")
 	}
 	if err := app.RunInTransaction(userSuperadminUp); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.RunInTransaction(func(tx core.App) error { return setAPIKeyRules(tx, true) }); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(upgraded, rules()) {

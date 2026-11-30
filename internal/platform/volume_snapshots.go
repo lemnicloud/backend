@@ -18,13 +18,14 @@ import (
 )
 
 func (p *Platform) bindVolumeSnapshots(se *core.ServeEvent) {
-	se.Router.GET("/api/volumes/{id}/snapshots", p.listVolumeSnapshots).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/volumes/{id}/snapshots", requireApproved(p.createVolumeSnapshot)).Bind(apis.RequireAuth("users"), apis.BodyLimit(16<<10))
-	se.Router.DELETE("/api/volumes/{id}/snapshots/{snapshot}", requireApproved(p.deleteVolumeSnapshot)).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/volumes/{id}/snapshots/{snapshot}/restore", requireApproved(p.restoreVolumeSnapshot)).Bind(apis.RequireAuth("users"), apis.BodyLimit(16<<10))
+	r, vol := newRoutes(se), volumePath("id")
+	r.GET("/api/volumes/{id}/snapshots", p.listVolumeSnapshots, readAccess(vol))
+	r.POST("/api/volumes/{id}/snapshots", requireApproved(p.createVolumeSnapshot), writeAccess(vol).logs("snapshot.requested")).Bind(apis.BodyLimit(16 << 10))
+	r.DELETE("/api/volumes/{id}/snapshots/{snapshot}", requireApproved(p.deleteVolumeSnapshot), deleteAccess(vol).logs("snapshot.deletion_requested"))
+	r.POST("/api/volumes/{id}/snapshots/{snapshot}/restore", requireApproved(p.restoreVolumeSnapshot), writeAccess(vol).logs("snapshot.restore_requested")).Bind(apis.BodyLimit(16 << 10))
 }
 
-func snapshotVolumeAccess(app core.App, id, user string, write bool) (*core.Record, error) {
+func snapshotVolumeAccess(app core.App, id string, auth *core.Record, write bool) (*core.Record, error) {
 	v, err := app.FindRecordById("volumes", id)
 	if err != nil {
 		return nil, apis.NewNotFoundError("Volume not found.", nil)
@@ -37,7 +38,7 @@ func snapshotVolumeAccess(app core.App, id, user string, write bool) (*core.Reco
 	if write {
 		field = "writers"
 	}
-	if !hasNamespaceAccess(app, ns, user, field) {
+	if !canAccess(app, auth, ns, field) {
 		return nil, apis.NewNotFoundError("Volume not found.", nil)
 	}
 	return v, nil
@@ -56,7 +57,7 @@ func findVolumeSnapshot(app core.App, v *core.Record, id string) (*core.Record, 
 	return s, nil
 }
 func (p *Platform) listVolumeSnapshots(e *core.RequestEvent) error {
-	v, err := snapshotVolumeAccess(e.App, e.Request.PathValue("id"), e.Auth.Id, false)
+	v, err := snapshotVolumeAccess(e.App, e.Request.PathValue("id"), e.Auth, false)
 	if err != nil {
 		return err
 	}
@@ -84,7 +85,7 @@ func (p *Platform) createVolumeSnapshot(e *core.RequestEvent) error {
 	var snapshot *core.Record
 	err := e.App.RunInTransaction(func(tx core.App) error {
 		var err error
-		snapshot, err = p.queueVolumeSnapshot(tx, e.Request.PathValue("id"), e.Auth.Id, body.Name, "", "", time.Now().UTC())
+		snapshot, err = p.queueVolumeSnapshot(tx, e.Request.PathValue("id"), e.Auth, body.Name, "", "", time.Now().UTC())
 		return err
 	})
 	if err != nil {
@@ -94,7 +95,7 @@ func (p *Platform) createVolumeSnapshot(e *core.RequestEvent) error {
 }
 func (p *Platform) deleteVolumeSnapshot(e *core.RequestEvent) error {
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		v, err := snapshotVolumeAccess(tx, e.Request.PathValue("id"), e.Auth.Id, true)
+		v, err := snapshotVolumeAccess(tx, e.Request.PathValue("id"), e.Auth, true)
 		if err != nil {
 			return err
 		}
@@ -119,7 +120,7 @@ func (p *Platform) restoreVolumeSnapshot(e *core.RequestEvent) error {
 	}
 	var restored *core.Record
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		v, err := snapshotVolumeAccess(tx, e.Request.PathValue("id"), e.Auth.Id, true)
+		v, err := snapshotVolumeAccess(tx, e.Request.PathValue("id"), e.Auth, true)
 		if err != nil {
 			return err
 		}
@@ -215,8 +216,8 @@ func snapshotCreationState(s *core.Record) string {
 }
 
 // Both manual and scheduled snapshots use the same authorization and placement checks.
-func (p *Platform) queueVolumeSnapshot(app core.App, volume, user, name, schedule, run string, now time.Time) (*core.Record, error) {
-	v, err := snapshotVolumeAccess(app, volume, user, true)
+func (p *Platform) queueVolumeSnapshot(app core.App, volume string, actor *core.Record, name, schedule, run string, now time.Time) (*core.Record, error) {
+	v, err := snapshotVolumeAccess(app, volume, actor, true)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +242,7 @@ func (p *Platform) queueVolumeSnapshot(app core.App, volume, user, name, schedul
 	s.Set("namespace", v.GetString("namespace"))
 	s.Set("volume", v.Id)
 	s.Set("runner", v.GetString("runner"))
-	s.Set("created_by", user)
+	s.Set("created_by", principalUserID(actor))
 	s.Set("name", name)
 	s.Set("desired_state", "present")
 	s.Set("status", "pending")

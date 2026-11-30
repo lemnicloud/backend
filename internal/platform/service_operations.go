@@ -71,13 +71,15 @@ func (p *Platform) bindServiceOperationRoutes(se *core.ServeEvent) error {
 		return err
 	}
 	// Table pages and internal row resolution are read-only activity exclusions.
-	se.Router.POST("/api/services/{id}/operation-tables/{table}/read", p.readServiceOperationTable).Bind(apis.RequireAuth("users"), apis.BodyLimit(api.RPCMaxBytes))
-	se.Router.GET("/api/services/{id}/operations", p.serviceOperations).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/services/{id}/operations/inspect", p.inspectServiceOperation).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/services/{id}/operations/{operation}/read", p.readServiceOperation).Bind(apis.RequireAuth("users"), apis.BodyLimit(api.RPCMaxBytes))
-	se.Router.POST("/api/services/{id}/operations/{operation}/invoke", requireApproved(p.invokeServiceOperation)).Bind(apis.RequireAuth("users"), apis.BodyLimit(api.RPCMaxBytes))
-	se.Router.GET("/api/services/{id}/operation-runs", p.listServiceOperationRuns).Bind(apis.RequireAuth("users"))
-	se.Router.GET("/api/services/{id}/operation-runs/{run}", p.getServiceOperationRun).Bind(apis.RequireAuth("users"))
+	// Operations read and change the app's own data, which only writers reach.
+	r, svc := newRoutes(se), servicePath("id")
+	r.POST("/api/services/{id}/operation-tables/{table}/read", p.readServiceOperationTable, writeAccess(svc)).Bind(apis.BodyLimit(api.RPCMaxBytes))
+	r.GET("/api/services/{id}/operations", p.serviceOperations, writeAccess(svc))
+	r.POST("/api/services/{id}/operations/inspect", p.inspectServiceOperation, writeAccess(svc))
+	r.POST("/api/services/{id}/operations/{operation}/read", p.readServiceOperation, writeAccess(svc)).Bind(apis.BodyLimit(api.RPCMaxBytes))
+	r.POST("/api/services/{id}/operations/{operation}/invoke", requireApproved(p.invokeServiceOperation), writeAccess(svc).logs("service.operation_requested")).Bind(apis.BodyLimit(api.RPCMaxBytes))
+	r.GET("/api/services/{id}/operation-runs", p.listServiceOperationRuns, writeAccess(svc))
+	r.GET("/api/services/{id}/operation-runs/{run}", p.getServiceOperationRun, writeAccess(svc))
 	p.app.Cron().MustAdd("pruneServiceOperationRuns", "31 3 * * *", func() {
 		_, _ = p.app.DB().NewQuery("DELETE FROM service_operation_runs WHERE status NOT IN ('queued','running') AND created < datetime('now','-7 days')").Execute()
 	})
@@ -89,7 +91,7 @@ func operationService(e *core.RequestEvent) (*core.Record, error) {
 		return nil, apis.NewNotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", s.GetString("namespace"))
-	if err != nil || e.Auth == nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+	if err != nil || e.Auth == nil || !canAccess(e.App, e.Auth, ns, "writers") {
 		return nil, apis.NewNotFoundError("Service not found.", nil)
 	}
 	return s, nil

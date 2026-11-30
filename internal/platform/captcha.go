@@ -159,5 +159,5 @@ func captchaInfo(e *core.RequestEvent) error {
 
 func (p *Platform) bindCaptcha(se *core.ServeEvent) {
 	se.Router.Bind(&hook.Handler[*core.RequestEvent]{Id: "captcha", Func: requireCaptcha})
-	se.Router.GET("/api/auth/captcha", captchaInfo)
+	newRoutes(se).GET("/api/auth/captcha", captchaInfo, publicAccess())
 }

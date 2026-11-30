@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
-	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
@@ -74,8 +73,8 @@ func writeActivity(app core.App, event activityEvent) error {
 	})
 }
 
-var activityFields = strings.Fields("credits limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb limit_build_seconds limit_build_mb mount_path name avatar run_as kind type tier cell_count desired_state network service path size_mb s3 public runtime stay_current repo_url ref root_dir build_script entrypoint port additional_ports target_port edge_configs compiled target_binary source_filename source_code git_secret role user enabled expression timezone config verification_method redirect_url certificate")
-var activityValueFields = strings.Fields("credits limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb limit_build_seconds limit_build_mb mount_path tier cell_count desired_state network service path size_mb s3 public runtime stay_current type compiled role user run_as enabled expression timezone")
+var activityFields = strings.Fields("credits limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb limit_build_seconds limit_build_mb mount_path name level avatar run_as kind type tier cell_count desired_state network service path size_mb s3 public runtime stay_current repo_url ref root_dir build_script entrypoint port additional_ports target_port edge_configs compiled target_binary source_filename source_code git_secret role user enabled expression timezone config verification_method redirect_url certificate")
+var activityValueFields = strings.Fields("credits limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb limit_build_seconds limit_build_mb mount_path level tier cell_count desired_state network service path size_mb s3 public runtime stay_current type compiled role user run_as enabled expression timezone")
 
 func activityState(r *core.Record) map[string]any {
 	out := map[string]any{}
@@ -115,10 +114,10 @@ func activityLabel(r *core.Record) string {
 	return r.Id
 }
 func activityUser(e *core.RequestEvent, event *activityEvent) {
-	if keyID, _ := e.Get(apiKeyActorID).(string); keyID != "" {
+	if isAPIKey(e.Auth) {
 		event.ActorKind = "api_key"
-		event.ActorID = keyID
-		event.ActorLabel = "API key (@" + e.Auth.GetString("handle") + ")"
+		event.ActorID = e.Auth.Id
+		event.ActorLabel = "API key " + e.Auth.GetString("name")
 		return
 	}
 	event.ActorKind = "user"
@@ -177,7 +176,7 @@ func (p *Platform) bindActivity() {
 		return activityTransaction(e.RequestEvent, func() error {
 			if e.Auth != nil && !e.HasSuperuserAuth() {
 				ns, err := e.App.FindRecordById("namespaces", e.Record.GetString("namespace"))
-				if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+				if err != nil || !canAccess(e.App, e.Auth, ns, "writers") {
 					return e.NotFoundError("Service not found.", nil)
 				}
 			}
@@ -214,7 +213,7 @@ func (p *Platform) bindActivity() {
 		if _, err := se.App.DB().NewQuery("UPDATE activity_events SET result='unknown' WHERE result='pending'").Execute(); err != nil {
 			return err
 		}
-		se.Router.GET("/api/namespaces/{id}/activity", p.listActivity).Bind(apis.RequireAuth("users"))
+		newRoutes(se).GET("/api/namespaces/{id}/activity", p.listActivity, readAccess(namespacePath("id")))
 		se.Router.Bind(&hook.Handler[*core.RequestEvent]{Id: "namespaceActivity", Priority: 1, Func: p.activityMiddleware})
 		return se.Next()
 	})
@@ -228,7 +227,7 @@ type activityCursor struct {
 
 func (p *Platform) listActivity(e *core.RequestEvent) error {
 	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
 	q := e.Request.URL.Query()

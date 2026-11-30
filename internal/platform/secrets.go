@@ -36,16 +36,17 @@ const (
 )
 
 func (p *Platform) bindSecretRoutes(se *core.ServeEvent) {
-	se.Router.GET("/api/namespaces/{id}/secrets", p.listSecrets).Bind(apis.RequireAuth("users"))
-	se.Router.POST("/api/namespaces/{id}/secrets", requireApproved(p.createSecret)).Bind(apis.RequireAuth("users"))
-	se.Router.PATCH("/api/namespaces/{id}/secrets/{secret}", requireApproved(p.updateSecret)).Bind(apis.RequireAuth("users"))
-	se.Router.DELETE("/api/namespaces/{id}/secrets/{secret}", requireApproved(p.deleteSecret)).Bind(apis.RequireAuth("users"))
+	r, ns := newRoutes(se), namespacePath("id")
+	r.GET("/api/namespaces/{id}/secrets", p.listSecrets, readAccess(ns))
+	r.POST("/api/namespaces/{id}/secrets", requireApproved(p.createSecret), writeAccess(ns).logs("secret.created"))
+	r.PATCH("/api/namespaces/{id}/secrets/{secret}", requireApproved(p.updateSecret), writeAccess(ns).logs("secret.updated"))
+	r.DELETE("/api/namespaces/{id}/secrets/{secret}", requireApproved(p.deleteSecret), deleteAccess(ns).logs("secret.deleted"))
 }
 
 // secretNamespace is the namespace in the path, when the user holds role in it.
 func secretNamespace(e *core.RequestEvent, role string) (*core.Record, error) {
 	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
-	if err != nil || e.Auth == nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, role) {
+	if err != nil || e.Auth == nil || !canAccess(e.App, e.Auth, ns, role) {
 		return nil, apis.NewNotFoundError("Namespace not found.", nil)
 	}
 	return ns, nil
@@ -244,7 +245,7 @@ func (p *Platform) createSecret(e *core.RequestEvent) error {
 	r.Set("namespace", ns.Id)
 	r.Set("name", name)
 	r.Set("kind", body.Kind)
-	r.Set("created_by", e.Auth.Id)
+	r.Set("created_by", principalUserID(e.Auth))
 	if err := applySecretValues(r, ns, body, true); err != nil {
 		return e.BadRequestError(err.Error(), nil)
 	}

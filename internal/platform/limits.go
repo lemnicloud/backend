@@ -499,7 +499,7 @@ func formatMB(mb int) string {
 // namespaceUsageHandler shows a namespace's members its limits and what it has allocated.
 func (p *Platform) namespaceUsageHandler(e *core.RequestEvent) error {
 	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
 	used, err := namespaceUsage(e.App, ns.Id, "", "")

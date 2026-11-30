@@ -1,14 +1,16 @@
 package platform
 
 import (
-	"database/sql"
+	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"mime/multipart"
 	"strings"
 	"testing"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tests"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
@@ -26,7 +28,124 @@ func decodeAPIKey(t *testing.T, raw []byte) createdAPIKey {
 	return key
 }
 
-func TestAPIKeyLifecycleAndPermissions(t *testing.T) {
+// issueKey creates a namespace API key as the given session.
+func issueKey(t *testing.T, app *tests.TestApp, session, namespace, level string) createdAPIKey {
+	t.Helper()
+	body := fmt.Sprintf(`{"name":"ci-%s","level":%q}`, level, level)
+	return decodeAPIKey(t, activityCall(t, app, session, "POST", "/api/namespaces/"+namespace+"/api-keys", body, 201))
+}
+
+func sharedNamespaceFixture(t *testing.T, app *tests.TestApp) (ns *core.Record, sessions map[string]string) {
+	t.Helper()
+	ns = mustCreate(t, app, "namespaces", map[string]any{"slug": "acme", "kind": "shared"})
+	sessions = map[string]string{}
+	for _, role := range []string{"owner", "admin", "developer", "viewer"} {
+		user, err := newUser(t, app, "acme-"+role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustCreate(t, app, "namespace_members", map[string]any{"namespace": ns.Id, "user": user.Id, "role": role})
+		sessions[role] = userToken(t, app, "acme-"+role)
+	}
+	ns, err := app.FindRecordById("namespaces", ns.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ns, sessions
+}
+
+func TestNamespaceAPIKeyManagement(t *testing.T) {
+	app := newApp(t)
+	ns, sessions := sharedNamespaceFixture(t, app)
+	keys := "/api/namespaces/" + ns.Id + "/api-keys"
+	usage := "/api/namespaces/" + ns.Id + "/usage"
+
+	// Only owners and admins manage keys. Everyone else sees no namespace.
+	activityCall(t, app, "", "POST", keys, `{"name":"CI","level":"read"}`, 401)
+	activityCall(t, app, sessions["developer"], "GET", keys, "", 404)
+	activityCall(t, app, sessions["developer"], "POST", keys, `{"name":"CI","level":"read"}`, 404)
+	activityCall(t, app, sessions["admin"], "POST", keys, `{"name":" ","level":"read"}`, 400)
+	activityCall(t, app, sessions["admin"], "POST", keys, `{"name":"CI","level":"admin"}`, 400)
+
+	created := decodeAPIKey(t, activityCall(t, app, sessions["admin"], "POST", keys, `{"name":" CI ","level":"read"}`, 201))
+	if created.ID == "" || created.Name != "CI" || created.Namespace != ns.Id || created.Level != "read" || created.CreatedBy == "" || !strings.HasPrefix(created.Token, apiKeyPrefix+created.ID+".") {
+		t.Fatalf("missing API key or metadata: %+v", created.apiKeyInfo)
+	}
+	if want := apiKeyPrefix + created.ID[:5] + "…" + created.Token[len(created.Token)-4:]; created.Preview != want {
+		t.Fatalf("preview %q, want %q", created.Preview, want)
+	}
+	stored, err := app.FindRecordById(apiKeysCollection, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hash := stored.GetString("token_hash"); len(hash) != 64 || strings.Contains(created.Token, hash) {
+		t.Fatal("expected a stored digest distinct from the token")
+	}
+	list := activityCall(t, app, sessions["owner"], "GET", keys, "", 200)
+	var listed []apiKeyInfo
+	if err := json.Unmarshal(list, &listed); err != nil || len(listed) != 1 || listed[0].ID != created.ID || strings.Contains(string(list), created.Token) || strings.Contains(string(list), "token") {
+		t.Fatalf("API key list must expose metadata only: %s", list)
+	}
+	// The records API never exposes keys, to users or keys.
+	activityCall(t, app, sessions["owner"], "GET", "/api/collections/api_keys/records", "", 403)
+	activityCall(t, app, created.Token, "GET", "/api/collections/api_keys/records", "", 403)
+	// A key can't manage keys, whatever its level.
+	activityCall(t, app, created.Token, "GET", keys, "", 403)
+	activityCall(t, app, created.Token, "POST", keys, `{"name":"more","level":"delete"}`, 403)
+
+	activityCall(t, app, created.Token, "GET", usage, "", 200)
+	activityCall(t, app, "Bearer "+created.Token, "GET", usage, "", 200)
+	activityCall(t, app, apiKeyPrefix+created.ID+"."+strings.Repeat("0", 64), "GET", usage, "", 401)
+	if used, _ := app.FindRecordById(apiKeysCollection, created.ID); used.GetDateTime("last_used_at").IsZero() {
+		t.Fatal("expected the key's last use to be recorded")
+	}
+
+	updated := activityCall(t, app, sessions["admin"], "PATCH", keys+"/"+created.ID, `{"level":"write"}`, 200)
+	if !strings.Contains(string(updated), `"level":"write"`) {
+		t.Fatalf("level not changed: %s", updated)
+	}
+	activityCall(t, app, sessions["developer"], "PATCH", keys+"/"+created.ID, `{"level":"delete"}`, 404)
+
+	// A key belongs to the namespace, not to the person who made it.
+	admin, err := app.FindFirstRecordByData("users", "handle", "acme-admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	membership, err := app.FindFirstRecordByFilter("namespace_members", "namespace = {:ns} && user = {:u}", dbx.Params{"ns": ns.Id, "u": admin.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Delete(membership); err != nil {
+		t.Fatal(err)
+	}
+	admin.SetPassword("a different correct horse")
+	if err := app.Save(admin); err != nil {
+		t.Fatal(err)
+	}
+	activityCall(t, app, created.Token, "GET", usage, "", 200)
+
+	activityCall(t, app, sessions["owner"], "DELETE", keys+"/"+created.ID, "", 204)
+	activityCall(t, app, created.Token, "GET", usage, "", 401)
+
+	events, err := app.FindAllRecords("activity_events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := []string{}
+	for _, event := range events {
+		actions = append(actions, event.GetString("action"))
+		if strings.Contains(string(activityJSON(event)), created.Token) || strings.Contains(string(activityJSON(event)), stored.GetString("token_hash")) {
+			t.Fatal("API key token leaked into activity")
+		}
+	}
+	for _, want := range []string{"api_key.created", "api_key.updated", "api_key.revoked"} {
+		if !strings.Contains(strings.Join(actions, " "), want) {
+			t.Fatalf("missing %s in %v", want, actions)
+		}
+	}
+}
+
+func TestAPIKeyLevelsAndNamespaceScope(t *testing.T) {
 	app := newApp(t)
 	svc, rel, runner := deployFixture(t, app, 1)
 	runner.Set("last_heartbeat", types.NowDateTime())
@@ -41,175 +160,205 @@ func TestAPIKeyLifecycleAndPermissions(t *testing.T) {
 	if err := app.Save(runtime); err != nil {
 		t.Fatal(err)
 	}
-	user, err := newUser(t, app, "api-key-user")
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := newUser(t, app, "api-key-other")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sessionToken := func(user *core.Record) string {
-		t.Helper()
-		token, err := user.NewAuthToken()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return token
-	}
-	const keys = "/api/account/keys"
-	session := sessionToken(user)
-	otherSession := sessionToken(other)
 	namespace := svc.GetString("namespace")
-	personal, err := app.FindFirstRecordByData("namespaces", "personal_for", user.Id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := func(permission string) string {
-		return fmt.Sprintf(`{"name":" CI ","namespace":%q,"permission":%q}`, namespace, permission)
-	}
-	activityCall(t, app, "", "POST", keys, `{"name":"CI"}`, 401)
-	activityCall(t, app, session, "POST", keys, `{"name":" "}`, 400)
-	activityCall(t, app, session, "POST", keys, input("manage"), 400)
-	activityCall(t, app, session, "POST", keys, input("read"), 404)
-	member := mustCreate(t, app, "namespace_members", map[string]any{"namespace": namespace, "user": user.Id, "role": "viewer"})
-	activityCall(t, app, session, "POST", keys, input("deploy"), 403)
-	created := decodeAPIKey(t, activityCall(t, app, session, "POST", keys, input("read"), 201))
-	if created.ID == "" || created.Name != "CI" || created.Namespace != namespace || created.Permission != "read" || created.Created == "" || !strings.HasPrefix(created.Token, apiKeyPrefix+created.ID+".") {
-		t.Fatal("missing API key or metadata")
-	}
-	key, err := app.FindRecordById("api_keys", created.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored := key.GetString("token_hash"); len(stored) != 64 || strings.Contains(created.Token, stored) {
-		t.Fatal("expected a stored digest distinct from the token")
-	}
-	prefix := apiKeyPrefix + created.ID[:5] + "…"
-	wantPreview := prefix + created.Token[len(created.Token)-4:]
-	if created.Preview != wantPreview {
-		t.Fatal("expected the preview to match the beginning and end of the key")
-	}
-	list := activityCall(t, app, session, "GET", keys, "", 200)
-	var listed []apiKeyInfo
-	if err := json.Unmarshal(list, &listed); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(list), created.Token) || strings.Contains(string(list), "token") ||
-		len(listed) != 1 || listed[0].ID != created.ID || listed[0].Preview != wantPreview {
-		t.Fatal("API key list must expose metadata only")
-	}
-	key.Set("suffix", "")
-	if err := app.Save(key); err != nil {
-		t.Fatal(err)
-	}
-	list = activityCall(t, app, session, "GET", keys, "", 200)
-	if err := json.Unmarshal(list, &listed); err != nil || len(listed) != 1 || listed[0].Preview != prefix {
-		t.Fatal("existing keys without a stored ending should display their known prefix")
-	}
-	if list := activityCall(t, app, otherSession, "GET", keys, "", 200); string(list) != "[]" {
-		t.Fatal("another user's API key appeared in the list")
-	}
-	activityCall(t, app, otherSession, "DELETE", keys+"/"+created.ID, "", 404)
-	activityCall(t, app, session, "GET", "/api/collections/api_keys/records", "", 403)
+	session := userToken(t, app, "erin")
+	readKey := issueKey(t, app, session, namespace, levelRead)
+	writeKey := issueKey(t, app, session, namespace, levelWrite)
+	deleteKey := issueKey(t, app, session, namespace, levelDelete)
 
-	token := "Bearer " + created.Token
+	stranger, err := newUser(t, app, "key-stranger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := app.FindFirstRecordByData("namespaces", "personal_for", stranger.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey := issueKey(t, app, userToken(t, app, "key-stranger"), other.Id, levelDelete)
+
 	const namespaces = "/api/collections/namespaces/records"
+	const networks = "/api/collections/networks/records"
 	service := "/api/collections/services/records/" + svc.Id
 	usage := "/api/namespaces/" + namespace + "/usage"
 	deploy := "/api/services/" + svc.Id + "/deploy"
-	activityCall(t, app, token, "GET", usage, "", 200)
-	activityCall(t, app, token, "GET", service, "", 200)
-	list = activityCall(t, app, token, "GET", namespaces+"?page=1&perPage=100", "", 200)
-	var page struct {
-		Items []struct{ ID string }
-	}
+
+	// Read: view only, inside the key's namespace.
+	activityCall(t, app, readKey.Token, "GET", usage, "", 200)
+	activityCall(t, app, readKey.Token, "GET", service, "", 200)
+	list := activityCall(t, app, readKey.Token, "GET", namespaces+"?page=1&perPage=100", "", 200)
+	var page struct{ Items []struct{ ID string } }
 	if err := json.Unmarshal(list, &page); err != nil || len(page.Items) != 1 || page.Items[0].ID != namespace {
 		t.Fatalf("unexpected scoped namespace list: %s", list)
 	}
-	activityCall(t, app, session, "GET", namespaces+"/"+personal.Id, "", 200)
-	activityCall(t, app, token, "GET", namespaces+"/"+personal.Id, "", 404)
-	activityCall(t, app, token, "GET", "/api/namespaces/"+personal.Id+"/usage", "", 404)
-	activityCall(t, app, token, "GET", namespaces+"?filter=id%21%3D%22%22", "", 400)
-	activityCall(t, app, token, "GET", service+"?expand=namespace", "", 400)
-	activityCall(t, app, apiKeyPrefix+created.ID+"."+strings.Repeat("0", 64), "GET", usage, "", 401)
-	activityCall(t, app, token, "GET", keys, "", 403)
-	activityCall(t, app, token, "POST", keys, `{"name":"extra"}`, 403)
-	activityCall(t, app, token, "DELETE", keys+"/"+created.ID, "", 403)
-	activityCall(t, app, token, "POST", "/api/collections/users/auth-refresh", "", 403)
-	activityCall(t, app, token, "PATCH", "/api/collections/users/records/"+user.Id, `{"name":"new"}`, 403)
-	activityCall(t, app, token, "POST", "/api/files/token", "", 403)
-	activityCall(t, app, token, "POST", "/api/batch", "", 403)
-	member.Set("role", "developer")
-	if err := app.Save(member); err != nil {
-		t.Fatal(err)
-	}
-	activityCall(t, app, token, "POST", deploy, "{}", 403)
-	deployKey := decodeAPIKey(t, activityCall(t, app, session, "POST", keys, input("deploy"), 201))
-	activityCall(t, app, deployKey.Token, "PATCH", service, `{"stay_current":true}`, 403)
-	otherNamespaceKey := decodeAPIKey(t, activityCall(t, app, session, "POST", keys, fmt.Sprintf(`{"name":"other","namespace":%q,"permission":"deploy"}`, personal.Id), 201))
-	activityCall(t, app, otherNamespaceKey.Token, "GET", service, "", 404)
-	activityCall(t, app, otherNamespaceKey.Token, "POST", deploy, "{}", 404)
-	activityCall(t, app, deployKey.Token, "POST", deploy, "{}", 200)
-	events, err := app.FindAllRecords("activity_events")
-	if err != nil || len(events) != 1 {
-		t.Fatalf("expected one namespace event, got %d (%v)", len(events), err)
-	}
-	event := events[0]
-	if event.GetString("action") != "deployment.requested" || event.GetString("actor_kind") != "api_key" || event.GetString("actor_id") != deployKey.ID || event.GetString("actor_label") != "API key (@api-key-user)" {
-		t.Fatalf("incorrect key attribution: %s", activityJSON(event))
-	}
-	if strings.Contains(string(activityJSON(event)), deployKey.Token) {
-		t.Fatal("API key leaked into activity")
-	}
-	member.Set("role", "viewer")
-	if err := app.Save(member); err != nil {
-		t.Fatal(err)
-	}
-	activityCall(t, app, deployKey.Token, "GET", usage, "", 200)
-	activityCall(t, app, deployKey.Token, "POST", deploy, "{}", 404)
-	activityCall(t, app, session, "DELETE", keys+"/"+created.ID, "", 204)
-	activityCall(t, app, token, "GET", usage, "", 401)
-	if err := app.Delete(member); err != nil {
-		t.Fatal(err)
-	}
-	activityCall(t, app, deployKey.Token, "GET", usage, "", 404)
+	activityCall(t, app, readKey.Token, "GET", namespaces+"?filter=id%21%3D%22%22", "", 400)
+	activityCall(t, app, readKey.Token, "GET", service+"?expand=namespace", "", 400)
+	activityCall(t, app, readKey.Token, "POST", deploy, "{}", 403)
+	activityCall(t, app, readKey.Token, "POST", networks, fmt.Sprintf(`{"namespace":%q,"name":"a","ip_range":"10.51.0.0/24"}`, namespace), 403)
+	// Operations expose the app's own data, which viewers can't see either.
+	activityCall(t, app, readKey.Token, "GET", "/api/services/"+svc.Id+"/operations", "", 403)
 
-	user.Set("approved", false)
-	if err := app.Save(user); err != nil {
+	// Another namespace's key sees nothing here.
+	activityCall(t, app, otherKey.Token, "GET", service, "", 404)
+	activityCall(t, app, otherKey.Token, "GET", usage, "", 404)
+	activityCall(t, app, otherKey.Token, "POST", deploy, "{}", 404)
+	activityCall(t, app, otherKey.Token, "POST", networks, fmt.Sprintf(`{"namespace":%q,"name":"b","ip_range":"10.52.0.0/24"}`, namespace), 404)
+
+	// Write: create, update and deploy, but not delete.
+	activityCall(t, app, writeKey.Token, "POST", deploy, "{}", 200)
+	activityCall(t, app, writeKey.Token, "POST", networks+"?expand=namespace", fmt.Sprintf(`{"namespace":%q,"name":"a","ip_range":"10.51.0.0/24"}`, namespace), 400)
+	raw := activityCall(t, app, writeKey.Token, "POST", networks, fmt.Sprintf(`{"namespace":%q,"name":"backend","ip_range":"10.51.0.0/24"}`, namespace), 200)
+	var network struct{ ID string }
+	if err := json.Unmarshal(raw, &network); err != nil || network.ID == "" {
+		t.Fatalf("invalid created network: %s", raw)
+	}
+	activityCall(t, app, writeKey.Token, "PATCH", networks+"/"+network.ID, `{"vxlan_id":123}`, 403)
+	activityCall(t, app, writeKey.Token, "PATCH", service, fmt.Sprintf(`{"namespace":%q}`, other.Id), 404)
+	activityCall(t, app, writeKey.Token, "PATCH", service, `{"git_generation":123}`, 400)
+	activityCall(t, app, writeKey.Token, "PATCH", service, `{"cell_count":2}`, 200)
+	var upload bytes.Buffer
+	form := multipart.NewWriter(&upload)
+	part, err := form.CreateFormFile("favicon", "favicon.png")
+	if err != nil {
 		t.Fatal(err)
 	}
-	activityCall(t, app, session, "POST", keys, input("read"), 403)
-	activityCall(t, app, otherNamespaceKey.Token, "GET", namespaces, "", 401)
-	activityCall(t, app, session, "DELETE", keys+"/"+deployKey.ID, "", 204)
+	_, _ = part.Write([]byte("\x89PNG\r\n\x1a\n"))
+	_ = form.Close()
+	(&tests.ApiScenario{Name: "multipart favicon", Method: "PATCH", URL: service, Body: &upload, Headers: map[string]string{"Authorization": writeKey.Token, "Content-Type": form.FormDataContentType()}, ExpectedStatus: 400, ExpectedContent: []string{"favicon"}, TestAppFactory: func(testing.TB) *tests.TestApp { return app }, DisableTestAppCleanup: true}).Test(t)
+	activityCall(t, app, writeKey.Token, "DELETE", networks+"/"+network.ID, "", 403)
+	activityCall(t, app, writeKey.Token, "POST", "/api/namespaces/"+namespace+"/secrets", `{"kind":"git_https","name":"Deploy token","password":"secret_canary_123"}`, 200)
+
+	// Delete: removes resources, never the namespace.
+	activityCall(t, app, deleteKey.Token, "DELETE", namespaces+"/"+namespace, "", 403)
+	activityCall(t, app, deleteKey.Token, "POST", namespaces, `{"slug":"made-by-key","kind":"shared"}`, 403)
+	activityCall(t, app, otherKey.Token, "DELETE", networks+"/"+network.ID, "", 404)
+	activityCall(t, app, deleteKey.Token, "DELETE", networks+"/"+network.ID, "", 204)
+
+	// Routes that only accept users refuse every key.
+	for _, call := range [][2]string{
+		{"POST", "/api/services/" + svc.Id + "/shell"},
+		{"POST", "/api/volumes/volume000000001/files"},
+		{"PUT", "/api/volumes/volume000000001/files/upload"},
+		{"POST", "/api/volumes/volume000000001/files/download"},
+		{"POST", "/api/volumes/volume000000001/files/uploads"},
+		{"DELETE", "/api/volumes/volume000000001/files/uploads/upload000000001"},
+		{"POST", "/api/credits/redeem"},
+		{"GET", "/api/monitoring/services/" + svc.Id},
+		{"POST", "/api/namespaces/" + namespace + "/backup-connections/google-drive"},
+		{"POST", "/api/collections/users/auth-refresh"},
+		{"PATCH", "/api/collections/users/records/" + svc.Id},
+		{"POST", "/api/files/token"},
+		{"POST", "/api/batch"},
+	} {
+		activityCall(t, app, deleteKey.Token, call[0], call[1], "{}", 403)
+	}
+
+	events, err := app.FindAllRecords("activity_events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attributed := map[string]string{}
+	for _, event := range events {
+		if event.GetString("namespace") == other.Id && event.GetString("actor_kind") == "api_key" {
+			t.Fatalf("a rejected key request was recorded in another namespace: %s", activityJSON(event))
+		}
+		if event.GetString("actor_kind") == "api_key" {
+			attributed[event.GetString("action")] = event.GetString("actor_id")
+		}
+		if strings.Contains(string(activityJSON(event)), "secret_canary") {
+			t.Fatal("secret leaked into activity")
+		}
+	}
+	if attributed["deployment.requested"] != writeKey.ID || attributed["network.created"] != writeKey.ID || attributed["network.deleted"] != deleteKey.ID {
+		t.Fatalf("unexpected key attribution: %v", attributed)
+	}
+	deployment, err := app.FindFirstRecordByData("deployments", "service", svc.Id)
+	if err != nil || deployment.GetString("created_by") != "" {
+		t.Fatalf("a key's deployment must not name a user: %v", err)
+	}
+
+	// A personal namespace's keys stop when its account is disabled.
+	erin, err := app.FindFirstRecordByData("users", "handle", "erin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	erin.Set("approved", false)
+	if err := app.Save(erin); err != nil {
+		t.Fatal(err)
+	}
+	activityCall(t, app, readKey.Token, "GET", usage, "", 401)
 }
 
-func TestAPIKeyInvalidatedByPasswordChangeAndAccountDeletion(t *testing.T) {
+func TestAPIKeyMembersStopShortOfOwnership(t *testing.T) {
 	app := newApp(t)
-	user, err := newUser(t, app, "key-owner")
+	ns, sessions := sharedNamespaceFixture(t, app)
+	writeKey := issueKey(t, app, sessions["owner"], ns.Id, levelWrite)
+	deleteKey := issueKey(t, app, sessions["owner"], ns.Id, levelDelete)
+	if _, err := newUser(t, app, "newcomer"); err != nil {
+		t.Fatal(err)
+	}
+	members := "/api/namespaces/" + ns.Id + "/members"
+	activityCall(t, app, writeKey.Token, "POST", members, `{"handle":"newcomer","role":"owner"}`, 403)
+	activityCall(t, app, writeKey.Token, "POST", members, `{"handle":"newcomer","role":"developer"}`, 201)
+	newcomer, err := app.FindFirstRecordByData("users", "handle", "newcomer")
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := user.NewAuthToken()
+	membership, err := app.FindFirstRecordByFilter("namespace_members", "namespace = {:ns} && user = {:u}", dbx.Params{"ns": ns.Id, "u": newcomer.Id})
 	if err != nil {
 		t.Fatal(err)
 	}
-	namespace, err := app.FindFirstRecordByData("namespaces", "personal_for", user.Id)
+	record := "/api/collections/namespace_members/records/" + membership.Id
+	activityCall(t, app, writeKey.Token, "PATCH", record, `{"role":"owner"}`, 403)
+	activityCall(t, app, writeKey.Token, "PATCH", record, `{"role":"admin"}`, 200)
+	activityCall(t, app, writeKey.Token, "DELETE", record, "", 403)
+	owner, err := app.FindFirstRecordByData("users", "handle", "acme-owner")
 	if err != nil {
 		t.Fatal(err)
 	}
-	created := decodeAPIKey(t, activityCall(t, app, session, "POST", "/api/account/keys", fmt.Sprintf(`{"name":"local","namespace":%q,"permission":"read"}`, namespace.Id), 201))
-	usage := "/api/namespaces/" + namespace.Id + "/usage"
-	activityCall(t, app, created.Token, "GET", usage, "", 200)
-	user.SetPassword("a different correct horse")
-	if err := app.Save(user); err != nil {
+	ownership, err := app.FindFirstRecordByFilter("namespace_members", "namespace = {:ns} && user = {:u}", dbx.Params{"ns": ns.Id, "u": owner.Id})
+	if err != nil {
 		t.Fatal(err)
 	}
-	activityCall(t, app, created.Token, "GET", usage, "", 401)
-	if err := app.Delete(user); err != nil {
+	activityCall(t, app, deleteKey.Token, "PATCH", "/api/collections/namespace_members/records/"+ownership.Id, `{"role":"admin"}`, 403)
+	activityCall(t, app, deleteKey.Token, "DELETE", "/api/collections/namespace_members/records/"+ownership.Id, "", 403)
+	activityCall(t, app, deleteKey.Token, "DELETE", record, "", 204)
+}
+
+func TestAPIKeysActAsWebhookAndScheduleCreators(t *testing.T) {
+	app := newApp(t)
+	svc, _, _ := deployFixture(t, app, 1)
+	namespace := svc.GetString("namespace")
+	session := userToken(t, app, "erin")
+	writeKey := issueKey(t, app, session, namespace, levelWrite)
+	raw := activityCall(t, app, writeKey.Token, "POST", "/api/services/"+svc.Id+"/webhooks", `{"kind":"generic","name":"CI"}`, 200)
+	var created struct{ ID string }
+	if err := json.Unmarshal(raw, &created); err != nil || created.ID == "" {
+		t.Fatalf("invalid webhook: %s", raw)
+	}
+	hook, err := app.FindRecordById("webhooks", created.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.FindRecordById("api_keys", created.ID); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("expected API key to be removed with the user, got %v", err)
+	if hook.GetString("created_by") != "" || hook.GetString("created_by_key") != writeKey.ID {
+		t.Fatalf("webhook creator: user %q key %q", hook.GetString("created_by"), hook.GetString("created_by_key"))
+	}
+	if problem := webhookCreatorProblem(app, hook, svc); problem != "" {
+		t.Fatalf("an active key's webhook was refused: %s", problem)
+	}
+
+	job := mustCreate(t, app, "scheduled_jobs", map[string]any{"namespace": namespace, "name": "Nightly", "kind": "volume.snapshot", "target_id": "volume000000001", "expression": "0 0 * * *", "timezone": "UTC", "run_as_key": writeKey.ID})
+	if err := scheduledActor(app, job); err != nil {
+		t.Fatalf("an active key's schedule was refused: %v", err)
+	}
+
+	activityCall(t, app, session, "PATCH", "/api/namespaces/"+namespace+"/api-keys/"+writeKey.ID, `{"level":"read"}`, 200)
+	if webhookCreatorProblem(app, hook, svc) == "" || scheduledActor(app, job) == nil {
+		t.Fatal("a Read key must not keep deploying or running schedules")
+	}
+	activityCall(t, app, session, "DELETE", "/api/namespaces/"+namespace+"/api-keys/"+writeKey.ID, "", 204)
+	hook, _ = app.FindRecordById("webhooks", created.ID)
+	job, _ = app.FindRecordById("scheduled_jobs", job.Id)
+	if webhookCreatorProblem(app, hook, svc) == "" || scheduledActor(app, job) == nil {
+		t.Fatal("a revoked key's webhook and schedule must stop")
 	}
 }

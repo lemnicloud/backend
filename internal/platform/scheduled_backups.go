@@ -70,7 +70,11 @@ func (h backupJobHandler) Start(app core.App, job, run *core.Record, now time.Ti
 	if err != nil || connection.GetString("namespace") != job.GetString("namespace") {
 		return "", apis.NewBadRequestError("Backup connection is unavailable.", nil)
 	}
-	s, err := h.p.queueVolumeSnapshot(app, v.Id, job.GetString("run_as"), "Backup · "+now.UTC().Format(time.RFC3339), job.Id, run.Id, now)
+	actor, err := scheduledPrincipal(app, job)
+	if err != nil {
+		return "", apis.NewForbiddenError("The schedule’s execution account or API key is unavailable.", nil)
+	}
+	s, err := h.p.queueVolumeSnapshot(app, v.Id, actor, "Backup · "+now.UTC().Format(time.RFC3339), job.Id, run.Id, now)
 	if err != nil {
 		return "", err
 	}

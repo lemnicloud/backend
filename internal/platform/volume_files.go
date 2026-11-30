@@ -49,11 +49,13 @@ func newFileHub() *fileHub {
 	return &fileHub{stop: make(chan struct{}), ops: map[string]*fileOperation{}, seen: map[string]time.Time{}, tickets: map[string]fileTicket{}}
 }
 func (p *Platform) bindFileRoutes(se *core.ServeEvent) {
-	se.Router.POST("/api/volumes/{id}/files", p.volumeFiles).Bind(apis.RequireAuth("users"), apis.BodyLimit(16<<20))
-	se.Router.PUT("/api/volumes/{id}/files/upload", requireApproved(p.volumeFileUpload)).Bind(apis.RequireAuth("users"), apis.BodyLimit(0))
-	se.Router.POST("/api/volumes/{id}/files/download", p.volumeDownloadTicket).Bind(apis.RequireAuth("users"))
+	// The file explorer reads and writes file contents; API keys never reach it.
+	r := newRoutes(se)
+	r.POST("/api/volumes/{id}/files", p.volumeFiles, userOnly()).Bind(apis.BodyLimit(16 << 20))
+	r.PUT("/api/volumes/{id}/files/upload", requireApproved(p.volumeFileUpload), userOnly()).Bind(apis.BodyLimit(0))
+	r.POST("/api/volumes/{id}/files/download", p.volumeDownloadTicket, userOnly())
 	p.bindVolumeUploads(se)
-	se.Router.GET("/api/volume-files/download/{ticket}", p.volumeFileDownload)
+	r.GET("/api/volume-files/download/{ticket}", p.volumeFileDownload, publicAccess())
 }
 func (p *Platform) fileAccess(volume, user string) (*core.Record, error) {
 	v, err := p.app.FindRecordById("volumes", volume)

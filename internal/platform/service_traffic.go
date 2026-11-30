@@ -218,7 +218,7 @@ func (p *Platform) serviceTrafficConfigs(e *core.RequestEvent) error {
 		items = append(items, map[string]any{"id": r.Id, "name": r.GetString("name"), "description": r.GetString("description"), "icon": r.GetString("icon"), "kind": kind, "hidden": r.GetBool("hidden"), "selected": chosen, "available": reason == "", "reason": reason})
 	}
 	ns, _ := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	canWrite := e.HasSuperuserAuth() || (e.Auth.GetBool("approved") && hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers"))
+	canWrite := e.HasSuperuserAuth() || (principalActive(e.App, e.Auth) && canAccess(e.App, e.Auth, ns, "writers"))
 	return e.JSON(200, map[string]any{"items": items, "selected": selected, "can_write": canWrite})
 }
 func checkTrafficCapabilities(snap *edgev1.Snapshot, caps []string) error {

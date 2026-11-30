@@ -3,6 +3,18 @@
 This repository is angelcloud's control plane. Design documents belong in the
 sibling `docs` repository. Run backend Git and Go commands from this directory.
 
+## Route and collection access
+
+Read the [permissions plan](../docs/permissions-plan.md) before adding a route
+or collection. Register every route with `newRoutes(se)` and an access
+declaration from `internal/platform/access.go`, choosing Read, Write, or Delete
+from what the route does, or `userOnly()` or `publicAccess()`. Add a new
+collection to `collectionPolicies` or `keyClosedCollections` in
+`collection_access.go`. In handlers, check access with `canAccess` and record
+users with `principalUserID`, never `e.Auth.Id`, because the request's auth
+record can be a namespace API key. Document key-accessible routes in the API
+reference with `x-access-level`. `access_test.go` enforces all of this.
+
 ## Namespace activity
 
 Read [Namespace activity](../docs/namespace-activity.md) before adding or
@@ -11,7 +23,8 @@ routes, incoming webhooks, and S3 operations, or the automatic runtime upgrade a
 scheduled-action dispatch paths.
 
 Activity infrastructure is implemented in `internal/platform/activity.go` and
-`activity_requests.go`. Register custom mutation actions in the request registry,
+`activity_requests.go`. Declare custom mutation actions with `.logs(...)` on the
+route's access declaration,
 keep record mutation fields in the explicit safe-field lists, and use
 `writeActivity` for explicit backend automation. Activity coverage is part of
 completing every new mutation API and in-scope automation handler. Update the

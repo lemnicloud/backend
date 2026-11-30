@@ -15,18 +15,6 @@ type activityOperation struct {
 	external   bool
 }
 
-// This registry classifies semantic operations, including read-only POST exclusions.
-var activityServiceActions = map[string]string{
-	"POST operations/{operation}/invoke": "service.operation_requested",
-	"POST deploy":                        "deployment.requested", "POST branches": "service.branch_created",
-	"POST build-cache/clear": "service.build_cache_clear_requested", "POST repo/reset": "service.repository_reset_requested",
-	"PUT env": "environment.updated", "POST domains": "domain.created", "PUT domains/{domain}/verification": "domain.verification_updated",
-	"PUT domains/{domain}/redirect": "domain.redirect_updated", "PUT domains/{domain}/certificate": "domain.certificate_updated",
-	"DELETE domains/{domain}/certificate": "domain.certificate_removed", "POST domains/{domain}/check": "domain.check_requested",
-	"DELETE domains/{domain}": "domain.deleted", "POST routes": "route.created", "DELETE routes/{route}": "route.deleted",
-	"POST webhooks": "webhook.created", "PATCH webhooks/{webhook}": "webhook.updated", "POST webhooks/{webhook}/rotate": "webhook.rotated", "DELETE webhooks/{webhook}": "webhook.deleted",
-}
-
 // These handlers authorize OAuth/connection ownership themselves and use the
 // shared writer explicitly, with network I/O outside the commit transaction.
 var activityExplicitActions = map[string]string{
@@ -34,11 +22,6 @@ var activityExplicitActions = map[string]string{
 	"DELETE namespaces/{id}/backup-connections/{connection}": "backup.connection_disconnected",
 }
 
-var activityNamespaceActions = map[string]string{
-	"POST members": "member.added", "POST secrets": "secret.created", "PATCH secrets/{secret}": "secret.updated", "DELETE secrets/{secret}": "secret.deleted",
-	"POST scheduled-jobs": "scheduled_job.created", "PUT scheduled-jobs/{job}": "scheduled_job.updated", "DELETE scheduled-jobs/{job}": "scheduled_job.deleted", "POST scheduled-jobs/{job}/run": "scheduled_job.run_requested",
-}
-var activityVolumeActions = map[string]string{"POST snapshots": "snapshot.requested", "DELETE snapshots/{snapshot}": "snapshot.deletion_requested", "POST snapshots/{snapshot}/restore": "snapshot.restore_requested"}
 var activityCollections = map[string]string{"namespaces": "namespace", "namespace_members": "member", "services": "service", "networks": "network", "volumes": "volume"}
 
 func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
@@ -98,24 +81,9 @@ func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 			return nil
 		}
 		suffix := strings.Join(parts[2:], "/")
-		// Replace only registered child ID slots, never store a concrete URL or query.
-		for _, name := range []string{"domain", "route", "webhook", "secret", "job", "snapshot", "operation"} {
-			if id := e.Request.PathValue(name); id != "" {
-				suffix = strings.ReplaceAll(suffix, id, "{"+name+"}")
-			}
-		}
-		key := e.Request.Method + " " + suffix
-		switch collection {
-		case "services":
-			op.event.Action = activityServiceActions[key]
-			op.event.ResourceType = "service"
-		case "namespaces":
-			op.event.Action = activityNamespaceActions[key]
-			op.event.ResourceType = "namespace"
-		case "volumes":
-			op.event.Action = activityVolumeActions[key]
-			op.event.ResourceType = "volume"
-		}
+		// Each route declares its action when it is registered; see access.go.
+		op.event.Action = routeActivity(e.Request.Pattern)
+		op.event.ResourceType = strings.TrimSuffix(collection, "s")
 		if collection == "volumes" && strings.HasPrefix(suffix, "files") {
 			if strings.Contains(suffix, "/parts/") {
 				return nil
@@ -181,18 +149,18 @@ func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 		}
 		op.before = activityState(target)
 	}
-	if scope, _ := e.Get(apiKeyNamespace).(string); scope != "" && op.event.Namespace != scope {
+	if isAPIKey(e.Auth) && op.event.Namespace != e.Auth.GetString("namespace") {
 		return nil
 	}
 	ns, err := e.App.FindRecordById("namespaces", op.event.Namespace)
 	if err != nil {
 		return nil
 	}
-	if !e.HasSuperuserAuth() && !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+	if !e.HasSuperuserAuth() && !canAccess(e.App, e.Auth, ns, "writers") {
 		return nil
 	}
 	// Prefer the actual child resource over its owning service/namespace.
-	childCollections := map[string]string{"domain": "domains", "route": "service_routes", "webhook": "webhooks", "secret": "secrets", "scheduled_job": "scheduled_jobs", "member": "namespace_members", "snapshot": "volume_snapshots"}
+	childCollections := map[string]string{"api_key": apiKeysCollection, "domain": "domains", "route": "service_routes", "webhook": "webhooks", "secret": "secrets", "scheduled_job": "scheduled_jobs", "member": "namespace_members", "snapshot": "volume_snapshots"}
 	kind := strings.Split(op.event.Action, ".")[0]
 	if collection := childCollections[kind]; collection != "" && !strings.HasPrefix(path, "collections/") {
 		op.collection = collection
@@ -200,7 +168,7 @@ func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 		op.event.ResourceID = ""
 		op.event.ResourceName = ""
 		op.before = nil
-		slot := map[string]string{"scheduled_job": "job", "member": "member", "snapshot": "snapshot"}[kind]
+		slot := map[string]string{"scheduled_job": "job", "member": "member", "snapshot": "snapshot", "api_key": "key"}[kind]
 		if slot == "" {
 			slot = kind
 		}

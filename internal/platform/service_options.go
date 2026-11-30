@@ -24,7 +24,7 @@ type serviceOption struct {
 // Read-only choice discovery; this route intentionally creates no activity.
 func (p *Platform) serviceOptions(e *core.RequestEvent) error {
 	ns, err := e.App.FindRecordById("namespaces", e.Request.PathValue("id"))
-	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+	if err != nil || !canAccess(e.App, e.Auth, ns, "writers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
 	q := e.Request.URL.Query()
