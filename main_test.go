@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tests"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
 )
 
@@ -130,6 +132,67 @@ func TestLegalPageRoutes(t *testing.T) {
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, c.path, nil))
 		if rec.Code != c.code || rec.Header().Get("Location") != c.location || !strings.Contains(rec.Body.String(), c.body) {
 			t.Fatalf("%s: got %d %q %s", c.path, rec.Code, rec.Header().Get("Location"), rec.Body.String())
+		}
+	}
+}
+
+func TestAPIReferenceRoutes(t *testing.T) {
+	dir := t.TempDir()
+	assets := filepath.Join(dir, "api-reference")
+	if err := os.Mkdir(assets, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"index.html":   "<!doctype html><h1>AngelCloud API</h1>",
+		"openapi.json": `{"openapi":"3.1.0"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(assets, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, err := tests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Cleanup)
+	r, err := apis.NewRouter(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindAPIReference(r, dir)
+	r.GET("/{path...}", func(e *core.RequestEvent) error { return serveWebsiteNotFound(e, dir) })
+	mux, err := r.BuildMux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, contentType, body, location string
+		status                            int
+	}{
+		{"/api", "text/html", "AngelCloud API", "", http.StatusOK},
+		{"/api/", "", "", "/api", http.StatusMovedPermanently},
+		{"/api/openapi.json", "application/json", `"openapi":"3.1.0"`, "", http.StatusOK},
+		{"/api/health", "application/json", "API is healthy.", "", http.StatusOK},
+		{"/api/collections/unknown/records", "application/json", `"status":404`, "", http.StatusNotFound},
+		{"/api/unknown", "application/json", `"status":404`, "", http.StatusNotFound},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			if rec.Code != tc.status || rec.Header().Get("Location") != tc.location ||
+				!strings.HasPrefix(rec.Header().Get("Content-Type"), tc.contentType) || !strings.Contains(rec.Body.String(), tc.body) {
+				t.Fatalf("got %d, headers %v, body %q", rec.Code, rec.Header(), rec.Body.String())
+			}
+		})
+	}
+	for path, name := range map[string]string{"/api": "index.html", "/api/openapi.json": "openapi.json"} {
+		if err := os.Remove(filepath.Join(assets, name)); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+			t.Fatalf("missing asset %s: got %d, headers %v", path, rec.Code, rec.Header())
 		}
 	}
 }

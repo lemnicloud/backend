@@ -68,6 +68,7 @@ func main() {
 				})
 			}
 			bindLegalPages(se.Router, consoleDir)
+			bindAPIReference(se.Router, consoleDir)
 			// Leave API and admin misses as PocketBase errors; website misses get HTML.
 			se.Router.GET("/{path...}", func(e *core.RequestEvent) error {
 				return serveWebsiteNotFound(e, consoleDir)
@@ -268,6 +269,23 @@ func bindLegalPages(r *router.Router[*core.RequestEvent], consoleDir string) {
 			return e.Redirect(http.StatusMovedPermanently, "/"+page)
 		})
 	}
+}
+
+func bindAPIReference(r *router.Router[*core.RequestEvent], consoleDir string) {
+	r.GET("/api", func(e *core.RequestEvent) error {
+		return serveConsolePage(e, consoleDir, "api-reference/index.html")
+	})
+	r.GET("/api/{$}", func(e *core.RequestEvent) error {
+		return e.Redirect(http.StatusMovedPermanently, "/api")
+	})
+	r.GET("/api/openapi.json", func(e *core.RequestEvent) error {
+		raw, err := os.ReadFile(filepath.Join(consoleDir, "api-reference", "openapi.json"))
+		if err != nil {
+			return e.NotFoundError("", nil)
+		}
+		e.Response.Header().Set("Cache-Control", "no-cache")
+		return e.Blob(http.StatusOK, "application/json", raw)
+	})
 }
 
 // serveConsolePage sends a static page of the console build, or the website 404 when the
