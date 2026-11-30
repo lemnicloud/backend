@@ -20,6 +20,7 @@ import (
 
 const apiKeyPrefix = "ac_key_"
 const apiKeyActorID = "apiKeyActorID"
+const apiKeyNamespace = "apiKeyNamespace"
 
 type apiKeyInfo struct {
 	ID         string `json:"id"`
@@ -46,6 +47,12 @@ func bindAPIKeys(se *core.ServeEvent) {
 	keys.GET("", listAPIKeys)
 	keys.POST("", requireApproved(createAPIKey)).Bind(apis.BodyLimit(4096))
 	keys.DELETE("/{key}", revokeAPIKey)
+}
+
+func bindAPIKeyRecordWrites(app core.App) {
+	guard := &hook.Handler[*core.RecordRequestEvent]{Priority: -100, Func: checkAPIKeyRecordWrite}
+	app.OnRecordCreateRequest(userWritableCollections...).Bind(guard)
+	app.OnRecordUpdateRequest(userWritableCollections...).Bind(guard)
 }
 
 func listAPIKeys(e *core.RequestEvent) error {
@@ -75,15 +82,15 @@ func createAPIKey(e *core.RequestEvent) error {
 	if name == "" || utf8.RuneCountInString(name) > 64 {
 		return e.BadRequestError("Enter an API key name of 1 to 64 characters.", nil)
 	}
-	if body.Permission != "read" && body.Permission != "deploy" {
-		return e.BadRequestError("Choose Read or Read + Write permission.", nil)
+	if body.Permission != "read" && body.Permission != "deploy" && body.Permission != "write" {
+		return e.BadRequestError("Choose Read, Read + Write, or Manage resources permission.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", body.Namespace)
 	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
-	if body.Permission == "deploy" && !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
-		return e.ForbiddenError("Read + Write keys require write access to the namespace.", nil)
+	if body.Permission != "read" && !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
+		return e.ForbiddenError("Deployment and resource management keys require write access to the namespace.", nil)
 	}
 	collection, err := e.App.FindCachedCollectionByNameOrId("api_keys")
 	if err != nil {
@@ -168,26 +175,28 @@ func authenticateAPIKey(e *core.RequestEvent) error {
 	if err != nil || !hasNamespaceAccess(e.App, ns, owner.Id, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
-	if err := authorizeAPIKey(e, key, ns.Id); err != nil {
+	if err := authorizeAPIKey(e, key.GetString("permission"), ns, owner.Id); err != nil {
 		return err
 	}
 	e.Auth = owner
 	e.Set(apiKeyActorID, key.Id)
+	e.Set(apiKeyNamespace, ns.Id)
 	return e.Next()
 }
 
-func authorizeAPIKey(e *core.RequestEvent, key *core.Record, namespace string) error {
+func authorizeAPIKey(e *core.RequestEvent, permission string, ns *core.Record, ownerID string) error {
+	namespace := ns.Id
 	id := e.Request.PathValue("id")
 	switch e.Request.Pattern {
 	case "GET /api/collections/{collection}/records", "GET /api/collections/{collection}/records/{id}":
-		return authorizeAPIKeyRecordRead(e, namespace, id)
+		return authorizeAPIKeyRecordRead(e, permission, namespace, id)
 	case "GET /api/namespaces/{id}/usage", "GET /api/namespaces/{id}/activity", "GET /api/namespaces/{id}/latest-deployments":
 		if id != namespace {
 			return e.NotFoundError("Namespace not found.", nil)
 		}
 		return nil
 	case "POST /api/services/{id}/deploy":
-		if key.GetString("permission") != "deploy" {
+		if permission != "deploy" && permission != "write" {
 			return e.ForbiddenError("This API key has read permission.", nil)
 		}
 		fallthrough
@@ -198,10 +207,13 @@ func authorizeAPIKey(e *core.RequestEvent, key *core.Record, namespace string) e
 		}
 		return nil
 	}
+	if permission == "write" {
+		return authorizeResourceKey(e, ns, ownerID)
+	}
 	return e.ForbiddenError("This endpoint does not accept API keys.", nil)
 }
 
-func authorizeAPIKeyRecordRead(e *core.RequestEvent, namespace, id string) error {
+func authorizeAPIKeyRecordRead(e *core.RequestEvent, permission, namespace, id string) error {
 	collection, err := e.App.FindCachedCollectionByNameOrId(e.Request.PathValue("collection"))
 	if err != nil {
 		return e.NotFoundError("Collection not found.", nil)
@@ -211,6 +223,10 @@ func authorizeAPIKeyRecordRead(e *core.RequestEvent, namespace, id string) error
 	case "namespaces":
 		field = "id"
 	case "services", "releases", "deployments":
+	case "networks", "volumes", "namespace_members", "domains", "service_routes":
+		if permission != "write" {
+			return e.ForbiddenError("Manage resources permission is required for this collection.", nil)
+		}
 	default:
 		return e.ForbiddenError("This collection does not accept API keys.", nil)
 	}

@@ -80,7 +80,6 @@ func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 			}
 		} else if len(parts) == 3 && e.Request.Method == "POST" {
 			if c.Name == "namespaces" {
-
 				return op
 			}
 			info, err := e.RequestInfo()
@@ -181,6 +180,9 @@ func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 			op.event.Namespace = target.Id
 		}
 		op.before = activityState(target)
+	}
+	if scope, _ := e.Get(apiKeyNamespace).(string); scope != "" && op.event.Namespace != scope {
+		return nil
 	}
 	ns, err := e.App.FindRecordById("namespaces", op.event.Namespace)
 	if err != nil {

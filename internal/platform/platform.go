@@ -101,6 +101,7 @@ func Register(app core.App) *Platform {
 	p.bindPlatformConfig()
 	p.bindTierGroups()
 	p.bindApproved()
+	bindAPIKeyRecordWrites(app)
 	p.bindDeploys()
 	p.bindEdges()
 	p.bindDomains()
