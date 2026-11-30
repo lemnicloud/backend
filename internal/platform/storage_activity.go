@@ -59,8 +59,13 @@ func (p *Platform) bindStorageActivity() {
 		return e.Next()
 	})
 	p.app.OnServe().BindFunc(func(e *core.ServeEvent) error {
-		e.Router.POST("/internal/storage/activity", p.ingestStorageActivity).Bind(apis.BodyLimit(8192))
-		e.Router.POST("/internal/storage/activity/batch", p.ingestStorageActivityBatch).Bind(apis.BodyLimit(maxStorageActivityBatch*8192 + 1024))
+		// These handlers authenticate with edge tokens instead of PocketBase tokens.
+		e.Router.POST("/internal/storage/activity", p.ingestStorageActivity).
+			Unbind(apis.DefaultRejectUnknownTokenMiddlewareId).
+			Bind(apis.BodyLimit(8192))
+		e.Router.POST("/internal/storage/activity/batch", p.ingestStorageActivityBatch).
+			Unbind(apis.DefaultRejectUnknownTokenMiddlewareId).
+			Bind(apis.BodyLimit(maxStorageActivityBatch*8192 + 1024))
 		return e.Next()
 	})
 }

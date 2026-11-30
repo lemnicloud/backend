@@ -53,7 +53,10 @@ var webhookKinds = []string{webhookGitHub, webhookGitLab, webhookGitea, webhookG
 var commitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func (p *Platform) bindWebhookRoutes(se *core.ServeEvent) {
-	se.Router.POST("/api/webhooks/{id}", p.receiveWebhook).Bind(apis.BodyLimit(maxWebhookBody))
+	// The delivery handler validates webhook signatures and bearer secrets itself.
+	se.Router.POST("/api/webhooks/{id}", p.receiveWebhook).
+		Unbind(apis.DefaultRejectUnknownTokenMiddlewareId).
+		Bind(apis.BodyLimit(maxWebhookBody))
 	se.Router.GET("/api/services/{id}/webhooks", p.listWebhooks).Bind(apis.RequireAuth("users"))
 	se.Router.POST("/api/services/{id}/webhooks", requireApproved(p.createWebhook)).Bind(apis.RequireAuth("users"))
 	se.Router.PATCH("/api/services/{id}/webhooks/{webhook}", requireApproved(p.updateWebhook)).Bind(apis.RequireAuth("users"))

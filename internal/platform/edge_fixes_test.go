@@ -12,14 +12,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	edgev1 "angelcloud/backend/api/edge/v1"
-	"ganigeorgiev.com/pocketbase/pocketbase/core"
-	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -150,7 +149,7 @@ func TestKproxyProtocol2CertificatesByHash(t *testing.T) {
 func TestStorageActivityBatch(t *testing.T) {
 	app, ns, _, volume, secret := directStorageFixture(t)
 	edge := kproxyEdge(t, app)
-	p := &Platform{app: app}
+	mux := storageActivityMux(t, app)
 	record := func(id string) storageActivity {
 		return storageActivity{RequestID: strings.Repeat(id, 32), NamespaceID: ns.Id, VolumeID: volume.Id, AccessKeyID: secret.GetString("access_key_id"), Action: "s3.object_written", Key: "k", AcceptedUnixMs: time.Now().UnixMilli()}
 	}
@@ -162,9 +161,7 @@ func TestStorageActivityBatch(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+strings.Repeat("test-token-", 4))
 		r.Header.Set("X-Edge-Id", edge.Id)
 		w := httptest.NewRecorder()
-		if err := p.ingestStorageActivityBatch(&core.RequestEvent{App: app, Event: router.Event{Request: r, Response: w}}); err != nil {
-			return 0, nil
-		}
+		mux.ServeHTTP(w, r)
 		var out struct {
 			Statuses []int `json:"statuses"`
 		}
@@ -181,7 +178,7 @@ func TestStorageActivityBatch(t *testing.T) {
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("stored %d records, want 2: %v", len(rows), err)
 	}
-	if code, _ := call(); code != 0 {
-		t.Fatal("an empty batch was accepted")
+	if code, _ := call(); code != http.StatusBadRequest {
+		t.Fatalf("empty batch returned %d", code)
 	}
 }
