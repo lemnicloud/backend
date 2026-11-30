@@ -27,12 +27,14 @@ type apiKeyInfo struct {
 	Namespace  string `json:"namespace"`
 	Permission string `json:"permission"`
 	Created    string `json:"created"`
+	Preview    string `json:"preview"`
 }
 
 func apiKeyMetadata(key *core.Record) apiKeyInfo {
 	return apiKeyInfo{
 		ID: key.Id, Name: key.GetString("name"), Namespace: key.GetString("namespace"),
 		Permission: key.GetString("permission"), Created: key.GetString("created"),
+		Preview: apiKeyPrefix + key.Id[:min(5, len(key.Id))] + "…" + key.GetString("suffix"),
 	}
 }
 
@@ -74,14 +76,14 @@ func createAPIKey(e *core.RequestEvent) error {
 		return e.BadRequestError("Enter an API key name of 1 to 64 characters.", nil)
 	}
 	if body.Permission != "read" && body.Permission != "deploy" {
-		return e.BadRequestError("Choose Read or Deploy permission.", nil)
+		return e.BadRequestError("Choose Read or Read + Write permission.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", body.Namespace)
 	if err != nil || !hasNamespaceAccess(e.App, ns, e.Auth.Id, "readers") {
 		return e.NotFoundError("Namespace not found.", nil)
 	}
 	if body.Permission == "deploy" && !hasNamespaceAccess(e.App, ns, e.Auth.Id, "writers") {
-		return e.ForbiddenError("Deploy keys require write access to the namespace.", nil)
+		return e.ForbiddenError("Read + Write keys require write access to the namespace.", nil)
 	}
 	collection, err := e.App.FindCachedCollectionByNameOrId("api_keys")
 	if err != nil {
@@ -89,12 +91,14 @@ func createAPIKey(e *core.RequestEvent) error {
 	}
 	key := core.NewRecord(collection)
 	key.Id = security.RandomStringWithAlphabet(core.DefaultIdLength, core.DefaultIdAlphabet)
-	token := apiKeyPrefix + key.Id + "." + randomHex(32)
+	secret := randomHex(32)
+	token := apiKeyPrefix + key.Id + "." + secret
 	key.Set("owner", e.Auth.Id)
 	key.Set("namespace", ns.Id)
 	key.Set("permission", body.Permission)
 	key.Set("name", name)
 	key.Set("token_hash", apiKeyHash(e.Auth, token))
+	key.Set("suffix", secret[len(secret)-4:])
 	if err := e.App.Save(key); err != nil {
 		return e.InternalServerError("Could not create API key.", err)
 	}

@@ -85,9 +85,27 @@ func TestAPIKeyLifecycleAndPermissions(t *testing.T) {
 	if stored := key.GetString("token_hash"); len(stored) != 64 || strings.Contains(created.Token, stored) {
 		t.Fatal("expected a stored digest distinct from the token")
 	}
+	prefix := apiKeyPrefix + created.ID[:5] + "…"
+	wantPreview := prefix + created.Token[len(created.Token)-4:]
+	if created.Preview != wantPreview {
+		t.Fatal("expected the preview to match the beginning and end of the key")
+	}
 	list := activityCall(t, app, session, "GET", keys, "", 200)
-	if strings.Contains(string(list), created.Token) || strings.Contains(string(list), "token") || !strings.Contains(string(list), created.ID) {
+	var listed []apiKeyInfo
+	if err := json.Unmarshal(list, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(list), created.Token) || strings.Contains(string(list), "token") ||
+		len(listed) != 1 || listed[0].ID != created.ID || listed[0].Preview != wantPreview {
 		t.Fatal("API key list must expose metadata only")
+	}
+	key.Set("suffix", "")
+	if err := app.Save(key); err != nil {
+		t.Fatal(err)
+	}
+	list = activityCall(t, app, session, "GET", keys, "", 200)
+	if err := json.Unmarshal(list, &listed); err != nil || len(listed) != 1 || listed[0].Preview != prefix {
+		t.Fatal("existing keys without a stored ending should display their known prefix")
 	}
 	if list := activityCall(t, app, otherSession, "GET", keys, "", 200); string(list) != "[]" {
 		t.Fatal("another user's API key appeared in the list")
