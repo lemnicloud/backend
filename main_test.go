@@ -164,8 +164,8 @@ func TestAPIReferenceRoutes(t *testing.T) {
 		path, contentType, body, location string
 		status                            int
 	}{
-		{"/api", "text/html", "angelbase API", "", http.StatusOK},
-		{"/api/", "", "", "/api", http.StatusMovedPermanently},
+		{"/api/", "text/html", "angelbase API", "", http.StatusOK},
+		{"/api", "", "", "/api/", http.StatusMovedPermanently},
 		{"/api/openapi.json", "application/json", `"x-cli":"services deploy"`, "", http.StatusOK},
 		{"/api/health", "application/json", "API is healthy.", "", http.StatusOK},
 		{"/api/collections/unknown/records", "application/json", `"status":404`, "", http.StatusNotFound},
@@ -184,7 +184,7 @@ func TestAPIReferenceRoutes(t *testing.T) {
 	if err := os.Remove(filepath.Join(assets, "index.html")); err != nil {
 		t.Fatal(err)
 	}
-	for path, status := range map[string]int{"/api": http.StatusNotFound, "/api/openapi.json": http.StatusOK} {
+	for path, status := range map[string]int{"/api/": http.StatusNotFound, "/api/openapi.json": http.StatusOK} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != status || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {

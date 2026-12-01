@@ -273,11 +273,12 @@ func bindLegalPages(r *router.Router[*core.RequestEvent], consoleDir string) {
 }
 
 func bindAPIReference(r *router.Router[*core.RequestEvent], consoleDir string) {
-	r.GET("/api", func(e *core.RequestEvent) error {
+	// /api/ is the reference's address, like /docs/ and /app/.
+	r.GET("/api/{$}", func(e *core.RequestEvent) error {
 		return serveConsolePage(e, consoleDir, "api-reference/index.html")
 	})
-	r.GET("/api/{$}", func(e *core.RequestEvent) error {
-		return e.Redirect(http.StatusMovedPermanently, "/api")
+	r.GET("/api", func(e *core.RequestEvent) error {
+		return e.Redirect(http.StatusMovedPermanently, "/api/")
 	})
 	// The backend owns the API contract, so it serves the spec it embeds. The API reference
 	// page in the console build loads it from here.
