@@ -231,9 +231,16 @@ func (h *human) table(rows []apiformat.Object, indent string) {
 			widths[i] = max(widths[i], utf8.RuneCountInString(cell))
 		}
 	}
-	// Keep the columns that fit the terminal, in the API's order.
+	// Fill the terminal width with the columns that say most about a row, and show them in
+	// that order: identity, then state, then the rest in the API's order. A wide table
+	// drops its least useful columns.
+	order := make([]int, len(columns))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return columnRank(columns[a]) - columnRank(columns[b]) })
 	shown, used := []int{}, utf8.RuneCountInString(indent)
-	for i := range columns {
+	for _, i := range order {
 		need := widths[i]
 		if len(shown) > 0 {
 			need += 2
@@ -243,6 +250,12 @@ func (h *human) table(rows []apiformat.Object, indent string) {
 		}
 		shown, used = append(shown, i), used+need
 	}
+	slices.SortStableFunc(shown, func(a, b int) int {
+		if rank := columnRank(columns[a]) - columnRank(columns[b]); rank != 0 {
+			return rank
+		}
+		return a - b
+	})
 	line := func(values func(i int) string) {
 		var b strings.Builder
 		b.WriteString(indent)
@@ -260,14 +273,26 @@ func (h *human) table(rows []apiformat.Object, indent string) {
 	for r := range rows {
 		line(func(i int) string { return cells[r][i] })
 	}
-	if hidden := len(columns) - len(shown); hidden > 0 {
-		names := []string{}
-		for i := range columns {
-			if !slices.Contains(shown, i) {
-				names = append(names, columns[i])
-			}
-		}
-		h.printf("%s(%d more %s: %s. Use --format yaml to see every field.)\n", indent, hidden, plural(int64(hidden), "column", "columns"), strings.Join(names, ", "))
+}
+
+// Columns that identify a row come first, then its state, then the rest. Timestamps
+// and verification material come last.
+var (
+	identityColumns = []string{"id", "name", "slug", "hostname", "handle", "path", "title"}
+	stateColumns    = []string{"status", "desired_state", "state", "kind", "type", "level", "role", "enabled", "result", "action"}
+)
+
+func columnRank(name string) int {
+	switch {
+	case slices.Contains(identityColumns, name):
+		return 0
+	case slices.Contains(stateColumns, name):
+		return 1
+	case name == "created" || name == "updated" || strings.HasSuffix(name, "_at") || strings.HasSuffix(name, "_since") ||
+		strings.HasSuffix(name, "_token") || strings.HasSuffix(name, "_hash"):
+		return 3
+	default:
+		return 2
 	}
 }
 

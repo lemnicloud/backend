@@ -39,8 +39,16 @@ func TestHumanTable(t *testing.T) {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 	narrow := render(t, servicePage, FormatHuman, 40)
-	if !strings.HasPrefix(narrow, "ID               NAME    TYPE\n") || !strings.Contains(narrow, "(5 more columns: desired_state") {
+	if !strings.HasPrefix(narrow, "ID               NAME    TYPE\n") || strings.Contains(narrow, "more column") {
 		t.Fatalf("narrow table:\n%s", narrow)
+	}
+	// Identity and state win the width over long fields that come first in the record.
+	domains := `{"items":[{"certificate_issuer":"Let's Encrypt R11 intermediate","certificate_names":["app.example.org","www.app.example.org"],` +
+		`"verification_token":"a5b6c7d8e9f0a1b2c3d4e5f6","id":"dom000000000001","hostname":"app.example.org","status":"active",` +
+		`"created":"2026-11-30 10:00:00.000Z","verified_at":"2026-11-30 10:05:00.000Z"}]}`
+	got = render(t, domains, FormatHuman, 80)
+	if !strings.HasPrefix(got, "ID               HOSTNAME         STATUS") || strings.Contains(got, "more column") {
+		t.Fatalf("domain table:\n%s", got)
 	}
 }
 
