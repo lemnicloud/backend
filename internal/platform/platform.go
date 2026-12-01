@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"angelcloud/backend/internal/pbauth"
+
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
@@ -19,6 +21,10 @@ type Platform struct {
 	scheduledMu       sync.Mutex
 	scheduledStopped  atomic.Bool
 	scheduledHandlers map[string]scheduledJobHandler
+
+	oauth           *pbauth.Provider
+	oauthDelegation sync.Map
+	oauthIssuer     string
 
 	app          core.App
 	notifier     *notifier
@@ -63,6 +69,25 @@ type Platform struct {
 func Register(app core.App) *Platform {
 	p := &Platform{app: app, notifier: newNotifier(), edgeNotifier: newNotifier(), shells: newShellHub(), files: newFileHub(),
 		webhookLimits: newTokenBuckets(5, 12*time.Second), webhookFailures: newTokenBuckets(20, 3*time.Second)}
+	oauthIPLimits, oauthClientLimits := newTokenBuckets(200, time.Second), newTokenBuckets(75, time.Second)
+	p.oauthIssuer = configuredOAuthIssuer()
+	p.oauth = pbauth.Register(app, pbauth.Config{
+		Issuer: p.oauthIssuer, Users: "users", ConsentURL: "/app/consent/{handle}",
+		Scopes:          []string{"namespaces:read", "namespaces:write", "namespaces:delete"},
+		Resources:       map[string]string{"api": p.oauthIssuer + "/api", "mcp": p.oauthIssuer + "/mcp"},
+		Approved:        func(user *core.Record) bool { return user.GetBool("approved") },
+		Approve:         approveOAuthKey,
+		Choices:         oauthNamespaceChoices,
+		Claims:          p.oauthIdentityClaims,
+		CIMDHosts:       oauthCIMDHosts,
+		IdentityEnabled: oauthIdentityEnabled,
+		Limit: func(address, client string) time.Duration {
+			if wait := oauthIPLimits.take(address); wait != 0 {
+				return wait
+			}
+			return oauthClientLimits.take(address + "|" + client)
+		},
+	})
 
 	p.edgeCertificates = newEdgeCertificateManager()
 	// A changed domain, for example one now pointed at the edge, is tried on the next pass.
@@ -133,8 +158,21 @@ func Register(app core.App) *Platform {
 		p.bindAPIKeys(se)
 		bindUserAPIKeys(se)
 		bindAPIFormats(se)
-		bindMCP(se)
+		p.bindMCP(se)
+		p.bindOAuthResources(se)
+		bindOAuthConnections(se)
 		r := newRoutes(se)
+		r.GET("/.well-known/oauth-authorization-server", p.oauth.Metadata, publicAccess())
+		r.GET("/.well-known/openid-configuration", p.oauth.IdentityMetadata, publicAccess())
+		r.GET("/oauth/jwks.json", p.oauth.JWKS, publicAccess())
+		r.GET("/oauth/userinfo", p.oauth.UserInfo, publicAccess()).Unbind(apis.DefaultActivityLoggerMiddlewareId, apis.DefaultLoadAuthTokenMiddlewareId, apis.DefaultRejectUnknownTokenMiddlewareId)
+		r.POST("/oauth/userinfo", p.oauth.UserInfo, publicAccess()).Bind(apis.BodyLimit(4096)).Unbind(apis.DefaultActivityLoggerMiddlewareId, apis.DefaultLoadAuthTokenMiddlewareId, apis.DefaultRejectUnknownTokenMiddlewareId)
+		r.GET("/oauth/authorize", p.oauth.Authorize, publicAccess()).Unbind(apis.DefaultActivityLoggerMiddlewareId)
+		r.POST("/oauth/authorize", p.oauth.Authorize, publicAccess()).Bind(apis.BodyLimit(16 << 10)).Unbind(apis.DefaultActivityLoggerMiddlewareId)
+		r.POST("/oauth/token", p.oauth.Token, publicAccess()).Bind(apis.BodyLimit(16<<10)).Unbind(apis.DefaultActivityLoggerMiddlewareId, apis.DefaultLoadAuthTokenMiddlewareId, apis.DefaultRejectUnknownTokenMiddlewareId)
+		r.POST("/oauth/revoke", p.oauth.Revoke, publicAccess()).Bind(apis.BodyLimit(16<<10)).Unbind(apis.DefaultActivityLoggerMiddlewareId, apis.DefaultLoadAuthTokenMiddlewareId, apis.DefaultRejectUnknownTokenMiddlewareId)
+		r.GET("/api/oauth/consent/{handle}", p.oauth.Consent, publicAccess()).Unbind(apis.DefaultActivityLoggerMiddlewareId)
+		r.POST("/api/oauth/consent/{handle}", p.oauth.Consent, userOnly()).Bind(apis.BodyLimit(4096)).Unbind(apis.DefaultActivityLoggerMiddlewareId)
 		svc, ns := servicePath("id"), namespacePath("id")
 		r.GET("/api/services/{id}/traffic-configs", p.serviceTrafficConfigs, readAccess(svc))
 		r.POST("/api/services/{id}/deploy", requireApproved(p.deploy), writeAccess(svc).logs("deployment.requested"))

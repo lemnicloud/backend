@@ -233,6 +233,16 @@ func apiKeyHash(hashKey []byte, token string) string {
 // namespace belongs to is disabled. A user key stops while its user is not approved.
 func apiKeyUsable(app core.App, key *core.Record) error {
 	if isUserKey(key) {
+		if clientID := key.GetString("oauth_client"); clientID != "" {
+			client, err := app.FindRecordById("oauth_clients", clientID)
+			if err != nil || client.GetBool("disabled") {
+				return errors.New("the OAuth client is disabled")
+			}
+			connection, err := app.FindFirstRecordByData("oauth_connections", "key", key.Id)
+			if err != nil || connection.GetBool("revoked") || connection.GetString("user") != key.GetString("user") {
+				return errors.New("the OAuth connection is revoked")
+			}
+		}
 		user, err := app.FindRecordById("users", key.GetString("user"))
 		if err != nil || !user.GetBool("approved") {
 			return errors.New("the key's account is disabled")

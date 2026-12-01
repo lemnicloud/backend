@@ -118,6 +118,11 @@ func activityUser(e *core.RequestEvent, event *activityEvent) {
 		event.ActorKind = "api_key"
 		event.ActorID = e.Auth.Id
 		event.ActorLabel = "API key " + e.Auth.GetString("name")
+		if id := e.Auth.GetString("oauth_client"); id != "" {
+			if client, err := e.App.FindRecordById("oauth_clients", id); err == nil {
+				event.ActorLabel = "API key " + activityLabel(client)
+			}
+		}
 		if user, err := e.App.FindRecordById("users", e.Auth.GetString("user")); isUserKey(e.Auth) && err == nil {
 			event.ActorLabel += " of " + activityLabel(user)
 		}

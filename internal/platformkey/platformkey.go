@@ -287,3 +287,12 @@ func APIKeyHashKey(dataDir string) ([]byte, error) {
 	}
 	return hkdf.Key(sha256.New, key, nil, "angelcloud/api-key/v1", 32)
 }
+
+// OAuthTokenHashKey derives the key for OAuth request, code, and token digests.
+func OAuthTokenHashKey(dataDir string) ([]byte, error) {
+	key, err := read(Location(dataDir))
+	if err != nil {
+		return nil, err
+	}
+	return hkdf.Key(sha256.New, key, nil, "angelcloud/oauth-token/v1", 32)
+}

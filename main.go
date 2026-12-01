@@ -52,6 +52,11 @@ func main() {
 			// The public landing page is landing.html, at /.
 			files := apis.Static(os.DirFS(consoleDir), true)
 			se.Router.GET("/app/{path...}", func(e *core.RequestEvent) error {
+				if strings.HasPrefix(e.Request.URL.Path, "/app/consent/") {
+					e.Response.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+					e.Response.Header().Set("Referrer-Policy", "no-referrer")
+					e.Response.Header().Set("Cache-Control", "no-store")
+				}
 				return serveConsoleOrFile(e, consoleDir, files)
 			})
 			se.Router.GET("/app", func(e *core.RequestEvent) error {

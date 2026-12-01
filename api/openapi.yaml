@@ -158,13 +158,13 @@ paths:
       description: The hosted MCP server uses JSON responses and does not open a standalone event stream.
       tags: [Platform]
       responses:
-        "401": { description: An API key is required. }
+        "401": { description: An API key or OAuth access token is required. }
         "405": { description: Use POST for MCP requests. }
     post:
       operationId: mcpRequest
       x-access-level: read
       summary: Send an MCP message
-      description: Streamable HTTP endpoint. Use `discover_abcli_commands` to find CLI commands and their usage. Structured command output defaults to TOON. Pass `--format` in the execution tool arguments to override it. The key's access level applies to each API operation.
+      description: Streamable HTTP endpoint. Use `discover_abcli_commands` to find CLI commands and their usage. Structured command output defaults to TOON. Pass `--format` in the execution tool arguments to override it. The credential's access level applies to each API operation. OAuth clients can discover the authorization server through the protected resource metadata.
       tags: [Platform]
       requestBody:
         required: true
@@ -185,7 +185,7 @@ paths:
             application/json:
               schema: { type: object }
         "202": { description: Notification accepted. }
-        "401": { description: An API key is required. }
+        "401": { description: An API key or OAuth access token is required. }
   /api/collections/namespaces/records:
     get:
       operationId: listNamespaces

@@ -42,7 +42,7 @@ func NewTerminalCommand(version, origin, key, namespace string) (*cobra.Command,
 	root := &cobra.Command{
 		Use:           "abcli <resource> <action>",
 		Short:         "Manage your Angelbase namespaces from the terminal",
-		Long:          "Deploy services, manage infrastructure, and inspect activity in your Angelbase namespaces.\n\nSet ANGELBASE_API_KEY to authenticate. ANGELBASE_URL defaults to " + DefaultOrigin + ".\nA user API key can reach several namespaces: choose one with --namespace or " + NamespaceEnv + ".\nOutput is human-readable by default. Use --format or " + FormatEnv + " for json, yaml, or toon.",
+		Long:          "Deploy services, manage infrastructure, and inspect activity in your Angelbase namespaces.\n\nRun abcli login or set ANGELBASE_API_KEY to authenticate. ANGELBASE_URL defaults to " + DefaultOrigin + ".\nA user API key can reach several namespaces: choose one with --namespace or " + NamespaceEnv + ".\nOutput is human-readable by default. Use --format or " + FormatEnv + " for json, yaml, or toon.",
 		Example:       "  abcli services list --per-page 20\n  abcli namespaces latest-deployments --namespace acme\n  abcli help services deploy",
 		Version:       version,
 		Args:          terminalArgs(cobra.NoArgs),
@@ -57,7 +57,7 @@ func NewTerminalCommand(version, origin, key, namespace string) (*cobra.Command,
 		&cobra.Group{ID: "account", Title: "Namespace and platform"},
 		&cobra.Group{ID: "cli", Title: "CLI tools"},
 	)
-	root.AddCommand(updateCommand(origin))
+	root.AddCommand(updateCommand(origin), loginCommand(origin))
 	root.SetHelpCommandGroupID("cli")
 	root.SetCompletionCommandGroupID("cli")
 	root.SetVersionTemplate("{{.Version}}\n")
@@ -98,7 +98,11 @@ func NewTerminalCommand(version, origin, key, namespace string) (*cobra.Command,
 					}
 					return err
 				}
-				client, err := NewClient(origin, key, "", nil)
+				credential, err := terminalCredential(cmd.Context(), origin, key)
+				if err != nil {
+					return err
+				}
+				client, err := NewClient(origin, credential, "", nil)
 				if err != nil {
 					return usage("%s", err)
 				}

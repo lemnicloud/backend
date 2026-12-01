@@ -198,8 +198,8 @@ func (l *domainLookup) uploadedConflict(d *core.Record) string {
 	return ""
 }
 
-// checkPlatformKey runs before the server starts: certificate keys and namespace keys are
-// unreadable without the platform key, so a missing one must be restored, not replaced.
+// checkPlatformKey runs before the server starts. Existing credentials and
+// encrypted data require restoring the original platform key.
 func checkPlatformKey(app core.App) error {
 	certificates, err := app.CountRecords("domains", dbx.Not(dbx.HashExp{"certificate_key_encrypted": ""}))
 	if err != nil {
@@ -213,7 +213,19 @@ func checkPlatformKey(app core.App) error {
 	if err != nil {
 		return err
 	}
-	return platformkey.Ensure(app.DataDir(), certificates+namespaces+assets > 0)
+	oauthClients, err := app.CountRecords("oauth_clients", dbx.Not(dbx.HashExp{"client_secret_sealed": ""}))
+	if err != nil {
+		return err
+	}
+	var oauthState int64
+	for _, name := range []string{"oauth_requests", "oauth_tokens", "oauth_signing_keys"} {
+		count, err := app.CountRecords(name)
+		if err != nil {
+			return err
+		}
+		oauthState += count
+	}
+	return platformkey.Ensure(app.DataDir(), certificates+namespaces+assets+oauthClients+oauthState > 0)
 }
 
 // The domain id is the additional data, so a ciphertext can't be moved to another domain.

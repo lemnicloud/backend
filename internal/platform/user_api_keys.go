@@ -30,7 +30,7 @@ func bindUserAPIKeys(se *core.ServeEvent) {
 
 func userAPIKey(e *core.RequestEvent) (*core.Record, error) {
 	key, err := e.App.FindRecordById(apiKeysCollection, e.Request.PathValue("key"))
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && key.GetString("user") != e.Auth.Id) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (key.GetString("user") != e.Auth.Id || key.GetString("oauth_client") != "")) {
 		return nil, e.NotFoundError("API key not found.", nil)
 	}
 	return key, err
@@ -38,7 +38,7 @@ func userAPIKey(e *core.RequestEvent) (*core.Record, error) {
 
 func listUserAPIKeys(e *core.RequestEvent) error {
 	e.Response.Header().Set("Cache-Control", "no-store")
-	keys, err := e.App.FindRecordsByFilter(apiKeysCollection, "user = {:user}", "-created,-id", 0, 0, dbx.Params{"user": e.Auth.Id})
+	keys, err := e.App.FindRecordsByFilter(apiKeysCollection, "user = {:user} && oauth_client = ''", "-created,-id", 0, 0, dbx.Params{"user": e.Auth.Id})
 	if err != nil {
 		return err
 	}
