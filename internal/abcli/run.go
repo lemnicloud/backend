@@ -61,48 +61,49 @@ func Run(ctx context.Context, args []string, client *Client, options Options) (R
 
 	flags := pflag.NewFlagSet(cmd.Name, pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	for name, param := range cmd.Query {
-		addFlag(flags, name, param.Schema.scalar())
-	}
-	for name, field := range cmd.BodyFields {
-		if kind := field.scalar(); kind != "" {
-			addFlag(flags, kebab(name), kind)
-		}
-	}
-	var data string
-	var files []string
-	if cmd.JSONBody {
-		flags.StringVar(&data, "data", "", "")
-	}
-	if len(cmd.Files) != 0 && options.Stdin != nil {
-		flags.StringArrayVar(&files, "file", nil, "")
-	}
+	cmd.bindFlags(flags, options.Stdin != nil)
 	if err := flags.Parse(args[2:]); err != nil {
 		return Result{}, usage("%s", err)
 	}
+	return cmd.run(ctx, flags.Args(), client, flags, options)
+}
 
-	path, err := cmd.expandPath(ctx, client, flags.Args())
+func (cmd command) bindFlags(flags *pflag.FlagSet, local bool) {
+	for name, param := range cmd.Query {
+		addFlag(flags, name, param.Schema.scalar(), param.Description)
+	}
+	for name, field := range cmd.BodyFields {
+		if kind := field.scalar(); kind != "" {
+			addFlag(flags, kebab(name), kind, field.Description)
+		}
+	}
+	if cmd.JSONBody {
+		description := "Send `json` as the request body. Body flags override fields."
+		if local {
+			description += " Use inline JSON, @path, or - for stdin."
+		}
+		flags.String("data", "", description)
+	}
+	if len(cmd.Files) != 0 && local {
+		flags.StringArray("file", nil, "Attach a multipart file as `field=path`.")
+	}
+}
+
+func (cmd command) run(ctx context.Context, args []string, client *Client, flags *pflag.FlagSet, options Options) (Result, error) {
+	path, err := cmd.expandPath(ctx, client, args)
 	if err != nil {
 		return Result{}, err
 	}
 	query := url.Values{}
 	for flag, param := range cmd.Query {
 		if flags.Changed(flag) {
-			value, _ := flags.GetString(flag)
-			encoded, err := scalarJSON(param.Schema.scalar(), value)
-			if err != nil {
-				return Result{}, usage("--%s expects %s", flag, param.Schema.scalar())
-			}
-			if param.Schema.scalar() == "boolean" {
-				value = string(encoded)
-			}
-			query.Set(param.Name, value)
+			query.Set(param.Name, flags.Lookup(flag).Value.String())
 		}
 	}
 	if len(query) != 0 {
 		path += "?" + query.Encode()
 	}
-	body, contentType, err := cmd.body(ctx, client, flags, data, files, options.Stdin)
+	body, contentType, err := cmd.body(ctx, client, flags, options.Stdin)
 	if err != nil {
 		return Result{}, err
 	}
@@ -146,11 +147,32 @@ func (cmd command) expandPath(ctx context.Context, client *Client, args []string
 	return path, nil
 }
 
-func addFlag(flags *pflag.FlagSet, name, kind string) {
-	flags.String(name, "", "")
-	if kind == "boolean" {
-		flags.Lookup(name).NoOptDefVal = "true"
+func addFlag(flags *pflag.FlagSet, name, kind, description string) {
+	switch kind {
+	case "boolean":
+		flags.Bool(name, false, description)
+	case "integer", "number":
+		flags.Var(&numberFlag{kind: kind}, name, description)
+	default:
+		flags.String(name, "", description)
 	}
+}
+
+// Preserve the JSON number as entered instead of rounding it through a float.
+type numberFlag struct {
+	kind  string
+	value string
+}
+
+func (f *numberFlag) Type() string   { return f.kind }
+func (f *numberFlag) String() string { return f.value }
+
+func (f *numberFlag) Set(value string) error {
+	if _, err := scalarJSON(f.kind, value); err != nil {
+		return fmt.Errorf("expects %s", f.kind)
+	}
+	f.value = value
+	return nil
 }
 
 func scalarJSON(kind, value string) (json.RawMessage, error) {
@@ -171,8 +193,9 @@ func scalarJSON(kind, value string) (json.RawMessage, error) {
 	}
 }
 
-func (cmd command) body(ctx context.Context, client *Client, flags *pflag.FlagSet, data string, files []string, stdin io.Reader) (io.Reader, string, error) {
-	if len(files) != 0 {
+func (cmd command) body(ctx context.Context, client *Client, flags *pflag.FlagSet, stdin io.Reader) (io.Reader, string, error) {
+	if flags.Changed("file") {
+		files, _ := flags.GetStringArray("file")
 		return cmd.multipartBody(files)
 	}
 	if len(cmd.Files) != 0 && !cmd.JSONBody {
@@ -184,6 +207,7 @@ func (cmd command) body(ctx context.Context, client *Client, flags *pflag.FlagSe
 	raw := []byte("{}")
 	if flags.Changed("data") {
 		var err error
+		data, _ := flags.GetString("data")
 		raw, err = dataArgument(data, stdin)
 		if err != nil {
 			return nil, "", err
@@ -204,7 +228,7 @@ func (cmd command) body(ctx context.Context, client *Client, flags *pflag.FlagSe
 		if !object {
 			return nil, "", usage("body flags require a JSON object in --data")
 		}
-		value, _ := flags.GetString(flag)
+		value := flags.Lookup(flag).Value.String()
 		encoded, err := scalarJSON(field.scalar(), value)
 		if err != nil {
 			return nil, "", usage("--%s expects %s", flag, field.scalar())

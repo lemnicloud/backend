@@ -7,7 +7,7 @@ APP    ?= /data/srv/apps/angelcloud-backend.service
 BIN    := angelcloud-backend
 TMP    := /tmp/angelcloud-backend-deploy
 
-.PHONY: all deploy proto proto-check api-lint abcli
+.PHONY: all deploy proto proto-check api-lint cli abcli
 
 # Pinned beside go.mod. proto-check regenerates and fails if the committed files differ.
 PROTOC_GEN_GO := google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
@@ -31,6 +31,8 @@ all:
 	GOOS=$(GOOS) GOARCH=$(GOARCH) CGO_ENABLED=0 go build -o $(BIN) .
 
 # Build versioned abcli binaries with the same embedded spec as the backend.
+cli: abcli
+
 abcli:
 	mkdir -p dist/abcli
 	@set -e; version=$$(git describe --tags --always --dirty); \
