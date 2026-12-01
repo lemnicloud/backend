@@ -181,7 +181,8 @@ func authorizeKeyRoute(e *core.RequestEvent, key *core.Record) error {
 	if !levelCovers(key.GetString("level"), a.level) {
 		return e.ForbiddenError(levelMessage(a.level), nil)
 	}
-	if a.scope != nil && a.scope(e) != key.GetString("namespace") {
+	// The handler checks the role it needs. Here a key must at least read the namespace.
+	if a.scope != nil && !canAccessID(e.App, key, a.scope(e), "readers") {
 		return e.NotFoundError("Resource not found.", nil)
 	}
 	return nil

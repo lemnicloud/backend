@@ -21,10 +21,11 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/security"
 )
 
-// API keys are namespace credentials. A key holds one access level and acts as itself:
-// it has no user and no role. Owners and admins manage a namespace's keys on its Secrets
-// page. A request with a key is checked against the route's or collection's declaration
-// before it runs; see access.go and collection_access.go.
+// A namespace API key is a namespace credential. It holds one access level and acts as
+// itself: it has no user and no role. Owners and admins manage a namespace's keys on its
+// Secrets page. A user API key belongs to a user, who manages it on the Profile page; see
+// user_api_keys.go. A request with either kind is checked against the route's or
+// collection's declaration before it runs; see access.go and collection_access.go.
 
 const apiKeyPrefix = "ac_key_"
 
@@ -32,20 +33,29 @@ const apiKeyPrefix = "ac_key_"
 const apiKeyUseInterval = time.Minute
 
 type apiKeyInfo struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Namespace  string `json:"namespace"`
-	Level      string `json:"level"`
-	Preview    string `json:"preview,omitempty"`
-	CreatedBy  string `json:"created_by,omitempty"`
-	Created    string `json:"created"`
-	LastUsedAt string `json:"last_used_at,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Namespace     string   `json:"namespace,omitempty"`
+	AllNamespaces bool     `json:"all_namespaces,omitempty"`
+	Namespaces    []string `json:"namespaces,omitempty"`
+	Level         string   `json:"level"`
+	Preview       string   `json:"preview,omitempty"`
+	CreatedBy     string   `json:"created_by,omitempty"`
+	Created       string   `json:"created"`
+	LastUsedAt    string   `json:"last_used_at,omitempty"`
 }
 
 func apiKeyMetadata(key *core.Record) apiKeyInfo {
 	info := apiKeyInfo{
 		ID: key.Id, Name: key.GetString("name"), Namespace: key.GetString("namespace"), Level: key.GetString("level"),
 		CreatedBy: key.GetString("created_by"), Created: key.GetString("created"), LastUsedAt: key.GetString("last_used_at"),
+	}
+	if isUserKey(key) {
+		info.AllNamespaces = key.GetBool("all_namespaces")
+		info.Namespaces = key.GetStringSlice("namespaces")
+		if info.Namespaces == nil {
+			info.Namespaces = []string{}
+		}
 	}
 	if suffix := key.GetString("suffix"); suffix != "" {
 		info.Preview = apiKeyPrefix + key.Id[:5] + "…" + suffix
@@ -141,26 +151,39 @@ func createAPIKey(e *core.RequestEvent) error {
 	if err := applyAPIKeyBody(e, key, body); err != nil {
 		return err
 	}
-	hashKey, err := platformkey.APIKeyHashKey(e.App.DataDir())
+	token, err := newAPIKeyToken(e, key)
 	if err != nil {
-		return e.InternalServerError("Could not create API key.", err)
+		return err
 	}
-	key.Id = security.RandomStringWithAlphabet(core.DefaultIdLength, core.DefaultIdAlphabet)
-	secret := randomHex(32)
-	token := apiKeyPrefix + key.Id + "." + secret
 	key.Set("namespace", ns.Id)
-	key.Set("token_hash", apiKeyHash(hashKey, token))
-	key.Set("suffix", secret[len(secret)-4:])
 	key.Set("created_by", principalUserID(e.Auth))
-	// Auth records need a password. Nothing signs in with it: password auth is off.
-	key.SetPassword(randomHex(32))
-	if err := e.App.Save(key); err != nil {
+	if err := saveNewAPIKey(e, key); err != nil {
 		return err
 	}
 	return e.JSON(http.StatusCreated, struct {
 		apiKeyInfo
 		Token string `json:"token"`
 	}{apiKeyMetadata(key), token})
+}
+
+// newAPIKeyToken gives a new key its ID and returns its token, which is shown only once.
+func newAPIKeyToken(e *core.RequestEvent, key *core.Record) (string, error) {
+	hashKey, err := platformkey.APIKeyHashKey(e.App.DataDir())
+	if err != nil {
+		return "", e.InternalServerError("Could not create API key.", err)
+	}
+	key.Id = security.RandomStringWithAlphabet(core.DefaultIdLength, core.DefaultIdAlphabet)
+	secret := randomHex(32)
+	token := apiKeyPrefix + key.Id + "." + secret
+	key.Set("token_hash", apiKeyHash(hashKey, token))
+	key.Set("suffix", secret[len(secret)-4:])
+	return token, nil
+}
+
+func saveNewAPIKey(e *core.RequestEvent, key *core.Record) error {
+	// Auth records need a password. Nothing signs in with it: password auth is off.
+	key.SetPassword(randomHex(32))
+	return e.App.Save(key)
 }
 
 func updateAPIKey(e *core.RequestEvent) error {
@@ -207,8 +230,15 @@ func apiKeyHash(hashKey []byte, token string) string {
 }
 
 // apiKeyUsable says why a key can't act: its namespace is gone, or the account a personal
-// namespace belongs to is disabled.
+// namespace belongs to is disabled. A user key stops while its user is not approved.
 func apiKeyUsable(app core.App, key *core.Record) error {
+	if isUserKey(key) {
+		user, err := app.FindRecordById("users", key.GetString("user"))
+		if err != nil || !user.GetBool("approved") {
+			return errors.New("the key's account is disabled")
+		}
+		return nil
+	}
 	ns, err := app.FindRecordById("namespaces", key.GetString("namespace"))
 	if err != nil {
 		return errors.New("the key's namespace no longer exists")

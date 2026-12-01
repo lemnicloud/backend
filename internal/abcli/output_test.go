@@ -91,7 +91,7 @@ func TestTerminalFormats(t *testing.T) {
 	defer server.Close()
 	run := func(env string, args ...string) (string, error) {
 		t.Setenv(FormatEnv, env)
-		command, err := NewTerminalCommand("test", server.URL, "test-key")
+		command, err := NewTerminalCommand("test", server.URL, "test-key", "")
 		if err != nil {
 			t.Fatal(err)
 		}

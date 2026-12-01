@@ -32,6 +32,10 @@ func TestAPIKeyExpandRulesRollback(t *testing.T) {
 			t.Fatalf("%s has no view rule for API keys", name)
 		}
 	}
+	// User key clauses come later and roll back first.
+	if err := app.RunInTransaction(func(tx core.App) error { return setUserKeyRules(tx, false) }); err != nil {
+		t.Fatal(err)
+	}
 	if err := app.RunInTransaction(func(tx core.App) error { return setAPIKeyExpandRules(tx, false) }); err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +44,12 @@ func TestAPIKeyExpandRulesRollback(t *testing.T) {
 			t.Fatalf("%s kept a view rule after rollback", name)
 		}
 	}
-	if err := app.RunInTransaction(func(tx core.App) error { return setAPIKeyExpandRules(tx, true) }); err != nil {
+	if err := app.RunInTransaction(func(tx core.App) error {
+		if err := setAPIKeyExpandRules(tx, true); err != nil {
+			return err
+		}
+		return setUserKeyRules(tx, true)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(upgraded, rules()) {

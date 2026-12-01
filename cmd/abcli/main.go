@@ -17,7 +17,7 @@ func main() {
 }
 
 func run() int {
-	command, err := abcli.NewTerminalCommand(version, os.Getenv("ANGELBASE_URL"), os.Getenv("ANGELBASE_API_KEY"))
+	command, err := abcli.NewTerminalCommand(version, os.Getenv("ANGELBASE_URL"), os.Getenv("ANGELBASE_API_KEY"), os.Getenv(abcli.NamespaceEnv))
 	if err == nil {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()

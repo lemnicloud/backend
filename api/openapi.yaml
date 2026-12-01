@@ -3,23 +3,31 @@ info:
   title: angelbase API
   version: "1.0"
   description: |
-    Read, create, update, and delete resources in one namespace, and request
+    Read, create, update, and delete namespace resources, and request
     deployments from scripts or CI.
 
     [Download OpenAPI JSON](/api/openapi.json)
 
     ## Authenticate
 
-    A namespace owner or admin creates keys on the namespace's **Secrets**
-    page. Send a key as `Authorization: Bearer <key>`. A key belongs to its
-    namespace, not to the person who created it, and keeps working when
-    members change.
+    Send an API key as `Authorization: Bearer <key>`. There are two kinds:
+
+    - A **namespace key** is created by a namespace owner or admin on the
+      namespace's **Secrets** page. It belongs to that namespace, not to the
+      person who created it, and keeps working when members change.
+    - A **user key** is created on your **Profile** page. It reaches all of
+      your namespaces, including ones you join later, or the ones you choose.
+      In each namespace it can do no more than your current role allows, and
+      it stops when you leave the namespace.
 
     Each key has one access level:
 
     - **Read** views resources, logs, usage, and activity.
     - **Read + Write** also creates and changes resources, and deploys.
     - **Read + Write + Delete** also deletes resources.
+
+    Record lists from a user key cover all of its namespaces. Pass
+    `namespace` to list one of them. A namespace key lists only its own.
 
     Each operation below lists the level it needs as `x-access-level`. No key
     can create or delete a namespace, change its ownership, open a shell,
@@ -150,7 +158,7 @@ paths:
       description: The hosted MCP server uses JSON responses and does not open a standalone event stream.
       tags: [Platform]
       responses:
-        "401": { description: A namespace API key is required. }
+        "401": { description: An API key is required. }
         "405": { description: Use POST for MCP requests. }
     post:
       operationId: mcpRequest
@@ -177,7 +185,7 @@ paths:
             application/json:
               schema: { type: object }
         "202": { description: Notification accepted. }
-        "401": { description: A namespace API key is required. }
+        "401": { description: An API key is required. }
   /api/collections/namespaces/records:
     get:
       operationId: listNamespaces
@@ -186,12 +194,13 @@ paths:
         columns: [slug, kind, id, credits, created]
       x-access-level: read
       summary: List namespaces
-      description: Returns at most the single namespace the key belongs to.
+      description: Returns the namespaces the key reaches.
       tags: [namespaces]
       parameters: &pagination
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PerPage'
         - $ref: '#/components/parameters/SkipTotal'
+        - $ref: '#/components/parameters/Namespace'
       responses:
         "200":
           description: Namespace page.
@@ -1885,6 +1894,11 @@ components:
       in: query
       description: Skip counting matching records. Both totalItems and totalPages are then -1.
       schema: { type: boolean, default: false }
+    Namespace:
+      name: namespace
+      in: query
+      description: List only this namespace's records. It must be a namespace ID the key reaches.
+      schema: { type: string }
     Id:
       name: id
       in: path

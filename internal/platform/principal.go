@@ -1,11 +1,15 @@
 package platform
 
 import (
+	"slices"
+
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // A request's principal is its auth record: a user in a console session, or an API key.
-// A key belongs to one namespace and holds an access level instead of a role.
+// A key holds an access level instead of a role. A namespace key belongs to one namespace.
+// A user key belongs to a user and reaches all of the user's namespaces or a chosen set; in
+// each it acts with the lower of its level and the user's current role.
 
 const apiKeysCollection = "api_keys"
 
@@ -36,6 +40,23 @@ func isAPIKey(auth *core.Record) bool {
 	return auth != nil && auth.Collection().Name == apiKeysCollection
 }
 
+// isUserKey reports whether auth is a user's API key rather than a namespace's.
+func isUserKey(auth *core.Record) bool {
+	return isAPIKey(auth) && auth.GetString("user") != ""
+}
+
+// keyReaches reports whether a key covers a namespace: a namespace key its own, a user key
+// one it was given. A user key also needs the user's membership; see canAccess.
+func keyReaches(key *core.Record, namespaceID string) bool {
+	if namespaceID == "" {
+		return false
+	}
+	if !isUserKey(key) {
+		return key.GetString("namespace") == namespaceID
+	}
+	return key.GetBool("all_namespaces") || slices.Contains(key.GetStringSlice("namespaces"), namespaceID)
+}
+
 func isUser(auth *core.Record) bool {
 	return auth != nil && auth.Collection().Name == "users"
 }
@@ -59,14 +80,18 @@ func roleFieldLevel(field string) string {
 }
 
 // canAccess reports whether a principal holds the access a role list grants in a namespace.
-// For a key, that is its own namespace at the matching level. Delete is enforced by the
-// route's declared level and the collection rules, not here.
+// For a key, that is a namespace it covers at the matching level. A user key also needs the
+// user in the role list: membership, never superadmin. Delete is enforced by the route's
+// declared level and the collection rules, not here.
 func canAccess(app core.App, auth *core.Record, ns *core.Record, field string) bool {
 	if ns == nil || auth == nil {
 		return false
 	}
 	if isAPIKey(auth) {
-		return auth.GetString("namespace") == ns.Id && levelCovers(auth.GetString("level"), roleFieldLevel(field))
+		if !keyReaches(auth, ns.Id) || !levelCovers(auth.GetString("level"), roleFieldLevel(field)) {
+			return false
+		}
+		return !isUserKey(auth) || slices.Contains(ns.GetStringSlice(field), auth.GetString("user"))
 	}
 	if !isUser(auth) {
 		return false

@@ -68,7 +68,9 @@ func isRecordRoute(pattern string) bool {
 }
 
 // authorizeKeyRecords checks an API key's records API request against the collection's
-// declaration. Lists are filtered to the key's namespace; single records must belong to it.
+// declaration. Lists are filtered to the namespace query parameter or a namespace key's own
+// namespace; a user key's unfiltered list spans its namespaces, bounded by the collection
+// rules. Single records must belong to a namespace the key can read.
 func authorizeKeyRecords(e *core.RequestEvent, key *core.Record) error {
 	collection, err := e.App.FindCachedCollectionByNameOrId(e.Request.PathValue("collection"))
 	if err != nil {
@@ -78,8 +80,8 @@ func authorizeKeyRecords(e *core.RequestEvent, key *core.Record) error {
 	if !ok {
 		return e.ForbiddenError("This collection does not accept API keys.", nil)
 	}
-	namespace := key.GetString("namespace")
 	level := key.GetString("level")
+	readable := func(namespaceID string) bool { return canAccessID(e.App, key, namespaceID, "readers") }
 	id := e.Request.PathValue("id")
 	query := e.Request.URL.Query()
 
@@ -108,6 +110,7 @@ func authorizeKeyRecords(e *core.RequestEvent, key *core.Record) error {
 					}
 				}
 			case id == "" && (param == "page" || param == "perPage" || param == "skipTotal"):
+			case id == "" && param == "namespace" && len(values) == 1:
 			default:
 				// Filters and sorts can traverse relations outside the namespace.
 				return e.BadRequestError("API key record reads support only pagination, expand, and fields parameters.", nil)
@@ -133,7 +136,17 @@ func authorizeKeyRecords(e *core.RequestEvent, key *core.Record) error {
 			query.Set("fields", strings.Join(fields, ","))
 		}
 		if id == "" {
-			query.Set("filter", fmt.Sprintf("%s = %q", policy.namespaceField, namespace))
+			target := query.Get("namespace")
+			query.Del("namespace")
+			switch {
+			case target != "" && !readable(target):
+				return e.NotFoundError("Namespace not found.", nil)
+			case target == "" && !isUserKey(key):
+				target = key.GetString("namespace")
+			}
+			if target != "" {
+				query.Set("filter", fmt.Sprintf("%s = %q", policy.namespaceField, target))
+			}
 			query.Set("sort", "id")
 		}
 		e.Request.URL.RawQuery = query.Encode()
@@ -161,7 +174,7 @@ func authorizeKeyRecords(e *core.RequestEvent, key *core.Record) error {
 			if err != nil {
 				return e.BadRequestError("Invalid record body.", nil)
 			}
-			if submitted, _ := info.Body[policy.namespaceField].(string); submitted != namespace {
+			if submitted, _ := info.Body[policy.namespaceField].(string); !readable(submitted) {
 				return e.NotFoundError("Namespace not found.", nil)
 			}
 			return nil
@@ -180,7 +193,7 @@ func authorizeKeyRecords(e *core.RequestEvent, key *core.Record) error {
 		return e.ForbiddenError("This endpoint does not accept API keys.", nil)
 	}
 	record, err := e.App.FindRecordById(collection, id)
-	if err != nil || record.GetString(policy.namespaceField) != namespace {
+	if err != nil || !readable(record.GetString(policy.namespaceField)) {
 		return e.NotFoundError("Record not found.", nil)
 	}
 	return nil
@@ -198,19 +211,19 @@ func bindKeyRecordWrites(app core.App) {
 	app.OnRecordUpdateRequest(collections...).Bind(guard)
 }
 
-// checkKeyRecordWrite keeps an API key's created or updated record in its namespace and
-// limits the submitted fields, including uploaded files, to the collection's declaration.
+// checkKeyRecordWrite keeps an API key's created or updated record in a namespace it covers
+// and limits the submitted fields, including uploaded files, to the collection's declaration.
+// The collection rules check the user key's role.
 func checkKeyRecordWrite(e *core.RecordRequestEvent) error {
 	if !isAPIKey(e.Auth) {
 		return e.Next()
 	}
-	namespace := e.Auth.GetString("namespace")
 	policy, ok := collectionPolicies[e.Record.Collection().Name]
 	if !ok {
 		return e.ForbiddenError("This collection does not accept API keys.", nil)
 	}
 	field := policy.namespaceField
-	if e.Record.GetString(field) != namespace || (!e.Record.IsNew() && e.Record.Original().GetString(field) != namespace) {
+	if !keyReaches(e.Auth, e.Record.GetString(field)) || (!e.Record.IsNew() && !keyReaches(e.Auth, e.Record.Original().GetString(field))) {
 		return e.NotFoundError("Resource not found.", nil)
 	}
 	fields := policy.update

@@ -25,6 +25,8 @@ import (
 
 var ErrUsage = errors.New("invalid command")
 
+const namespaceUsage = "Namespace slug or ID to act in. Needed when the API key reaches several namespaces."
+
 const maxInput = 16 << 20
 
 type Options struct {
@@ -74,9 +76,11 @@ func Run(ctx context.Context, args []string, client *Client, options Options) (R
 		options.Format = FormatJSON
 	}
 	flags.StringVar(&options.Format, "format", options.Format, "Output format: human, json, yaml, or toon.")
+	namespace := flags.String("namespace", "", namespaceUsage)
 	if err := flags.Parse(args[2:]); err != nil {
 		return Result{}, usage("%s", err)
 	}
+	client = client.WithNamespace(*namespace)
 	if err := checkFormat(options.Format); err != nil {
 		return Result{}, err
 	}
@@ -88,7 +92,8 @@ func (cmd command) bindFlags(flags *pflag.FlagSet, local bool) {
 		addFlag(flags, name, param.Schema.scalar(), param.Description)
 	}
 	for name, field := range cmd.BodyFields {
-		if kind := field.scalar(); kind != "" {
+		// A body's namespace comes from the selected namespace; see body.
+		if kind := field.scalar(); kind != "" && name != "namespace" {
 			addFlag(flags, kebab(name), kind, field.Description)
 		}
 	}
@@ -125,6 +130,13 @@ func (cmd command) run(ctx context.Context, args []string, client *Client, flags
 		}
 		query.Set("expand", strings.Join(relations, ","))
 		query.Set("fields", strings.Join(fields, ","))
+	}
+	if cmd.NamespaceQuery && client.selected() {
+		namespace, err := client.namespaceID(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		query.Set("namespace", namespace)
 	}
 	if len(query) != 0 {
 		path += "?" + query.Encode()
@@ -248,7 +260,7 @@ func (cmd command) body(ctx context.Context, client *Client, flags *pflag.FlagSe
 	}
 	for name, field := range cmd.BodyFields {
 		flag := kebab(name)
-		if field.scalar() == "" || !flags.Changed(flag) {
+		if field.scalar() == "" || name == "namespace" || !flags.Changed(flag) {
 			continue
 		}
 		if !object {

@@ -63,9 +63,11 @@ type command struct {
 	Method, Path string
 	PathArgs     []parameter
 	Query        map[string]parameter
-	JSONBody     bool
-	BodyFields   map[string]schema
-	Files        map[string]schema
+	// NamespaceQuery marks a list that the selected namespace narrows.
+	NamespaceQuery bool
+	JSONBody       bool
+	BodyFields     map[string]schema
+	Files          map[string]schema
 }
 
 type catalog struct {
@@ -155,6 +157,11 @@ var loadCatalog = sync.OnceValues(func() (catalog, error) {
 				case "path":
 					pathParams[param.Name] = param
 				case "query":
+					// The namespace list filter comes from --namespace, not a flag of its own.
+					if param.Ref == "Namespace" {
+						cmd.NamespaceQuery = true
+						continue
+					}
 					cmd.Query[kebab(param.Name)] = param
 				}
 			}

@@ -37,7 +37,7 @@ func TestTerminalCommand(t *testing.T) {
 		{"invalid number", []string{"services", "list", "--per-page", "five"}, "", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			command, err := NewTerminalCommand("test-version", server.URL, "test-key")
+			command, err := NewTerminalCommand("test-version", server.URL, "test-key", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -56,5 +56,36 @@ func TestTerminalCommand(t *testing.T) {
 				t.Fatalf("expected %q in output, got %q and error %v", test.want, &output, err)
 			}
 		})
+	}
+}
+
+// The namespace default from ANGELBASE_NAMESPACE reaches requests, and --namespace overrides it.
+func TestTerminalNamespace(t *testing.T) {
+	var lists []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/collections/namespaces/records" {
+			io.WriteString(w, `{"items":[{"id":"ns0000000000001","slug":"alice"},{"id":"ns0000000000002","slug":"acme"}]}`)
+			return
+		}
+		lists = append(lists, r.URL.RawQuery)
+		io.WriteString(w, `{"items":[]}`)
+	}))
+	defer server.Close()
+	for _, args := range [][]string{
+		{"services", "list", "--format", "json"},
+		{"services", "list", "--format", "json", "--namespace", "alice"},
+	} {
+		command, err := NewTerminalCommand("test", server.URL, "test-key", "acme")
+		if err != nil {
+			t.Fatal(err)
+		}
+		command.SetArgs(args)
+		command.SetOut(io.Discard)
+		if err := command.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"namespace=ns0000000000002", "namespace=ns0000000000001"}; strings.Join(lists, " ") != strings.Join(want, " ") {
+		t.Fatalf("got list queries %v, want %v", lists, want)
 	}
 }

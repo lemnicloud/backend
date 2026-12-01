@@ -78,10 +78,74 @@ func TestRunUsesTheOpenAPIMapping(t *testing.T) {
 	run("namespaces", "update", "--file", "avatar="+upload)
 	want := []string{
 		"GET /api/collections/services/records?perPage=5&skipTotal=true",
-		"GET /api/collections/namespaces/records?perPage=1",
+		"GET /api/collections/namespaces/records?fields=id,slug&perPage=2",
 		"POST /api/collections/services/records",
-		"GET /api/collections/namespaces/records?perPage=1",
 		"PATCH /api/collections/namespaces/records/" + namespace,
+	}
+	var got []string
+	for len(requests) != 0 {
+		got = append(got, <-requests)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got requests %v, want %v", got, want)
+	}
+}
+
+// A user key can reach several namespaces. --namespace picks one by slug or ID, and lists
+// show every namespace until one is picked.
+func TestRunSelectsANamespace(t *testing.T) {
+	requests := make(chan string, 16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Method + " " + r.URL.RequestURI()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/collections/namespaces/records":
+			io.WriteString(w, `{"items":[{"id":"ns0000000000001","slug":"alice"},{"id":"ns0000000000002","slug":"acme"}]}`)
+		case "POST /api/collections/services/records":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["namespace"] != "ns0000000000002" {
+				t.Errorf("unexpected body %v: %v", body, err)
+			}
+			io.WriteString(w, `{"id":"svc000000000001"}`)
+		default:
+			io.WriteString(w, `{"items":[]}`)
+		}
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "test-key", "", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) error {
+		t.Helper()
+		result, err := Run(context.Background(), args, client, Options{})
+		if err == nil {
+			result.Body.Close()
+		}
+		return err
+	}
+	if err := run("services", "list"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("services", "create", "--data", `{"name":"web"}`); err == nil || !strings.Contains(err.Error(), NamespaceEnv) {
+		t.Fatalf("an ambiguous namespace gave %v", err)
+	}
+	if err := run("services", "create", "--data", `{"name":"web"}`, "--namespace", "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("services", "list", "--namespace", "ns0000000000002"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("namespaces", "usage", "--namespace", "nobody"); err == nil || !strings.Contains(err.Error(), `"nobody"`) {
+		t.Fatalf("an unknown namespace gave %v", err)
+	}
+	want := []string{
+		"GET /api/collections/services/records",
+		"GET /api/collections/namespaces/records?fields=id,slug&perPage=2",
+		"GET /api/collections/namespaces/records?fields=id,slug&perPage=1000",
+		"POST /api/collections/services/records",
+		"GET /api/collections/namespaces/records?fields=id,slug&perPage=1000",
+		"GET /api/collections/services/records?namespace=ns0000000000002",
+		"GET /api/collections/namespaces/records?fields=id,slug&perPage=1000",
 	}
 	var got []string
 	for len(requests) != 0 {

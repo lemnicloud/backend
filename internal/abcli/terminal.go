@@ -34,16 +34,16 @@ var terminalResources = map[string]struct{ group, description string }{
 }
 
 // NewTerminalCommand builds Cobra's command tree from the same catalog used by MCP.
-func NewTerminalCommand(version, origin, key string) (*cobra.Command, error) {
+func NewTerminalCommand(version, origin, key, namespace string) (*cobra.Command, error) {
 	catalog, err := loadCatalog()
 	if err != nil {
 		return nil, err
 	}
 	root := &cobra.Command{
 		Use:           "abcli <resource> <action>",
-		Short:         "Manage your Angelbase namespace from the terminal",
-		Long:          "Deploy services, manage infrastructure, and inspect activity in your Angelbase namespace.\n\nSet ANGELBASE_API_KEY to authenticate. ANGELBASE_URL defaults to " + DefaultOrigin + ".\nOutput is human-readable by default. Use --format or " + FormatEnv + " for json, yaml, or toon.",
-		Example:       "  abcli services list --per-page 20\n  abcli namespaces latest-deployments\n  abcli help services deploy",
+		Short:         "Manage your Angelbase namespaces from the terminal",
+		Long:          "Deploy services, manage infrastructure, and inspect activity in your Angelbase namespaces.\n\nSet ANGELBASE_API_KEY to authenticate. ANGELBASE_URL defaults to " + DefaultOrigin + ".\nA user API key can reach several namespaces: choose one with --namespace or " + NamespaceEnv + ".\nOutput is human-readable by default. Use --format or " + FormatEnv + " for json, yaml, or toon.",
+		Example:       "  abcli services list --per-page 20\n  abcli namespaces latest-deployments --namespace acme\n  abcli help services deploy",
 		Version:       version,
 		Args:          terminalArgs(cobra.NoArgs),
 		RunE:          showHelp,
@@ -67,6 +67,8 @@ func NewTerminalCommand(version, origin, key string) (*cobra.Command, error) {
 	}
 	root.PersistentFlags().StringVar(&format, "format", format, "Output format: human, json, yaml, or toon. "+FormatEnv+" sets the default.")
 	root.RegisterFlagCompletionFunc("format", cobra.FixedCompletions(outputFormats, cobra.ShellCompDirectiveNoFileComp))
+	root.PersistentFlags().StringVar(&namespace, "namespace", namespace, namespaceUsage+" "+NamespaceEnv+" sets the default.")
+	root.RegisterFlagCompletionFunc("namespace", cobra.NoFileCompletions)
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return usage("%s\nRun %q for help.", err, cmd.CommandPath()+" --help")
 	})
@@ -100,6 +102,7 @@ func NewTerminalCommand(version, origin, key string) (*cobra.Command, error) {
 				if err != nil {
 					return usage("%s", err)
 				}
+				client = client.WithNamespace(namespace)
 				result, err := spec.run(cmd.Context(), args, client, cmd.Flags(), Options{Stdin: cmd.InOrStdin(), Format: format})
 				if err != nil {
 					return err
@@ -134,7 +137,7 @@ func (cmd command) terminalHelp(action string) (use, description string, argCoun
 	fmt.Fprintf(&detail, "%s\n\nAPI: %s %s\nAccess: %s", text, cmd.Method, cmd.Path, cmd.Level)
 	for _, param := range cmd.PathArgs {
 		if param.Ref == "NamespaceId" {
-			fmt.Fprint(&detail, "\nThe namespace comes from the API key.")
+			fmt.Fprint(&detail, "\nThe namespace comes from --namespace, "+NamespaceEnv+", or the API key.")
 			continue
 		}
 		use += " <" + param.Name + ">"

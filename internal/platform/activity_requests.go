@@ -149,7 +149,7 @@ func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 		}
 		op.before = activityState(target)
 	}
-	if isAPIKey(e.Auth) && op.event.Namespace != e.Auth.GetString("namespace") {
+	if isAPIKey(e.Auth) && !keyReaches(e.Auth, op.event.Namespace) {
 		return nil
 	}
 	ns, err := e.App.FindRecordById("namespaces", op.event.Namespace)

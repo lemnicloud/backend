@@ -131,6 +131,7 @@ func Register(app core.App) *Platform {
 		p.bindWebhookRoutes(se)
 		p.bindCaptcha(se)
 		p.bindAPIKeys(se)
+		bindUserAPIKeys(se)
 		bindAPIFormats(se)
 		bindMCP(se)
 		r := newRoutes(se)

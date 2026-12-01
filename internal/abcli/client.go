@@ -16,13 +16,20 @@ import (
 
 const DefaultOrigin = "https://angelbase.ai.id"
 
+// NamespaceEnv selects the namespace for commands, like --namespace.
+const NamespaceEnv = "ANGELBASE_NAMESPACE"
+
 type Client struct {
-	origin    *url.URL
-	key       string
+	origin *url.URL
+	key    string
+	// namespace is the resolved namespace ID. selection is a slug or ID still to resolve.
 	namespace string
+	selection string
 	http      *http.Client
 }
 
+// NewClient makes an API client. namespace is a namespace ID the caller already knows, such
+// as a namespace key's own; use WithNamespace for a slug or ID chosen by the user.
 func NewClient(origin, key, namespace string, transport *http.Client) (*Client, error) {
 	if origin == "" {
 		origin = DefaultOrigin
@@ -49,7 +56,7 @@ func (c *Client) request(ctx context.Context, method, path, contentType, accept 
 		return nil, errors.New("read-only commands can only send GET requests")
 	}
 	if c.key == "" {
-		return nil, errors.New("set ANGELBASE_API_KEY to a namespace API key")
+		return nil, errors.New("set ANGELBASE_API_KEY to an API key")
 	}
 	if !strings.HasPrefix(path, "/api/") {
 		return nil, errors.New("invalid API path")
@@ -88,21 +95,54 @@ func (c *Client) request(ctx context.Context, method, path, contentType, accept 
 	return nil, fmt.Errorf("HTTP %d: %s", res.StatusCode, apiError.Message)
 }
 
+// WithNamespace returns a copy of the client that acts in the namespace with this slug or
+// ID. An empty selection keeps the client's namespace.
+func (c *Client) WithNamespace(selection string) *Client {
+	selection = strings.TrimSpace(selection)
+	if selection == "" {
+		return c
+	}
+	copied := *c
+	copied.namespace, copied.selection = "", selection
+	return &copied
+}
+
+// selected reports whether the user chose a namespace, so lists should show only it.
+func (c *Client) selected() bool { return c.namespace != "" || c.selection != "" }
+
+// namespaceID is the namespace commands act in: the one selected, or the key's only one.
 func (c *Client) namespaceID(ctx context.Context) (string, error) {
 	if c.namespace != "" {
 		return c.namespace, nil
 	}
-	res, err := c.request(ctx, http.MethodGet, "/api/collections/namespaces/records?perPage=1", "", "", nil, true)
+	perPage := "2"
+	if c.selection != "" {
+		perPage = "1000"
+	}
+	res, err := c.request(ctx, http.MethodGet, "/api/collections/namespaces/records?fields=id,slug&perPage="+perPage, "", "", nil, true)
 	if err != nil {
 		return "", err
 	}
 	defer res.Body.Close()
-	var page struct{ Items []struct{ ID string } }
+	var page struct{ Items []struct{ ID, Slug string } }
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&page); err != nil {
-		return "", errors.New("could not read the API key's namespace")
+		return "", errors.New("could not read the API key's namespaces")
 	}
-	if len(page.Items) != 1 || page.Items[0].ID == "" {
+	switch {
+	case c.selection != "":
+		for _, ns := range page.Items {
+			if ns.ID == c.selection || ns.Slug == c.selection {
+				c.namespace = ns.ID
+				return ns.ID, nil
+			}
+		}
+		return "", fmt.Errorf("the API key does not reach namespace %q", c.selection)
+	case len(page.Items) == 1 && page.Items[0].ID != "":
+		c.namespace = page.Items[0].ID
+		return c.namespace, nil
+	case len(page.Items) == 0:
 		return "", errors.New("the API key has no accessible namespace")
+	default:
+		return "", errors.New("the API key reaches several namespaces. Choose one with --namespace or " + NamespaceEnv)
 	}
-	return page.Items[0].ID, nil
 }

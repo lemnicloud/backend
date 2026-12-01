@@ -202,7 +202,7 @@ func (index discoveryIndex) details(cmd command) (commandDetails, error) {
 	}
 	for _, param := range cmd.PathArgs {
 		if param.Ref == "NamespaceId" {
-			detail.Note = "The namespace is taken from the API key."
+			detail.Note = "The namespace is --namespace, or the API key's when it reaches only one."
 			continue
 		}
 		detail.Arguments = append(detail.Arguments, commandArgument{param.Name, param.Schema.scalar(), param.Description})
@@ -213,6 +213,7 @@ func (index discoveryIndex) details(cmd command) (commandDetails, error) {
 	flags := pflag.NewFlagSet(cmd.Name, pflag.ContinueOnError)
 	cmd.bindFlags(flags, match.TerminalOnly)
 	flags.String("format", FormatTOON, "Output format: "+strings.Join(outputFormats, ", ")+".")
+	flags.String("namespace", "", namespaceUsage)
 	flags.VisitAll(func(flag *pflag.Flag) {
 		detail.Flags = append(detail.Flags, commandArgument{"--" + flag.Name, flag.Value.Type(), flag.Usage})
 	})
@@ -228,7 +229,7 @@ func (index discoveryIndex) details(cmd command) (commandDetails, error) {
 		}
 		detail.Body = &requestSchema{contentType, cmd.RequestBody.Required, schema}
 		if _, ok := cmd.BodyFields["namespace"]; ok {
-			detail.Note = "The CLI uses the API key's namespace when --data omits namespace."
+			detail.Note = "When --data omits namespace, the CLI uses --namespace, or the API key's namespace when it reaches only one."
 		}
 		switch {
 		case match.TerminalOnly:
