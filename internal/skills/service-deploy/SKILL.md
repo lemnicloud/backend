@@ -1,6 +1,6 @@
 ---
 name: service-deploy
-description: Deploy an existing Angelbase service and follow the deployment until it succeeds or fails, then find the cause of a failure in its release and build log. Use when asked to deploy, redeploy, roll out, or ship a service, to deploy saved changes, or to find out why a deployment failed. To create a service or change its settings first, use service-create.
+description: Deploy an existing Angelbase service, follow the deployment until it succeeds or fails, and check that a web service answers at its URL, or find the cause of a failure in its release and build log. Use when asked to deploy, redeploy, roll out, or ship a service, to deploy saved changes, or to find out why a deployment failed. To create a service or change its settings first, use service-create.
 ---
 
 # Deploy a service
@@ -26,7 +26,27 @@ It moves through `pending`, `checking_out`, and `rolling_out`, and its `events`
 say what is happening. Wait several seconds between polls; a build can take
 minutes. Don't report success from the deploy request alone.
 
-## 3. When it fails
+## 3. Check that it answers
+
+For a `web` service, a succeeded deployment means its cells started, not that
+the app serves requests. Run `services probe <service>`, adding
+`--path /health` or another path the app serves. Angelbase sends one GET to the
+service's URL and returns `status`, `duration_ms`, a few headers, and the start
+of the body.
+
+- A 2xx or 3xx `status` means the service answers. A redirect is reported, not
+  followed; its target is in `headers.location`.
+- A 502, 503, or 504 usually means the app isn't listening on the service's
+  `port`, or crashed after starting. Compare the `entrypoint` and `port` with the
+  code, and say what you found.
+- An `error` instead of a `status` means it couldn't be reached at all, or
+  didn't answer within 10 seconds.
+- A 4xx from the app itself, such as 404 on `/`, can be normal. Probe a path
+  the app is known to serve before calling it broken.
+
+Probes are limited per service, so probe once, then again only after a change.
+
+## 4. When it fails
 
 Also look when it stays in `checking_out` for long.
 
@@ -44,8 +64,7 @@ Also look when it stays in `checking_out` for long.
 
 Don't delete or recreate the service to fix a deployment.
 
-## 4. Report
+## 5. Report
 
-A `web` service is served at `https://<name>.<namespace slug>.<services
-domain>`. `platform info` gives `services_domain`, and `namespaces get` the slug.
-Tell the user the outcome, the URL, and the release version.
+Tell the user the outcome, the release version, and for a `web` service its
+URL, the probe's `url` without the path, and what the probe returned.
