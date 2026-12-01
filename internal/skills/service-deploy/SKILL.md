@@ -43,8 +43,20 @@ what the runtime says:
 | `requirements` | `private_network` means the service needs a `network`. `services` names runtimes that should already run on that network, such as a database |
 | `env_reference` | The runtime's own documentation of its variables |
 
-When the user hasn't chosen a tier, pick the smallest one that meets the
-runtime's minimum, and say so.
+### Choose the tier
+
+**Unless the user explicitly asks for a tier, use the smallest possible one.**
+Among the tiers in the runtime's model, that is the one with the least CPU and
+memory, and so the lowest `credits_per_hour`, that still meets the runtime's
+`min_cpu` and `min_memory_mb`.
+
+- Don't size up for expected traffic, a framework's reputation, or "to be
+  safe". A user who wants more asks for it.
+- A request like "a bigger tier", "2 GB of memory", or naming a tier counts as
+  explicit: then pick the smallest tier that meets what they asked.
+- Don't change an existing service's tier unless the user asks. A tier change
+  redeploys the service.
+- Tell the user which tier you chose and that they can change it.
 
 ### Application runtimes
 
@@ -117,7 +129,8 @@ When it fails, or seems stuck in `checking_out`:
    variable, a wrong entrypoint, port, or build script, a runtime that doesn't
    match the code's language or version, a build that needs more memory than
    the tier has, or a repository the platform can't reach. A runtime mismatch
-   needs a new service; the others are fixed by updating this one.
+   needs a new service; the others are fixed by updating this one. When the
+   tier is too small, suggest the next larger tier and ask before changing it.
 
 ## 6. Report
 
@@ -130,5 +143,6 @@ as the runtime and tier.
 
 - Don't delete or recreate a service to fix a deployment, unless it runs the
   wrong runtime. Update it and deploy again.
+- Don't choose more than the smallest possible tier unless the user asks for it.
 - Don't put credentials in `repo_url`, `source_code`, or non-secret variables.
 - Don't print secret values back to the user.
