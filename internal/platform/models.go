@@ -196,3 +196,113 @@ func ListModels(app core.App) ([]Model, error) {
 	}
 	return out, nil
 }
+
+// RuntimeSummary is one runtime as the runtimes list shows it: who it is, its minimum size,
+// and the smallest tier that meets that minimum in each model it runs on. It leaves out the
+// runtime's example code and other detail, which a request for that one runtime returns.
+type RuntimeSummary struct {
+	ID          string         `json:"id"`
+	Slug        string         `json:"slug"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Application bool           `json:"application"`
+	MinCPU      float64        `json:"min_cpu,omitempty"`
+	MinMemoryMB int            `json:"min_memory_mb,omitempty"`
+	Models      []RuntimeModel `json:"models"`
+}
+
+// RuntimeModel is a model a runtime runs on. A summary names its smallest eligible tier; a
+// runtime's detail lists every eligible tier, smallest first.
+type RuntimeModel struct {
+	ID           string      `json:"id"`
+	Name         string      `json:"name"`
+	SmallestTier *ModelTier  `json:"smallest_tier,omitempty"`
+	Tiers        []ModelTier `json:"tiers,omitempty"`
+}
+
+// RuntimeDetail is one runtime with everything the new-service form uses, and the tiers it
+// may run on.
+type RuntimeDetail struct {
+	ModelRuntime
+	Models []RuntimeModel `json:"models"`
+}
+
+// eligibleTiers are a model's tiers that meet a runtime's minimum, smallest first: least CPU,
+// then memory, then price.
+func eligibleTiers(tiers []ModelTier, runtime ModelRuntime) []ModelTier {
+	var out []ModelTier
+	for _, tier := range tiers {
+		if tier.CPU >= runtime.MinCPU && tier.MemoryMB >= runtime.MinMemoryMB {
+			out = append(out, tier)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b ModelTier) int {
+		switch {
+		case a.CPU != b.CPU:
+			if a.CPU < b.CPU {
+				return -1
+			}
+			return 1
+		case a.MemoryMB != b.MemoryMB:
+			return a.MemoryMB - b.MemoryMB
+		case a.CreditsPerHour < b.CreditsPerHour:
+			return -1
+		case a.CreditsPerHour > b.CreditsPerHour:
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+
+// runtimes lists each deployable runtime once, compactly, or with ?runtime= one runtime by
+// slug or ID in full. Agents use it to choose a runtime and tier without the whole catalog.
+func (p *Platform) runtimes(e *core.RequestEvent) error {
+	models, err := ListModels(e.App)
+	if err != nil {
+		return err
+	}
+	want := strings.TrimSpace(e.Request.URL.Query().Get("runtime"))
+	var order []string
+	byID := map[string]*RuntimeDetail{}
+	for _, model := range models {
+		for _, runtime := range model.Runtimes {
+			if want != "" && runtime.ID != want && runtime.Slug != want {
+				continue
+			}
+			detail := byID[runtime.ID]
+			if detail == nil {
+				detail = &RuntimeDetail{ModelRuntime: runtime}
+				byID[runtime.ID] = detail
+				order = append(order, runtime.ID)
+			}
+			tiers := eligibleTiers(model.Tiers, runtime)
+			if len(tiers) == 0 {
+				continue
+			}
+			detail.Models = append(detail.Models, RuntimeModel{ID: model.ID, Name: model.Name, Tiers: tiers})
+		}
+	}
+	if want != "" {
+		if len(order) == 0 {
+			return e.NotFoundError("Runtime not found. List runtimes to see their slugs.", nil)
+		}
+		detail := byID[order[0]]
+		if detail.Models == nil {
+			detail.Models = []RuntimeModel{}
+		}
+		return e.JSON(200, detail)
+	}
+	out := make([]RuntimeSummary, 0, len(order))
+	for _, id := range order {
+		detail := byID[id]
+		summary := RuntimeSummary{ID: detail.ID, Slug: detail.Slug, Name: detail.Name, Description: detail.Description,
+			Application: detail.Application, MinCPU: detail.MinCPU, MinMemoryMB: detail.MinMemoryMB, Models: []RuntimeModel{}}
+		for _, model := range detail.Models {
+			smallest := model.Tiers[0]
+			summary.Models = append(summary.Models, RuntimeModel{ID: model.ID, Name: model.Name, SmallestTier: &smallest})
+		}
+		out = append(out, summary)
+	}
+	return e.JSON(200, out)
+}

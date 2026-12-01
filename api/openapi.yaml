@@ -956,6 +956,31 @@ paths:
         "200": &json { $ref: '#/components/responses/Json' }
         "401": *unauthorized
         "403": *forbidden
+  /api/platform/runtimes:
+    get:
+      operationId: listRuntimes
+      x-cli: platform runtimes
+      x-display:
+        columns: [slug, name, application, min_cpu, min_memory_mb, id]
+      x-access-level: read
+      summary: List runtimes
+      description: >-
+        Lists each deployable runtime once: its slug, name, minimum CPU and memory, and the
+        smallest tier that meets that minimum in each model it runs on. Pass runtime to get
+        one runtime in full, with its example entrypoint, build script, and source, its
+        required variables, and every tier it can run on, smallest first. A runtime and a
+        tier must come from the same model.
+      tags: [Platform]
+      parameters:
+        - name: runtime
+          in: query
+          description: Runtime slug or ID. Returns that runtime in full.
+          schema: { type: string }
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
   /api/namespaces/{id}/members:
     parameters: &namespaceParameter
       - $ref: '#/components/parameters/NamespaceId'

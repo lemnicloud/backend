@@ -1178,6 +1178,9 @@ func TestModels(t *testing.T) {
 			"example_build_script": "npm install\nnpm run build", "example_build_script_prefill": true, "example_entrypoint_editor": "node server.js",
 			"required_envs": map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "description": "Superuser password"}, "POSTGRES_USER": map[string]any{"default": "postgres", "description": "Database role"}},
 			"icon":          icon, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"node24"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 1})
+		// Bun needs 512 MB: only x2 qualifies in Standard, and nothing in Storage.
+		mustCreate(t, app, "runtimes", map[string]any{"name": "bun", "display_name": "Bun", "example_source_filename": "index.ts", "example_source_code": "Bun.serve({})\n", "min_memory_mb": 512,
+			"base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"bun"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 3})
 		headers["Authorization"] = userToken(t, app, "erin")
 		return app
 	}
@@ -1211,6 +1214,62 @@ func TestModels(t *testing.T) {
 					t.Errorf("models = %v, want the three groups with public tiers, in order", names)
 				}
 			},
+		},
+		{
+			Name:               "runtimes are listed once each, with the smallest eligible tier per model and no example code",
+			Method:             http.MethodGet,
+			URL:                "/api/platform/runtimes",
+			TestAppFactory:     factory,
+			Headers:            headers,
+			ExpectedStatus:     200,
+			NotExpectedContent: []string{"example_source_code", "console.log", "Bun.serve", `"name":"hidden"`},
+			AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
+				var runtimes []RuntimeSummary
+				if err := json.NewDecoder(res.Body).Decode(&runtimes); err != nil {
+					t.Fatal(err)
+				}
+				smallest := map[string][]string{}
+				for _, r := range runtimes {
+					if _, seen := smallest[r.Slug]; seen {
+						t.Errorf("%s is listed twice", r.Slug)
+					}
+					smallest[r.Slug] = []string{}
+					for _, m := range r.Models {
+						smallest[r.Slug] = append(smallest[r.Slug], m.Name+":"+m.SmallestTier.Name)
+					}
+				}
+				if !slices.Equal(smallest["node24"], []string{"Standard:x1", "Storage:s1"}) || !slices.Equal(smallest["bun"], []string{"Standard:x2"}) ||
+					!slices.Equal(smallest["none"], []string{"Standard:x1", "Storage:s1", "arm:ax1"}) {
+					t.Errorf("smallest tiers = %v", smallest)
+				}
+			},
+		},
+		{
+			Name:            "one runtime in full, by slug, with every eligible tier smallest first",
+			Method:          http.MethodGet,
+			URL:             "/api/platform/runtimes?runtime=node24",
+			TestAppFactory:  factory,
+			Headers:         headers,
+			ExpectedStatus:  200,
+			ExpectedContent: []string{`"slug":"node24"`, `"example_source_code":"console.log('hello')\n"`, `"required_envs":`},
+			AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
+				var detail RuntimeDetail
+				if err := json.NewDecoder(res.Body).Decode(&detail); err != nil {
+					t.Fatal(err)
+				}
+				if len(detail.Models) != 2 || len(detail.Models[0].Tiers) != 2 || detail.Models[0].Tiers[0].Name != "x1" || detail.Models[0].Tiers[1].Name != "x2" {
+					t.Errorf("unexpected runtime detail: %+v", detail.Models)
+				}
+			},
+		},
+		{
+			Name:            "an unknown runtime is not found",
+			Method:          http.MethodGet,
+			URL:             "/api/platform/runtimes?runtime=cobol",
+			TestAppFactory:  factory,
+			Headers:         headers,
+			ExpectedStatus:  404,
+			ExpectedContent: []string{"Runtime not found"},
 		},
 		{
 			Name:            "users can read tier groups",

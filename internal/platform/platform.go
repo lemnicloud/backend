@@ -199,6 +199,7 @@ func Register(app core.App) *Platform {
 		r.GET("/api/platform/info", p.info, globalRead())
 		r.POST("/api/credits/redeem", requireApproved(p.redeemCreditCodeRequest), userOnly()).Bind(apis.BodyLimit(1 << 16))
 		r.GET("/api/platform/models", p.models, globalRead())
+		r.GET("/api/platform/runtimes", p.runtimes, globalRead())
 		r.GET("/api/services/{id}/env", p.getEnv, readAccess(svc))
 		r.PUT("/api/services/{id}/env", requireApproved(p.putEnv), writeAccess(svc).logs("environment.updated"))
 		// The shell runs commands in the service's cells.
