@@ -27,6 +27,20 @@ info:
 
     See the [API key guide](/docs/api-keys/) for setup and rotation.
 
+    ## Formats
+
+    Requests and responses are JSON by default. Send a YAML or TOON request
+    body by setting `Content-Type` to `application/yaml` or `text/toon`. Ask
+    for a YAML or TOON response with `Accept: application/yaml` or
+    `Accept: text/toon`. Errors follow the same `Accept` header. Responses
+    that aren't JSON, such as images, are sent as they are.
+
+    TOON numbers follow its specification: integers above 2^53 lose precision.
+    Use JSON or YAML when exact large integers matter.
+
+    `abcli` prints human-readable output by default. Use `--format` or
+    `ANGELBASE_CLI_FORMAT` to choose `json`, `yaml`, or `toon`.
+
     ## Create and update records
 
     Read + Write keys can `POST` and `PATCH` the record collections marked

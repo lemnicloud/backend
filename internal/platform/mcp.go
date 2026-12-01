@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -24,7 +25,7 @@ type mcpClientContext struct{}
 
 func bindMCP(se *core.ServeEvent) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "angelbase", Version: "1.0.0"}, &mcp.ServerOptions{
-		Instructions: `Use the abcli tools with an array of arguments. Call run_abcli_ro_command with ["help"] to discover read commands. Use run_abcli_command with ["help"] for all commands. For details, pass a resource, an action, and "--help".`,
+		Instructions: `Use the abcli tools with an array of arguments. Call run_abcli_ro_command with ["help"] to discover read commands. Use run_abcli_command with ["help"] for all commands. For details, pass a resource, an action, and "--help". Results are JSON; add "--format", "toon" for a compact form, or "yaml" or "human".`,
 	})
 	serverTool := func(name, description string, readOnly bool) {
 		mcp.AddTool(server, &mcp.Tool{
@@ -41,6 +42,13 @@ func bindMCP(se *core.ServeEvent) {
 			result, err := abcli.Run(ctx, input.Args, client, abcli.Options{ReadOnly: readOnly})
 			if err != nil {
 				return nil, nil, err
+			}
+			if result.Format == abcli.FormatHuman {
+				var text bytes.Buffer
+				if err := abcli.Render(&text, result, abcli.FormatHuman, 120); err != nil {
+					return nil, nil, errors.New("could not read the API response")
+				}
+				result = abcli.Result{Body: io.NopCloser(&text), ContentType: "text/plain; charset=utf-8"}
 			}
 			defer result.Body.Close()
 			raw, err := io.ReadAll(io.LimitReader(result.Body, mcpOutputLimit+1))

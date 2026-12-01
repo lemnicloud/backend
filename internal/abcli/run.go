@@ -18,6 +18,8 @@ import (
 	"strings"
 	"unicode"
 
+	"angelcloud/backend/internal/apiformat"
+
 	"github.com/spf13/pflag"
 )
 
@@ -27,6 +29,8 @@ const maxInput = 16 << 20
 
 type Options struct {
 	ReadOnly bool
+	// Format is the output format: human, json, yaml, or toon. Empty means json.
+	Format string
 	// Stdin also enables local file arguments. Hosted callers leave it nil.
 	Stdin io.Reader
 }
@@ -34,6 +38,8 @@ type Options struct {
 type Result struct {
 	Body        io.ReadCloser
 	ContentType string
+	// Format is the output format the command asked for; see Render.
+	Format string
 }
 
 func usage(format string, args ...any) error {
@@ -62,8 +68,15 @@ func Run(ctx context.Context, args []string, client *Client, options Options) (R
 	flags := pflag.NewFlagSet(cmd.Name, pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	cmd.bindFlags(flags, options.Stdin != nil)
+	if options.Format == "" {
+		options.Format = FormatJSON
+	}
+	flags.StringVar(&options.Format, "format", options.Format, "Output format: human, json, yaml, or toon.")
 	if err := flags.Parse(args[2:]); err != nil {
 		return Result{}, usage("%s", err)
+	}
+	if err := checkFormat(options.Format); err != nil {
+		return Result{}, err
 	}
 	return cmd.run(ctx, flags.Args(), client, flags, options)
 }
@@ -78,7 +91,7 @@ func (cmd command) bindFlags(flags *pflag.FlagSet, local bool) {
 		}
 	}
 	if cmd.JSONBody {
-		description := "Send `json` as the request body. Body flags override fields."
+		description := "Send `data` as the request body, in JSON, YAML, or TOON. Body flags override fields."
 		if local {
 			description += " Use inline JSON, @path, or - for stdin."
 		}
@@ -107,11 +120,11 @@ func (cmd command) run(ctx context.Context, args []string, client *Client, flags
 	if err != nil {
 		return Result{}, err
 	}
-	res, err := client.request(ctx, cmd.Method, path, contentType, body, options.ReadOnly)
+	res, err := client.request(ctx, cmd.Method, path, contentType, accept(options.Format), body, options.ReadOnly)
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Body: res.Body, ContentType: res.Header.Get("Content-Type")}, nil
+	return Result{Body: res.Body, ContentType: res.Header.Get("Content-Type"), Format: options.Format}, nil
 }
 
 func (cmd command) readOnly() bool { return cmd.Method == http.MethodGet && cmd.Level == "read" }
@@ -252,7 +265,7 @@ func dataArgument(data string, stdin io.Reader) ([]byte, error) {
 	raw := []byte(data)
 	if data == "-" || strings.HasPrefix(data, "@") {
 		if stdin == nil {
-			return nil, usage("use inline JSON for --data with hosted MCP")
+			return nil, usage("pass --data inline with hosted MCP")
 		}
 		source := stdin
 		if data != "-" {
@@ -269,10 +282,28 @@ func dataArgument(data string, stdin io.Reader) ([]byte, error) {
 			return nil, usage("could not read --data")
 		}
 	}
-	if len(raw) > maxInput || !json.Valid(raw) {
-		return nil, usage("--data must contain valid JSON of at most 16 MiB")
+	if len(raw) > maxInput {
+		return nil, usage("--data must be at most 16 MiB")
 	}
-	return raw, nil
+	if json.Valid(raw) {
+		return raw, nil
+	}
+	// The body may also be YAML or TOON, named by the file's extension or tried in turn.
+	formats := []apiformat.Format{apiformat.YAML, apiformat.TOON}
+	switch strings.ToLower(filepath.Ext(data)) {
+	case ".yaml", ".yml":
+		formats = formats[:1]
+	case ".toon":
+		formats = formats[1:]
+	case ".json":
+		formats = nil
+	}
+	for _, format := range formats {
+		if converted, err := apiformat.Decode(raw, format); err == nil {
+			return converted, nil
+		}
+	}
+	return nil, usage("--data must contain valid JSON, YAML, or TOON")
 }
 
 func (cmd command) multipartBody(files []string) (io.Reader, string, error) {
@@ -331,7 +362,7 @@ func (commands catalog) help(args []string, options Options) (Result, error) {
 			fmt.Fprintf(&out, "  --%s <%s>  %s\n", flag, param.Schema.scalar(), param.Description)
 		}
 		if cmd.JSONBody {
-			fmt.Fprintln(&out, "  --data <json>  JSON request body. Body flags override individual fields.")
+			fmt.Fprintln(&out, "  --data <data>  Request body in JSON, YAML, or TOON. Body flags override individual fields.")
 		}
 		for _, name := range slices.Sorted(maps.Keys(cmd.BodyFields)) {
 			field := cmd.BodyFields[name]

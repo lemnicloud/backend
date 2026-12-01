@@ -106,7 +106,7 @@ func TestRunRejectsUnsupportedPathsAndRequests(t *testing.T) {
 			t.Errorf("arguments %v gave %v", args, err)
 		}
 	}
-	if _, err := client.request(context.Background(), http.MethodPatch, "/api/collections/services/records", "", nil, true); err == nil ||
+	if _, err := client.request(context.Background(), http.MethodPatch, "/api/collections/services/records", "", "", nil, true); err == nil ||
 		!strings.Contains(err.Error(), "only send GET") {
 		t.Fatalf("read-only HTTP check returned %v", err)
 	}

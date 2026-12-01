@@ -119,7 +119,7 @@ func TestHostedMCP(t *testing.T) {
 	call(writer, readTool, true, "GET commands", "services", "update", service.Id, "--cell-count", "2")
 	call(writer, readTool, true, "GET commands", "operations", "list", service.Id)
 	call(reader, writeTool, true, "403", "services", "update", service.Id, "--cell-count", "2")
-	call(writer, writeTool, true, "inline JSON", "services", "update", service.Id, "--data", "@/tmp/mcp-input")
+	call(writer, writeTool, true, "pass --data inline", "services", "update", service.Id, "--data", "@/tmp/mcp-input")
 	call(writer, writeTool, true, "unknown flag", "namespaces", "update", "--file", "avatar=/tmp/mcp-input")
 	call(writer, writeTool, false, `"cell_count":2`, "services", "update", service.Id, "--cell-count", "2")
 

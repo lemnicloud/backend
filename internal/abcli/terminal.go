@@ -2,8 +2,8 @@ package abcli
 
 import (
 	"fmt"
-	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -42,7 +42,7 @@ func NewTerminalCommand(version, origin, key string) (*cobra.Command, error) {
 	root := &cobra.Command{
 		Use:           "abcli <resource> <action>",
 		Short:         "Manage your Angelbase namespace from the terminal",
-		Long:          "Deploy services, manage infrastructure, and inspect activity in your Angelbase namespace.\n\nSet ANGELBASE_API_KEY to authenticate. ANGELBASE_URL defaults to " + DefaultOrigin + ".",
+		Long:          "Deploy services, manage infrastructure, and inspect activity in your Angelbase namespace.\n\nSet ANGELBASE_API_KEY to authenticate. ANGELBASE_URL defaults to " + DefaultOrigin + ".\nOutput is human-readable by default. Use --format or " + FormatEnv + " for json, yaml, or toon.",
 		Example:       "  abcli services list --per-page 20\n  abcli namespaces latest-deployments\n  abcli help services deploy",
 		Version:       version,
 		Args:          terminalArgs(cobra.NoArgs),
@@ -60,6 +60,12 @@ func NewTerminalCommand(version, origin, key string) (*cobra.Command, error) {
 	root.SetHelpCommandGroupID("cli")
 	root.SetCompletionCommandGroupID("cli")
 	root.SetVersionTemplate("{{.Version}}\n")
+	format := os.Getenv(FormatEnv)
+	if format == "" {
+		format = FormatHuman
+	}
+	root.PersistentFlags().StringVar(&format, "format", format, "Output format: human, json, yaml, or toon. "+FormatEnv+" sets the default.")
+	root.RegisterFlagCompletionFunc("format", cobra.FixedCompletions(outputFormats, cobra.ShellCompDirectiveNoFileComp))
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return usage("%s\nRun %q for help.", err, cmd.CommandPath()+" --help")
 	})
@@ -83,17 +89,21 @@ func NewTerminalCommand(version, origin, key string) (*cobra.Command, error) {
 			Args:              terminalArgs(cobra.ExactArgs(argCount)),
 			ValidArgsFunction: cobra.NoFileCompletions,
 			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := checkFormat(format); err != nil {
+					if !cmd.Flags().Changed("format") {
+						return usage("%s must be one of %s", FormatEnv, strings.Join(outputFormats, ", "))
+					}
+					return err
+				}
 				client, err := NewClient(origin, key, "", nil)
 				if err != nil {
 					return usage("%s", err)
 				}
-				result, err := spec.run(cmd.Context(), args, client, cmd.Flags(), Options{Stdin: cmd.InOrStdin()})
+				result, err := spec.run(cmd.Context(), args, client, cmd.Flags(), Options{Stdin: cmd.InOrStdin(), Format: format})
 				if err != nil {
 					return err
 				}
-				defer result.Body.Close()
-				_, err = io.Copy(cmd.OutOrStdout(), result.Body)
-				return err
+				return Render(cmd.OutOrStdout(), result, format, terminalWidth())
 			},
 		}
 		spec.bindFlags(leaf.Flags(), true)
