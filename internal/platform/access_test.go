@@ -102,6 +102,7 @@ func TestAPIReferenceMatchesRouteLevels(t *testing.T) {
 	activityCall(t, app, userToken(t, app, "erin"), "GET", "/api/namespaces/"+svc.GetString("namespace")+"/usage", "", 200)
 
 	documented := map[string]string{}
+	cliNames := map[string]string{}
 	path, method := "", ""
 	scanner := bufio.NewScanner(spec)
 	for scanner.Scan() {
@@ -115,6 +116,8 @@ func TestAPIReferenceMatchesRouteLevels(t *testing.T) {
 			path = ""
 		case path != "" && method != "" && strings.Contains(line, "x-access-level:"):
 			documented[method+" "+path] = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
+		case path != "" && method != "" && strings.Contains(line, "x-cli:"):
+			cliNames[method+" "+path] = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -155,6 +158,44 @@ func TestAPIReferenceMatchesRouteLevels(t *testing.T) {
 			if _, ok := documented[pattern]; !ok {
 				t.Errorf("%s accepts API keys but is missing from the API reference", pattern)
 			}
+		}
+	}
+	checkCLINames(t, documented, cliNames)
+}
+
+// Every documented operation is an abcli command: "<resource> <action>" in kebab case,
+// unique, and record operations use the collection's name with the standard verbs.
+func checkCLINames(t *testing.T, documented, cliNames map[string]string) {
+	t.Helper()
+	kebab := regexp.MustCompile(`^[a-z]+(-[a-z]+)* [a-z]+(-[a-z]+)*$`)
+	recordOp := regexp.MustCompile(`^(GET|POST|PATCH|DELETE) /api/collections/([a-z_]+)/records(/\{id\})?$`)
+	seen := map[string]string{}
+	for op := range documented {
+		name, ok := cliNames[op]
+		if !ok {
+			t.Errorf("%s has no x-cli command name", op)
+			continue
+		}
+		if !kebab.MatchString(name) {
+			t.Errorf("%s: x-cli %q must be \"<resource> <action>\" in kebab case", op, name)
+		}
+		if other, dup := seen[name]; dup {
+			t.Errorf("x-cli %q names both %s and %s", name, other, op)
+		}
+		seen[name] = op
+		if m := recordOp.FindStringSubmatch(op); m != nil {
+			verb := map[string]string{"GET": "list", "POST": "create", "PATCH": "update", "DELETE": "delete"}[m[1]]
+			if m[1] == "GET" && m[3] != "" {
+				verb = "get"
+			}
+			if want := strings.ReplaceAll(m[2], "_", "-") + " " + verb; name != want {
+				t.Errorf("%s: x-cli %q, want %q", op, name, want)
+			}
+		}
+	}
+	for op := range cliNames {
+		if _, ok := documented[op]; !ok {
+			t.Errorf("%s has an x-cli name but no x-access-level", op)
 		}
 	}
 }
