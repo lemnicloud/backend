@@ -26,7 +26,9 @@ func TestTerminalCommand(t *testing.T) {
 		want      string
 		wantUsage bool
 	}{
-		{"help", []string{"help", "services", "list"}, "--per-page integer", false},
+		{"root help", []string{"--help"}, "Services and deployments\n", false},
+		{"resource help", []string{"help", "services"}, "Create services, deploy changes, and read build logs", false},
+		{"action help", []string{"help", "services", "list"}, "--per-page integer", false},
 		{"completion", []string{"__complete", "services", "li"}, "list\tList services", false},
 		{"version", []string{"--version"}, "test-version\n", false},
 		{"request", []string{"services", "list", "--per-page", "5", "--skip-total=false"}, `{"items":[]}`, false},

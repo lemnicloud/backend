@@ -10,6 +10,29 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var terminalResources = map[string]struct{ group, description string }{
+	"services":    {"services", "Create services, deploy changes, and read build logs"},
+	"deployments": {"services", "Track deployment status and events"},
+	"releases":    {"services", "Inspect built releases and their source revisions"},
+
+	"domains":            {"infrastructure", "Configure custom domains, redirects, and TLS"},
+	"networks":           {"infrastructure", "Create and manage private networks"},
+	"service-routes":     {"infrastructure", "Route URL paths to service ports"},
+	"volumes":            {"infrastructure", "Manage persistent storage and service mounts"},
+	"snapshots":          {"infrastructure", "Capture and restore volume snapshots"},
+	"backup-connections": {"infrastructure", "Inspect or remove Google Drive backup connections"},
+
+	"operations":     {"automation", "Inspect and invoke operations exposed by a service"},
+	"operation-runs": {"automation", "Inspect operation run status and results"},
+	"scheduled-jobs": {"automation", "Schedule volume snapshots and backup exports"},
+	"webhooks":       {"automation", "Configure deploy triggers and inspect webhook deliveries"},
+
+	"namespaces":        {"account", "Inspect namespace usage, activity, and latest deployments"},
+	"namespace-members": {"account", "Manage namespace members and their roles"},
+	"secrets":           {"account", "Manage Git and S3 credentials"},
+	"platform":          {"account", "Look up runtimes, tiers, and platform information"},
+}
+
 // NewTerminalCommand builds Cobra's command tree from the same catalog used by MCP.
 func NewTerminalCommand(version, origin, key string) (*cobra.Command, error) {
 	commands, err := loadCatalog()
@@ -18,15 +41,24 @@ func NewTerminalCommand(version, origin, key string) (*cobra.Command, error) {
 	}
 	root := &cobra.Command{
 		Use:           "abcli <resource> <action>",
-		Short:         "Work with Angelbase from the terminal",
-		Long:          "Work with Angelbase using a namespace API key.\n\nSet ANGELBASE_API_KEY to authenticate. ANGELBASE_URL defaults to " + DefaultOrigin + ".",
-		Example:       "  abcli services list --per-page 20\n  abcli help services deploy\n  abcli completion zsh",
+		Short:         "Manage your Angelbase namespace from the terminal",
+		Long:          "Deploy services, manage infrastructure, and inspect activity in your Angelbase namespace.\n\nSet ANGELBASE_API_KEY to authenticate. ANGELBASE_URL defaults to " + DefaultOrigin + ".",
+		Example:       "  abcli services list --per-page 20\n  abcli namespaces latest-deployments\n  abcli help services deploy",
 		Version:       version,
 		Args:          terminalArgs(cobra.NoArgs),
 		RunE:          showHelp,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	root.AddGroup(
+		&cobra.Group{ID: "services", Title: "Services and deployments"},
+		&cobra.Group{ID: "infrastructure", Title: "Networking and storage"},
+		&cobra.Group{ID: "automation", Title: "Automation and app operations"},
+		&cobra.Group{ID: "account", Title: "Namespace and platform"},
+		&cobra.Group{ID: "cli", Title: "CLI tools"},
+	)
+	root.SetHelpCommandGroupID("cli")
+	root.SetCompletionCommandGroupID("cli")
 	root.SetVersionTemplate("{{.Version}}\n")
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return usage("%s\nRun %q for help.", err, cmd.CommandPath()+" --help")
@@ -37,8 +69,9 @@ func NewTerminalCommand(version, origin, key string) (*cobra.Command, error) {
 		resource, action, _ := strings.Cut(name, " ")
 		group := resources[resource]
 		if group == nil {
+			info := terminalResources[resource]
 			group = &cobra.Command{
-				Use: resource, Short: "Commands for " + strings.ReplaceAll(resource, "-", " "),
+				Use: resource, Short: info.description, GroupID: info.group,
 				Args: terminalArgs(cobra.NoArgs), RunE: showHelp,
 			}
 			root.AddCommand(group)
