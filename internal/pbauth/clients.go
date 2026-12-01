@@ -251,7 +251,8 @@ func validCallback(preset, raw string) bool {
 	case "native":
 		return loopbackCallback(u)
 	case "mcp":
-		return u.Scheme == "https" && u.Hostname() != "" || loopbackCallback(u)
+		return u.Scheme == "https" && u.Hostname() != "" || loopbackCallback(u) ||
+			u.Scheme == "http" && u.Hostname() == "localhost" && u.Port() != ""
 	default:
 		return false
 	}

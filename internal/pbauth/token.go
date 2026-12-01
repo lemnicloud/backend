@@ -27,6 +27,9 @@ func tokenForm(r *http.Request) (url.Values, error) {
 }
 
 func authenticateClient(app core.App, r *http.Request, form url.Values) (*core.Record, error) {
+	if form.Has("client_assertion") || form.Has("client_assertion_type") {
+		return nil, invalidClient
+	}
 	id, secret := form.Get("client_id"), form.Get("client_secret")
 	if header := r.Header.Get("Authorization"); header != "" {
 		username, password, ok := r.BasicAuth()

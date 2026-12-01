@@ -121,7 +121,7 @@ func TestOAuthMCPClient(t *testing.T) {
 	f := newOAuthHTTPFixture(t)
 	service, _, _ := deployFixture(t, f.app, 1)
 	user := userToken(t, f.app, "erin")
-	const callback = "http://127.0.0.1:41025/callback"
+	const callback = "http://localhost:8787/callback"
 	f.call(t, "POST", "/api/collections/oauth_clients/records", f.admin, map[string]any{
 		"name": "MCP test", "client_id": "mcp-test", "preset": "mcp",
 		"redirect_uris": callback, "resources": []string{"mcp"}, "scopes": oauthScopes,
@@ -134,6 +134,11 @@ func TestOAuthMCPClient(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
+			wrongPort := *request
+			params := wrongPort.Query()
+			params.Set("redirect_uri", "http://localhost:8788/callback")
+			wrongPort.RawQuery = params.Encode()
+			f.call(t, "GET", wrongPort.RequestURI(), "", nil, 400, nil)
 			headers := f.call(t, "GET", request.RequestURI(), "", nil, 302, nil)
 			path := "/api/oauth/consent/" + strings.TrimPrefix(headers.Get("Location"), "/app/consent/")
 			var decision struct {
@@ -186,8 +191,18 @@ func TestOAuthMCPClient(t *testing.T) {
 	var refreshed struct {
 		Access string `json:"access_token"`
 	}
-	f.call(t, "POST", "/oauth/token", "", url.Values{"grant_type": {"refresh_token"}, "client_id": {"mcp-test"},
-		"refresh_token": {token.RefreshToken}, "resource": {oauthIssuer + "/mcp"}}, 200, &refreshed)
+	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {"mcp-test"},
+		"refresh_token": {token.RefreshToken}, "resource": {oauthIssuer + "/mcp"}}
+	refresh.Set("client_assertion", "test-assertion")
+	refresh.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+	var rejected struct{ Error string }
+	f.call(t, "POST", "/oauth/token", "", refresh, 400, &rejected)
+	if rejected.Error != "invalid_client" {
+		t.Fatalf("unsupported client authentication method got %q", rejected.Error)
+	}
+	refresh.Del("client_assertion")
+	refresh.Del("client_assertion_type")
+	f.call(t, "POST", "/oauth/token", "", refresh, 200, &refreshed)
 	if refreshed.Access == "" || refreshed.Access == token.AccessToken {
 		t.Fatal("refresh did not produce a new access token")
 	}

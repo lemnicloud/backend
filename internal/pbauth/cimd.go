@@ -37,7 +37,7 @@ func (p *Provider) authorizeClient(e *core.RequestEvent, id, callback string) (*
 	}
 	document, err := fetchCIMD(e.Request.Context(), u)
 	if err != nil || document.ID != id || strings.TrimSpace(document.Name) == "" || len(document.Name) > 100 ||
-		(document.AuthMethod != "" && document.AuthMethod != "none") || len(document.Callbacks) == 0 ||
+		!document.supportsPublicAuth() || len(document.Callbacks) == 0 ||
 		(len(document.GrantTypes) > 0 && !slices.Contains(document.GrantTypes, "authorization_code")) {
 		return nil, invalidClient
 	}
@@ -76,11 +76,21 @@ func (p *Provider) authorizeClient(e *core.RequestEvent, id, callback string) (*
 }
 
 type clientDocument struct {
-	ID         string   `json:"client_id"`
-	Name       string   `json:"client_name"`
-	Callbacks  []string `json:"redirect_uris"`
-	AuthMethod string   `json:"token_endpoint_auth_method"`
-	GrantTypes []string `json:"grant_types"`
+	ID          string          `json:"client_id"`
+	Name        string          `json:"client_name"`
+	Callbacks   []string        `json:"redirect_uris"`
+	AuthMethod  string          `json:"token_endpoint_auth_method"`
+	AuthMethods json.RawMessage `json:"token_endpoint_auth_methods_supported"`
+	GrantTypes  []string        `json:"grant_types"`
+}
+
+func (d clientDocument) supportsPublicAuth() bool {
+	if d.AuthMethods == nil {
+		return d.AuthMethod == "" || d.AuthMethod == "none"
+	}
+	var methods []string
+	return json.Unmarshal(d.AuthMethods, &methods) == nil && slices.Contains(methods, "none") &&
+		(d.AuthMethod == "" || slices.Contains(methods, d.AuthMethod))
 }
 
 func fetchCIMD(ctx context.Context, u *url.URL) (clientDocument, error) {
