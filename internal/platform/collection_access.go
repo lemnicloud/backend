@@ -24,6 +24,10 @@ type collectionAccess struct {
 	create []string
 	update []string
 	delete bool
+	// expand maps each relation a key may expand on reads, one level deep, to the field
+	// that names the related record. Expanded records carry only their id and that field,
+	// and PocketBase still applies each related collection's view rule.
+	expand map[string]string
 }
 
 var serviceUpdateFields = []string{"type", "tier", "entrypoint", "repo_url", "git_secret", "ref", "root_dir", "build_script", "compiled", "target_binary", "source_filename", "source_code", "port", "additional_ports", "edge_configs", "network", "cell_count", "desired_state", "stay_current"}
@@ -32,17 +36,19 @@ var volumeUpdateFields = []string{"size_mb", "service", "mount_path", "s3", "pub
 
 var collectionPolicies = map[string]collectionAccess{
 	// A key never creates or deletes a namespace. It can change a shared namespace's picture.
-	"namespaces":  {namespaceField: "id", read: true, update: []string{"avatar"}},
-	"services":    {namespaceField: "namespace", read: true, create: append([]string{"namespace", "name", "runtime"}, serviceUpdateFields...), update: serviceUpdateFields, delete: true},
-	"releases":    {namespaceField: "namespace", read: true},
-	"deployments": {namespaceField: "namespace", read: true},
+	"namespaces": {namespaceField: "id", read: true, update: []string{"avatar"}},
+	"services": {namespaceField: "namespace", read: true, create: append([]string{"namespace", "name", "runtime"}, serviceUpdateFields...), update: serviceUpdateFields, delete: true,
+		expand: map[string]string{"runtime": "name", "tier": "name", "release": "version", "network": "name", "edge_configs": "name", "git_secret": "name", "parent": "name"}},
+	"releases":    {namespaceField: "namespace", read: true, expand: map[string]string{"service": "name", "runtime": "name"}},
+	"deployments": {namespaceField: "namespace", read: true, expand: map[string]string{"service": "name", "release": "version", "from_release": "version"}},
 	"networks":    {namespaceField: "namespace", read: true, create: []string{"namespace", "name", "ip_range"}, delete: true},
-	"volumes":     {namespaceField: "namespace", read: true, create: append([]string{"namespace", "name", "pool"}, volumeUpdateFields...), update: volumeUpdateFields, delete: true},
+	"volumes": {namespaceField: "namespace", read: true, create: append([]string{"namespace", "name", "pool"}, volumeUpdateFields...), update: volumeUpdateFields, delete: true,
+		expand: map[string]string{"service": "name"}},
 	// Members are added by handle through POST /api/namespaces/{id}/members.
 	"namespace_members": {namespaceField: "namespace", read: true, update: []string{"role"}, delete: true},
 	// Domains and path routes change through their service routes.
-	"domains":        {namespaceField: "namespace", read: true},
-	"service_routes": {namespaceField: "namespace", read: true},
+	"domains":        {namespaceField: "namespace", read: true, expand: map[string]string{"service": "name"}},
+	"service_routes": {namespaceField: "namespace", read: true, expand: map[string]string{"service": "name", "target": "name"}},
 }
 
 // keyClosedCollections are collections API keys never reach through the records API, either
@@ -82,16 +88,56 @@ func authorizeKeyRecords(e *core.RequestEvent, key *core.Record) error {
 		if !policy.read {
 			return e.ForbiddenError("This collection does not accept API keys.", nil)
 		}
-		for param := range query {
-			// Arbitrary filters, sorts and expansions can traverse relations outside the namespace.
-			if id != "" || (param != "page" && param != "perPage" && param != "skipTotal") {
-				return e.BadRequestError("API key record reads support only list pagination parameters.", nil)
+		var expanded []string
+		for param, values := range query {
+			switch {
+			case param == "fields":
+				// fields only trims the response; expanded fields are set below.
+			case param == "expand":
+				// Arbitrary expansions could traverse relations outside the namespace, so a
+				// key may expand only the collection's declared relations, one level deep.
+				for _, value := range values {
+					for _, field := range strings.Split(value, ",") {
+						field = strings.TrimSpace(field)
+						if _, ok := policy.expand[field]; !ok {
+							return e.BadRequestError("API keys can't expand "+field+" on this collection.", nil)
+						}
+						if !slices.Contains(expanded, field) {
+							expanded = append(expanded, field)
+						}
+					}
+				}
+			case id == "" && (param == "page" || param == "perPage" || param == "skipTotal"):
+			default:
+				// Filters and sorts can traverse relations outside the namespace.
+				return e.BadRequestError("API key record reads support only pagination, expand, and fields parameters.", nil)
 			}
+		}
+		if len(expanded) != 0 {
+			// An expanded record shows only its ID and name, whatever fields were asked for.
+			var fields []string
+			for _, value := range query["fields"] {
+				for _, field := range strings.Split(value, ",") {
+					if field = strings.TrimSpace(field); field != "" && field != "expand" && !strings.HasPrefix(field, "expand.") {
+						fields = append(fields, field)
+					}
+				}
+			}
+			if len(fields) == 0 {
+				fields = []string{"*"}
+			}
+			slices.Sort(expanded)
+			for _, relation := range expanded {
+				fields = append(fields, "expand."+relation+".id", "expand."+relation+"."+policy.expand[relation])
+			}
+			query.Set("fields", strings.Join(fields, ","))
 		}
 		if id == "" {
 			query.Set("filter", fmt.Sprintf("%s = %q", policy.namespaceField, namespace))
 			query.Set("sort", "id")
-			e.Request.URL.RawQuery = query.Encode()
+		}
+		e.Request.URL.RawQuery = query.Encode()
+		if id == "" {
 			return nil
 		}
 	case http.MethodPost, http.MethodPatch:

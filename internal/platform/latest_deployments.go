@@ -15,16 +15,18 @@ func (p *Platform) latestDeployments(e *core.RequestEvent) error {
 	var rows []struct {
 		ID        string `db:"id" json:"id"`
 		Service   string `db:"service" json:"service"`
+		// The name saves clients a lookup per row.
+		ServiceName string `db:"service_name" json:"service_name"`
 		Release   string `db:"release" json:"release"`
 		Kind      string `db:"kind" json:"kind"`
 		Status    string `db:"status" json:"status"`
 		Created   string `db:"created" json:"created"`
 		CommitSHA string `db:"commit_sha" json:"commit_sha"`
 	}
-	err = e.App.DB().NewQuery(`SELECT d.id,d.service,d.release,d.kind,d.status,d.created,COALESCE(r.commit_sha,'') AS commit_sha
+	err = e.App.DB().NewQuery(`SELECT d.id,d.service,COALESCE(s.name,'') AS service_name,d.release,d.kind,d.status,d.created,COALESCE(r.commit_sha,'') AS commit_sha
  FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY service ORDER BY created DESC,id DESC) AS position
  FROM deployments WHERE namespace = {:ns} AND ({:source} = false OR kind != 'env_change')) d
- LEFT JOIN releases r ON r.id = d.release WHERE d.position = 1 ORDER BY d.created DESC,d.id DESC`).Bind(dbx.Params{"ns": ns.Id, "source": sourceOnly}).All(&rows)
+ LEFT JOIN releases r ON r.id = d.release LEFT JOIN services s ON s.id = d.service WHERE d.position = 1 ORDER BY d.created DESC,d.id DESC`).Bind(dbx.Params{"ns": ns.Id, "source": sourceOnly}).All(&rows)
 	if err != nil {
 		return err
 	}

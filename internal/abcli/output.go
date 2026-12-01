@@ -90,7 +90,7 @@ func Render(w io.Writer, result Result, format string, width int) error {
 	if width <= 0 {
 		width = 120
 	}
-	h := human{w: w, width: width}
+	h := human{w: w, width: width, display: result.Display}
 	h.document(value)
 	return h.err
 }
@@ -112,9 +112,10 @@ var hiddenFields = []string{"collectionId", "collectionName"}
 const maxCell = 40
 
 type human struct {
-	w     io.Writer
-	width int
-	err   error
+	w       io.Writer
+	width   int
+	display *display
+	err     error
 }
 
 func (h *human) printf(format string, args ...any) {
@@ -128,7 +129,7 @@ func (h *human) document(value any) {
 	case apiformat.Object:
 		if items, ok := value.Get("items"); ok {
 			if list, ok := items.([]any); ok {
-				h.list(list, "")
+				h.list(h.resolveAll(list), "", true)
 				h.pageFooter(value)
 				return
 			}
@@ -139,9 +140,9 @@ func (h *human) document(value any) {
 				return
 			}
 		}
-		h.object(value, "")
+		h.object(h.resolve(value), "", true)
 	case []any:
-		h.list(value, "")
+		h.list(h.resolveAll(value), "", true)
 	default:
 		h.printf("%s\n", scalar(value))
 	}
@@ -183,8 +184,80 @@ func plural(n int64, one, many string) string {
 	return many
 }
 
+func (h *human) resolveAll(items []any) []any {
+	out := make([]any, len(items))
+	for i, item := range items {
+		if object, ok := item.(apiformat.Object); ok {
+			item = h.resolve(object)
+		}
+		out[i] = item
+	}
+	return out
+}
+
+// resolve replaces each declared relation with the labels of its expanded records, and
+// drops PocketBase's expand block. A relation the API didn't expand, because the caller
+// can't read the related record, shows as "-" rather than an ID.
+func (h *human) resolve(record apiformat.Object) apiformat.Object {
+	expanded, _ := record.Get("expand")
+	related, _ := expanded.(apiformat.Object)
+	out := make(apiformat.Object, 0, len(record))
+	for _, m := range record {
+		if m.Key == "expand" {
+			continue
+		}
+		if label, ok := h.relation(m.Key); ok && !blank(m.Value) {
+			value, _ := related.Get(m.Key)
+			m.Value = labels(value, label)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func (h *human) relation(field string) (string, bool) {
+	if h.display == nil {
+		return "", false
+	}
+	label, ok := h.display.Expand[field]
+	return label, ok
+}
+
+func labels(value any, label string) any {
+	switch value := value.(type) {
+	case apiformat.Object:
+		if name, ok := value.Get(label); ok && !blank(name) {
+			return name
+		}
+	case []any:
+		names := []any{}
+		for _, item := range value {
+			if name := labels(item, label); name != nil {
+				names = append(names, name)
+			}
+		}
+		if len(names) != 0 {
+			return names
+		}
+	}
+	return nil
+}
+
+func blank(value any) bool {
+	switch value := value.(type) {
+	case nil:
+		return true
+	case string:
+		return value == ""
+	case []any:
+		return len(value) == 0
+	}
+	return false
+}
+
 // list prints an array: a table when its items are objects, otherwise one item per line.
-func (h *human) list(items []any, indent string) {
+// A top-level list uses the command's declared columns.
+func (h *human) list(items []any, indent string, top bool) {
 	if len(items) == 0 {
 		h.printf("%sNo results.\n", indent)
 		return
@@ -200,10 +273,10 @@ func (h *human) list(items []any, indent string) {
 		}
 		rows = append(rows, object)
 	}
-	h.table(rows, indent)
+	h.table(rows, indent, top)
 }
 
-func (h *human) table(rows []apiformat.Object, indent string) {
+func (h *human) table(rows []apiformat.Object, indent string, top bool) {
 	// A column appears only if every row's value fits in a cell.
 	var columns, nested []string
 	for _, row := range rows {
@@ -217,6 +290,12 @@ func (h *human) table(rows []apiformat.Object, indent string) {
 		}
 	}
 	columns = slices.DeleteFunc(columns, func(c string) bool { return slices.Contains(nested, c) })
+	rank := columnRank
+	if declared := h.columns(top); declared != nil {
+		// The spec names the columns and their order; anything else stays out of the table.
+		columns = slices.DeleteFunc(columns, func(c string) bool { return !slices.Contains(declared, c) })
+		rank = func(c string) int { return slices.Index(declared, c) }
+	}
 	cells := make([][]string, len(rows))
 	widths := make([]int, len(columns))
 	for i, column := range columns {
@@ -238,7 +317,7 @@ func (h *human) table(rows []apiformat.Object, indent string) {
 	for i := range order {
 		order[i] = i
 	}
-	slices.SortStableFunc(order, func(a, b int) int { return columnRank(columns[a]) - columnRank(columns[b]) })
+	slices.SortStableFunc(order, func(a, b int) int { return rank(columns[a]) - rank(columns[b]) })
 	shown, used := []int{}, utf8.RuneCountInString(indent)
 	for _, i := range order {
 		need := widths[i]
@@ -251,8 +330,8 @@ func (h *human) table(rows []apiformat.Object, indent string) {
 		shown, used = append(shown, i), used+need
 	}
 	slices.SortStableFunc(shown, func(a, b int) int {
-		if rank := columnRank(columns[a]) - columnRank(columns[b]); rank != 0 {
-			return rank
+		if order := rank(columns[a]) - rank(columns[b]); order != 0 {
+			return order
 		}
 		return a - b
 	})
@@ -273,6 +352,14 @@ func (h *human) table(rows []apiformat.Object, indent string) {
 	for r := range rows {
 		line(func(i int) string { return cells[r][i] })
 	}
+}
+
+// columns are the declared columns for a top-level table or record, if any.
+func (h *human) columns(top bool) []string {
+	if !top || h.display == nil || len(h.display.Columns) == 0 {
+		return nil
+	}
+	return h.display.Columns
 }
 
 // Columns that identify a row come first, then its state, then the rest. Timestamps
@@ -298,7 +385,22 @@ func columnRank(name string) int {
 
 // object prints a record as aligned fields. Nested objects and lists are indented below
 // their field.
-func (h *human) object(object apiformat.Object, indent string) {
+func (h *human) object(object apiformat.Object, indent string, top bool) {
+	if declared := h.columns(top); declared != nil {
+		// Declared fields lead, in their order; the rest follow as the API sent them.
+		ordered := slices.Clone(object)
+		slices.SortStableFunc(ordered, func(a, b apiformat.Member) int {
+			ia, ib := slices.Index(declared, a.Key), slices.Index(declared, b.Key)
+			if ia < 0 {
+				ia = len(declared)
+			}
+			if ib < 0 {
+				ib = len(declared)
+			}
+			return ia - ib
+		})
+		object = ordered
+	}
 	width := 0
 	for _, m := range object {
 		if !slices.Contains(hiddenFields, m.Key) {
@@ -318,14 +420,14 @@ func (h *human) object(object apiformat.Object, indent string) {
 				continue
 			}
 			h.printf("%s%s\n", indent, m.Key)
-			h.object(value, indent+"  ")
+			h.object(value, indent+"  ", false)
 		case []any:
 			if cellable(value) {
 				h.printf("%s%s\n", label, scalar(value))
 				continue
 			}
 			h.printf("%s%s\n", indent, m.Key)
-			h.list(value, indent+"  ")
+			h.list(value, indent+"  ", false)
 		case string:
 			if strings.Contains(value, "\n") {
 				h.printf("%s%s\n", indent, m.Key)

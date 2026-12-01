@@ -40,6 +40,8 @@ type Result struct {
 	ContentType string
 	// Format is the output format the command asked for; see Render.
 	Format string
+	// Display is how human output presents the records, from the spec's x-display.
+	Display *display
 }
 
 func usage(format string, args ...any) error {
@@ -113,6 +115,17 @@ func (cmd command) run(ctx context.Context, args []string, client *Client, flags
 			query.Set(param.Name, flags.Lookup(flag).Value.String())
 		}
 	}
+	// Human output shows related records by name, so ask the API to expand them and keep
+	// only the fields it labels them with.
+	if options.Format == FormatHuman && cmd.Method == http.MethodGet && cmd.Display != nil && len(cmd.Display.Expand) != 0 {
+		relations := slices.Sorted(maps.Keys(cmd.Display.Expand))
+		fields := []string{"*"}
+		for _, relation := range relations {
+			fields = append(fields, "expand."+relation+"."+cmd.Display.Expand[relation])
+		}
+		query.Set("expand", strings.Join(relations, ","))
+		query.Set("fields", strings.Join(fields, ","))
+	}
 	if len(query) != 0 {
 		path += "?" + query.Encode()
 	}
@@ -124,7 +137,7 @@ func (cmd command) run(ctx context.Context, args []string, client *Client, flags
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Body: res.Body, ContentType: res.Header.Get("Content-Type"), Format: options.Format}, nil
+	return Result{Body: res.Body, ContentType: res.Header.Get("Content-Type"), Format: options.Format, Display: cmd.Display}, nil
 }
 
 func (cmd command) readOnly() bool { return cmd.Method == http.MethodGet && cmd.Level == "read" }

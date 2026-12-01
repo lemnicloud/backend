@@ -107,7 +107,7 @@ func TestTerminalFormats(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"", []string{"services", "list"}, "NAME    TYPE"},
+		{"", []string{"services", "list"}, "NAME    ID               TYPE"},
 		{"", []string{"services", "list", "--format", "json"}, "\"perPage\": 30,"},
 		{"", []string{"services", "list", "--format", "yaml"}, "  - collectionId: pbc_1\n"},
 		{"", []string{"--format", "toon", "services", "list"}, "items[2]:"},
@@ -159,4 +159,44 @@ func TestDataFormats(t *testing.T) {
 func sameJSONText(a, b string) bool {
 	var x, y any
 	return json.Unmarshal([]byte(a), &x) == nil && json.Unmarshal([]byte(b), &y) == nil && reflect.DeepEqual(x, y)
+}
+
+// Human output names related records instead of showing their IDs, in the declared order.
+func TestHumanResolvesRelations(t *testing.T) {
+	commands, err := loadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := commands["services list"]
+	page := `{"page":1,"perPage":30,"totalItems":2,"totalPages":1,"items":[` +
+		`{"collectionId":"c","collectionName":"services","build_cache_generation":1,"cell_count":1,"desired_state":"running","edge_configs":["e1","e2"],"id":"svc000000000001","name":"hello","network":"","ref":"main","runtime":"rt1","tier":"tr1","type":"web","release":"rel1","updated":"2026-11-30 10:00:00.000Z",` +
+		`"expand":{"runtime":{"name":"node22"},"tier":{"name":"ax1"},"release":{"version":3},"edge_configs":[{"name":"default"},{"name":"waf"}]}},` +
+		`{"collectionId":"c","collectionName":"services","build_cache_generation":0,"cell_count":0,"desired_state":"stopped","edge_configs":[],"id":"svc000000000002","name":"worker","network":"net1","ref":"main","runtime":"rt1","tier":"tr2","type":"worker","release":"","updated":"2026-11-30 11:00:00.000Z",` +
+		`"expand":{"runtime":{"name":"node22"}}}]}`
+	var out bytes.Buffer
+	result := Result{Body: io.NopCloser(strings.NewReader(page)), ContentType: "application/json", Display: list.Display}
+	if err := Render(&out, result, FormatHuman, 200); err != nil {
+		t.Fatal(err)
+	}
+	want := "NAME    ID               TYPE    DESIRED STATE  CELL COUNT  REF   RUNTIME  TIER  NETWORK  RELEASE  UPDATED\n" +
+		"hello   svc000000000001  web     running        1           main  node22   ax1   -        3        2026-11-30 10:00:00 UTC\n" +
+		"worker  svc000000000002  worker  stopped        0           main  node22   -     -        -        2026-11-30 11:00:00 UTC\n" +
+		"\nPage 1 of 1, 2 items\n"
+	if out.String() != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", &out, want)
+	}
+	if strings.Contains(out.String(), "rt1") || strings.Contains(out.String(), "net1") || strings.Contains(out.String(), "BUILD CACHE") {
+		t.Fatal("relation IDs or undeclared columns leaked into the table")
+	}
+
+	record := `{"collectionName":"services","build_script":"","edge_configs":["e1","e2"],"id":"svc1","name":"hello","runtime":"rt1","type":"web",` +
+		`"expand":{"runtime":{"name":"node22"},"edge_configs":[{"name":"default"},{"name":"waf"}]}}`
+	out.Reset()
+	result = Result{Body: io.NopCloser(strings.NewReader(record)), ContentType: "application/json", Display: commands["services get"].Display}
+	if err := Render(&out, result, FormatHuman, 200); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "name          hello\nid            svc1\ntype          web\nruntime       node22\nbuild_script  -\nedge_configs  default, waf\n" {
+		t.Fatalf("record:\n%s", &out)
+	}
 }

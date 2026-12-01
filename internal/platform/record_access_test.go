@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -94,13 +95,26 @@ func TestRuntimeRecordInternalsAreOperatorOnly(t *testing.T) {
 	token := userToken(t, app, "erin")
 	const runtimes = "/api/collections/runtimes/records"
 	activityCall(t, app, token, "GET", runtimes, "", 403)
-	activityCall(t, app, token, "GET", runtimes+"/"+runtime.Id, "", 403)
+	// API keys may view runtimes to show their names, so a user's lookup now fails the
+	// view rule (404) instead of the superuser-only check (403). Either way it's refused.
+	activityCall(t, app, token, "GET", runtimes+"/"+runtime.Id, "", 404)
 	service := "/api/collections/services/records/" + svc.Id
 	raw := activityCall(t, app, token, "GET", service+"?expand=runtime", "", 200)
 	if strings.Contains(string(raw), "RUNTIME_INTERNAL_CANARY") || strings.Contains(string(raw), `"expand":{"runtime":`) {
 		t.Fatal("operator runtime definition returned through a service relation")
 	}
 	activityCall(t, app, token, "GET", "/api/collections/services/records?filter=runtime.envs%20!%3D%20null", "", 400)
+	// A key sees a runtime's name through a service, and none of its internals.
+	key := issueKey(t, app, token, svc.GetString("namespace"), levelRead).Token
+	activityCall(t, app, key, "GET", runtimes+"/"+runtime.Id, "", 403)
+	raw = activityCall(t, app, key, "GET", service+"?expand=runtime&fields=*,expand.runtime.envs,expand.runtime.shell", "", 200)
+	var expanded struct {
+		Expand struct{ Runtime map[string]any }
+	}
+	if json.Unmarshal(raw, &expanded) != nil || len(expanded.Expand.Runtime) != 2 || expanded.Expand.Runtime["id"] != runtime.Id || expanded.Expand.Runtime["name"] == nil ||
+		strings.Contains(string(raw), "RUNTIME_INTERNAL_CANARY") || strings.Contains(string(raw), "/bin/private-") {
+		t.Fatalf("a key's runtime expansion must carry only its name: %s", raw)
+	}
 	raw = activityCall(t, app, token, "GET", "/api/platform/models", "", 200)
 	models := string(raw)
 	if !strings.Contains(models, `"rpc":true`) || !strings.Contains(models, `"shell":true`) ||

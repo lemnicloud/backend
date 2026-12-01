@@ -37,9 +37,17 @@ type parameter struct {
 
 type mediaType struct{ Schema schema }
 
+// display is how human output presents an operation's records: the table columns in
+// order, and the relations to expand into the named field of the related record.
+type display struct {
+	Columns []string
+	Expand  map[string]string
+}
+
 type operation struct {
-	Name                 string `json:"x-cli"`
-	Level                string `json:"x-access-level"`
+	Name                 string   `json:"x-cli"`
+	Level                string   `json:"x-access-level"`
+	Display              *display `json:"x-display"`
 	Summary, Description string
 	Parameters           []parameter
 	RequestBody          struct{ Content map[string]mediaType }

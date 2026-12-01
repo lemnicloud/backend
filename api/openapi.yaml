@@ -59,8 +59,13 @@ info:
 
     Collection lists are scoped to the key's namespace and ordered by ID.
     Use `page`, `perPage`, and `skipTotal` to paginate. A key cannot use
-    `filter`, `sort`, `expand`, or other collection query options.
-    Single-record calls accept no query parameters.
+    `filter`, `sort`, or other collection query options.
+
+    To see related records by name, `expand` a collection's relations, such as
+    `?expand=runtime,tier` on `services`. Each collection's `x-display` lists the
+    relations a key can expand. An expanded record includes only its `id` and
+    the field shown there, such as its `name`. Related records the key can't
+    read are left out. `fields` trims a response, as in PocketBase.
     Without credentials, PocketBase collection lists can return an empty page
     and single-record requests can return 404.
 
@@ -177,6 +182,8 @@ paths:
     get:
       operationId: listNamespaces
       x-cli: namespaces list
+      x-display: &namespaceDisplay
+        columns: [slug, kind, id, credits, created]
       x-access-level: read
       summary: List namespaces
       description: Returns at most the single namespace the key belongs to.
@@ -204,6 +211,7 @@ paths:
     get:
       operationId: getNamespace
       x-cli: namespaces get
+      x-display: *namespaceDisplay
       x-access-level: read
       summary: Get a namespace
       tags: [namespaces]
@@ -248,6 +256,9 @@ paths:
     get:
       operationId: listServices
       x-cli: services list
+      x-display: &serviceDisplay
+        columns: [name, id, type, desired_state, cell_count, ref, runtime, tier, network, release, updated]
+        expand: { runtime: name, tier: name, release: version, network: name, edge_configs: name, git_secret: name, parent: name }
       x-access-level: read
       summary: List services
       tags: [services]
@@ -294,6 +305,7 @@ paths:
     get:
       operationId: getService
       x-cli: services get
+      x-display: *serviceDisplay
       x-access-level: read
       summary: Get a service
       tags: [services]
@@ -349,6 +361,9 @@ paths:
     get:
       operationId: listReleases
       x-cli: releases list
+      x-display: &releaseDisplay
+        columns: [version, id, service, status, ref, commit_sha, reason, created]
+        expand: { service: name, runtime: name }
       x-access-level: read
       summary: List releases
       tags: [releases]
@@ -372,6 +387,7 @@ paths:
     get:
       operationId: getRelease
       x-cli: releases get
+      x-display: *releaseDisplay
       x-access-level: read
       summary: Get a release
       tags: [releases]
@@ -389,6 +405,9 @@ paths:
     get:
       operationId: listDeployments
       x-cli: deployments list
+      x-display: &deploymentDisplay
+        columns: [id, service, kind, status, release, created]
+        expand: { service: name, release: version, from_release: version }
       x-access-level: read
       summary: List deployments
       tags: [deployments]
@@ -412,6 +431,7 @@ paths:
     get:
       operationId: getDeployment
       x-cli: deployments get
+      x-display: *deploymentDisplay
       x-access-level: read
       summary: Get a deployment
       tags: [deployments]
@@ -429,6 +449,8 @@ paths:
     get:
       operationId: listNetworks
       x-cli: networks list
+      x-display: &networkDisplay
+        columns: [name, id, ip_range, created]
       x-access-level: read
       summary: List networks
       tags: [networks]
@@ -477,6 +499,7 @@ paths:
     get:
       operationId: getNetwork
       x-cli: networks get
+      x-display: *networkDisplay
       x-access-level: read
       summary: Get a network
       tags: [networks]
@@ -504,6 +527,9 @@ paths:
     get:
       operationId: listVolumes
       x-cli: volumes list
+      x-display: &volumeDisplay
+        columns: [name, id, size_mb, used_bytes, service, mount_path, status, created]
+        expand: { service: name }
       x-access-level: read
       summary: List volumes
       tags: [volumes]
@@ -545,6 +571,7 @@ paths:
     get:
       operationId: getVolume
       x-cli: volumes get
+      x-display: *volumeDisplay
       x-access-level: read
       summary: Get a volume
       tags: [volumes]
@@ -593,6 +620,8 @@ paths:
     get:
       operationId: listNamespaceMemberRecords
       x-cli: namespace-members list
+      x-display: &memberDisplay
+        columns: [id, role, created]
       x-access-level: read
       summary: List memberships
       tags: [namespace_members]
@@ -607,6 +636,7 @@ paths:
     get:
       operationId: getNamespaceMemberRecord
       x-cli: namespace-members get
+      x-display: *memberDisplay
       x-access-level: read
       summary: Get a membership
       tags: [namespace_members]
@@ -660,6 +690,9 @@ paths:
     get:
       operationId: listDomains
       x-cli: domains list
+      x-display: &domainDisplay
+        columns: [hostname, id, status, service, verification_method, certificate_mode, created]
+        expand: { service: name }
       x-access-level: read
       summary: List custom domains
       description: Add domains with the service domain operation.
@@ -675,6 +708,7 @@ paths:
     get:
       operationId: getDomain
       x-cli: domains get
+      x-display: *domainDisplay
       x-access-level: read
       summary: Get a custom domain
       tags: [domains]
@@ -689,6 +723,9 @@ paths:
     get:
       operationId: listServiceRoutes
       x-cli: service-routes list
+      x-display: &routeDisplay
+        columns: [path, id, service, target, target_port, exact, strip_path]
+        expand: { service: name, target: name }
       x-access-level: read
       summary: List path routes
       description: Add routes with the service route operation.
@@ -704,6 +741,7 @@ paths:
     get:
       operationId: getServiceRoute
       x-cli: service-routes get
+      x-display: *routeDisplay
       x-access-level: read
       summary: Get a path route
       tags: [service_routes]
@@ -807,6 +845,8 @@ paths:
     get:
       operationId: listLatestDeployments
       x-cli: namespaces latest-deployments
+      x-display:
+        columns: [service_name, kind, status, commit_sha, created, service, id]
       x-access-level: read
       summary: List latest deployments by service
       description: Returns one summary per service with a matching deployment. An empty namespace returns an empty array.
@@ -826,7 +866,7 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/LatestDeployment' }
               example:
-                - { id: dep000000000001, service: svc000000000001, release: rel000000000001, kind: deploy, status: checking_out, created: "2026-11-30 10:00:00.000Z", commit_sha: "" }
+                - { id: dep000000000001, service: svc000000000001, service_name: hello, release: rel000000000001, kind: deploy, status: checking_out, created: "2026-11-30 10:00:00.000Z", commit_sha: "" }
         "401": *unauthorized
         "404": *notFound
   /api/services/{id}/releases/{release}/build-log:
@@ -913,6 +953,8 @@ paths:
     get:
       operationId: listNamespaceMembers
       x-cli: namespace-members list-users
+      x-display:
+        columns: [handle, name, role, user]
       x-access-level: read
       summary: List members
       tags: [Namespace resources]
@@ -950,6 +992,8 @@ paths:
     get:
       operationId: listSecrets
       x-cli: secrets list
+      x-display:
+        columns: [name, kind, username, fingerprint, access_key_id, id, created]
       x-access-level: read
       summary: List secrets
       description: Returns secret metadata. Stored values are never returned.
@@ -1021,6 +1065,8 @@ paths:
     get:
       operationId: listScheduledJobs
       x-cli: scheduled-jobs list
+      x-display:
+        columns: [name, kind, expression, timezone, enabled, next_run, last_status, id]
       x-access-level: read
       summary: List schedules
       tags: [Namespace resources]
@@ -1361,6 +1407,8 @@ paths:
     get:
       operationId: listWebhooks
       x-cli: webhooks list
+      x-display:
+        columns: [name, kind, url, last_delivery_at, id]
       x-access-level: read
       summary: List deploy webhooks
       tags: [Service configuration]
@@ -1455,6 +1503,8 @@ paths:
     get:
       operationId: listVolumeSnapshots
       x-cli: snapshots list
+      x-display:
+        columns: [name, status, size_mb, id, created]
       x-access-level: read
       summary: List snapshots
       tags: [Volume snapshots]
@@ -1563,6 +1613,8 @@ paths:
     get:
       operationId: listBackupConnections
       x-cli: backup-connections list
+      x-display:
+        columns: [name, provider, folder_id, id]
       x-access-level: read
       summary: List backup connections
       description: "Connect Google Drive from the console."
@@ -2178,10 +2230,11 @@ components:
             details: { type: [object, "null"], description: Action-specific metadata. }
     LatestDeployment:
       type: object
-      required: [id, service, release, kind, status, created, commit_sha]
+      required: [id, service, service_name, release, kind, status, created, commit_sha]
       properties:
         id: { type: string, description: Deployment record ID. }
         service: { type: string, description: Service record ID. }
+        service_name: { type: string, description: The service's name. }
         release: { type: string, description: Release record ID. }
         kind: { $ref: '#/components/schemas/DeploymentKind' }
         status: { $ref: '#/components/schemas/DeploymentStatus' }

@@ -31,7 +31,7 @@ func TestTerminalCommand(t *testing.T) {
 		{"action help", []string{"help", "services", "list"}, "--per-page integer", false},
 		{"completion", []string{"__complete", "services", "li"}, "list\tList services", false},
 		{"version", []string{"--version"}, "test-version\n", false},
-		{"request", []string{"services", "list", "--per-page", "5", "--skip-total=false"}, `{"items":[]}`, false},
+		{"request", []string{"services", "list", "--per-page", "5", "--skip-total=false", "--format", "json"}, `{"items":[]}`, false},
 		{"unknown command", []string{"services", "lits"}, "", true},
 		{"missing ID", []string{"services", "get"}, "", true},
 		{"invalid number", []string{"services", "list", "--per-page", "five"}, "", true},

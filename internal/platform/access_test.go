@@ -3,6 +3,7 @@ package platform
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -202,5 +203,62 @@ func checkCLINames(t *testing.T, documented, cliNames map[string]string) {
 		if _, ok := documented[op]; !ok {
 			t.Errorf("%s has an x-cli name but no x-access-level", op)
 		}
+	}
+}
+
+// The API reference's x-display names real fields, and its expansions are the ones the
+// server allows API keys, labeled the same way.
+func TestAPIReferenceDisplays(t *testing.T) {
+	app := newApp(t)
+	raw, err := api.OpenAPIJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Paths map[string]map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	recordPath := regexp.MustCompile(`^/api/collections/([a-z_]+)/records(/\{id\})?$`)
+	checked := 0
+	for path, item := range spec.Paths {
+		for method, rawOp := range item {
+			var op struct {
+				Display *struct {
+					Columns []string
+					Expand  map[string]string
+				} `json:"x-display"`
+			}
+			if json.Unmarshal(rawOp, &op) != nil || op.Display == nil {
+				continue
+			}
+			checked++
+			m := recordPath.FindStringSubmatch(path)
+			if m == nil {
+				if len(op.Display.Expand) != 0 {
+					t.Errorf("%s %s: only records API operations can expand relations", method, path)
+				}
+				continue
+			}
+			collection, err := app.FindCollectionByNameOrId(m[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, column := range op.Display.Columns {
+				if collection.Fields.GetByName(column) == nil {
+					t.Errorf("%s %s: column %s is not a %s field", method, path, column, m[1])
+				}
+			}
+			allowed := collectionPolicies[m[1]].expand
+			for relation, label := range op.Display.Expand {
+				if allowed[relation] != label {
+					t.Errorf("%s %s: expands %s by %s; the server allows %q", method, path, relation, label, allowed[relation])
+				}
+			}
+		}
+	}
+	if checked < 10 {
+		t.Fatalf("only %d operations declare x-display", checked)
 	}
 }
