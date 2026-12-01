@@ -5,6 +5,7 @@ package platform
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -57,7 +58,11 @@ type Platform struct {
 
 	// Webhook deliveries per webhook, and failed ones (bad secret, unknown webhook) per
 	// webhook and client IP.
-	webhookLimits   *tokenBuckets
+	webhookLimits *tokenBuckets
+	// probeLimits allows a burst of probes per service, then one every six seconds.
+	probeLimits *tokenBuckets
+	// probeClient replaces the edge client in tests.
+	probeClient     *http.Client
 	webhookFailures *tokenBuckets
 
 	// Bumped when anything in the S3 storage policy may have changed. Heartbeats don't
@@ -68,7 +73,8 @@ type Platform struct {
 // Register binds every hook and route to app.
 func Register(app core.App) *Platform {
 	p := &Platform{app: app, notifier: newNotifier(), edgeNotifier: newNotifier(), shells: newShellHub(), files: newFileHub(),
-		webhookLimits: newTokenBuckets(5, 12*time.Second), webhookFailures: newTokenBuckets(20, 3*time.Second)}
+		webhookLimits: newTokenBuckets(5, 12*time.Second), webhookFailures: newTokenBuckets(20, 3*time.Second),
+		probeLimits: newTokenBuckets(10, 6*time.Second)}
 	oauthIPLimits, oauthClientLimits := newTokenBuckets(200, time.Second), newTokenBuckets(75, time.Second)
 	p.oauthIssuer = configuredOAuthIssuer()
 	p.oauth = pbauth.Register(app, pbauth.Config{
@@ -184,6 +190,7 @@ func Register(app core.App) *Platform {
 		r.PATCH("/api/services/{id}/source", requireApproved(p.replaceEditorSource), writeAccess(svc).logs("service.source_replaced")).Bind(apis.BodyLimit(4 << 20))
 		r.GET("/api/services/{id}/deployed-source", p.deployedSource, readAccess(svc))
 		r.GET("/api/services/{id}/favicon", p.serviceFavicon, readAccess(svc))
+		r.GET("/api/services/{id}/probe", p.probeService, readAccess(svc))
 		r.GET("/api/services/{id}/releases/{release}/build-log", p.releaseBuildLog, readAccess(svc))
 		r.POST("/api/services/{id}/domains", requireApproved(p.createDomain), writeAccess(svc).logs("domain.created"))
 		r.PUT("/api/services/{id}/domains/{domain}/verification", requireApproved(p.setDomainVerification), writeAccess(svc).logs("domain.verification_updated"))

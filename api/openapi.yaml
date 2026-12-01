@@ -1850,6 +1850,34 @@ paths:
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
+  /api/services/{id}/probe:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    get:
+      operationId: probeService
+      x-cli: services probe
+      x-access-level: read
+      summary: Probe a web service's URL
+      description: >-
+        Sends one GET request to the web service's platform hostname, through Angelbase's
+        edge, and returns the status, response time, a few headers, and the first 2 KB of
+        the body. Redirects are reported, not followed. A service that can't be reached
+        returns HTTP 200 with an error describing why. Use it to check that a deployed
+        service answers.
+      tags: [Service operations]
+      parameters:
+        - name: path
+          in: query
+          description: Path and query to request, such as /health. Defaults to /.
+          schema: { type: string }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+        "429": { description: Too many probes of this service. }
+        "503": { description: Service URLs aren't configured. }
   /api/services/{id}/build-cache/clear:
     parameters:
       - $ref: '#/components/parameters/ServiceId'
