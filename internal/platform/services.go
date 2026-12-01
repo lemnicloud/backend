@@ -104,7 +104,7 @@ func (p *Platform) bindServices() {
 		if len(r.GetString("repo_url")) > 2048 {
 			return validation.Errors{"repo_url": validation.NewError("validation_max_text_constraint", "Must be at most 2048 characters.")}
 		}
-		if len(r.GetString("source_code")) > 512000 {
+		if len(r.GetString("source_code")) > maxEditorSourceBytes {
 			return validation.Errors{"source_code": validation.NewError("validation_max_text_constraint", "Must be at most 512 KB.")}
 		}
 		if !isApp {

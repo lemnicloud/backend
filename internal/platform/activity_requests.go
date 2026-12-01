@@ -181,7 +181,7 @@ func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 		}
 	}
 
-	if !op.external && op.event.Action != "service.operation_requested" && !strings.HasPrefix(path, "collections/") {
+	if !op.external && op.event.Action != "service.operation_requested" && op.event.Action != "service.source_replaced" && !strings.HasPrefix(path, "collections/") {
 		info, err := e.RequestInfo()
 		if err == nil {
 			fields := []string{}

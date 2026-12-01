@@ -1691,6 +1691,110 @@ paths:
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
+  /api/services/{id}/source:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    get:
+      operationId: readEditorSource
+      x-cli: services source-read
+      x-access-level: read
+      summary: Read saved editor source by line
+      description: Reads a page of numbered lines from the saved source of a Code editor service and returns its current revision. Use that revision when editing.
+      tags: [Service operations]
+      parameters:
+        - name: start_line
+          in: query
+          description: First line to read, starting at 1.
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          description: Maximum number of lines to return.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        "200":
+          description: Saved source excerpt and revision.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EditorSourcePage' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    patch:
+      operationId: replaceEditorSource
+      x-cli: services source-replace
+      x-access-level: write
+      summary: Replace an exact string in saved editor source
+      description: Requires a current revision and a unique literal match. Saves the edit and returns the changed region with up to three context lines on either side. Deploy separately to update the running service.
+      tags: [Service operations]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, old_string, new_string]
+              properties:
+                revision: { type: string, description: Revision returned by source-read or source-grep. }
+                old_string: { type: string, minLength: 1, description: Exact source text that occurs once. May span lines. }
+                new_string: { type: string, description: Replacement text. An empty string deletes the match. }
+            example: { revision: "8c14d08ef6220e9fadbe80df198898efc916a8811c0d01ad6997fa3795df96f6", old_string: "Hello", new_string: "Hello, world" }
+      responses:
+        "200":
+          description: Updated source excerpt and revision. An identical replacement returns changed as false.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/EditorSourcePage'
+                  - type: object
+                    required: [changed]
+                    properties:
+                      changed: { type: boolean }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+        "409":
+          description: The saved source revision changed. Read it again before editing.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/services/{id}/source/search:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      operationId: grepEditorSource
+      x-cli: services source-grep
+      x-access-level: read
+      summary: Search saved editor source by regex
+      description: Searches the saved source of a Code editor service one line at a time and returns matching numbered lines, optional context, and the current revision.
+      tags: [Service operations]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pattern]
+              properties:
+                pattern: { type: string, minLength: 1, maxLength: 1024, description: RE2 regular expression up to 1024 bytes. }
+                ignore_case: { type: boolean, default: false, description: Match without regard to case. }
+                start_line: { type: integer, minimum: 1, default: 1, description: First line to search. }
+                end_line: { type: integer, minimum: 1, description: Last line to search (inclusive). Omit to search to the end. }
+                context: { type: integer, minimum: 0, maximum: 3, default: 0, description: Lines of context on each side of a match. }
+                limit: { type: integer, minimum: 1, maximum: 25, default: 25, description: Maximum number of matching lines. }
+            example: { pattern: "^export ", context: 2 }
+      responses:
+        "200":
+          description: Matching lines and nearby context. A search with no matches returns an empty lines array.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EditorSourcePage' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
   /api/services/{id}/deployed-source:
     parameters:
       - $ref: '#/components/parameters/ServiceId'
@@ -1946,6 +2050,25 @@ components:
         application/json:
           schema: { type: object }
   schemas:
+    EditorSourcePage:
+      type: object
+      required: [source_filename, revision, line_count, lines]
+      properties:
+        source_filename: { type: string }
+        revision: { type: string, description: Opaque revision of the saved source. }
+        line_count: { type: integer, description: Total number of lines in saved source. }
+        next_line: { type: integer, description: Start line for the next page when there are more results. }
+        lines:
+          type: array
+          items:
+            type: object
+            required: [number, text]
+            properties:
+              number: { type: integer, description: 1-based line number. }
+              text: { type: string, description: Line text without the LF delimiter. Whitespace is preserved. }
+              match: { type: boolean, description: True for a line selected by the search pattern. }
+              byte_offset: { type: integer, description: Zero-based byte offset of an excerpt within its line. Defaults to zero. }
+              truncated: { type: boolean, description: True if this excerpt shows only part of the line. }
     NamespaceRole:
       type: string
       enum: [owner, admin, developer, viewer]

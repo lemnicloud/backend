@@ -222,6 +222,39 @@ func TestHostedMCP(t *testing.T) {
 		t.Fatalf("expected exactly one update attributed to the namespace key, got %v", events)
 	}
 
+	service, err = app.FindRecordById("services", service.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.Set("repo_url", "")
+	service.Set("source_filename", "main.js")
+	service.Set("source_code", "first\n  change me  \nlast\n")
+	if err := app.Save(service); err != nil {
+		t.Fatal(err)
+	}
+	for name, command := range map[string]executionDetails{
+		"source-read":    {Tool: readTool, Access: "read", Method: http.MethodGet},
+		"source-grep":    {Tool: writeTool, Access: "read", Method: http.MethodPost},
+		"source-replace": {Tool: writeTool, Access: "write", Method: http.MethodPatch},
+	} {
+		var found executionDetails
+		discover("services "+name, &found)
+		if found != command {
+			t.Fatalf("discovery for %s: %+v, want %+v", name, found, command)
+		}
+	}
+	var source sourcePage
+	rawSource := invoke(reader, readTool, map[string]any{"args": []string{"services", "source-read", service.Id, "--start-line", "2", "--limit", "1", "--format", "json"}}, false)
+	if err := json.Unmarshal([]byte(rawSource), &source); err != nil || len(source.Lines) != 1 || source.Lines[0].Text != "  change me  " || source.Revision == "" {
+		t.Fatalf("source read through MCP: %s (%v)", rawSource, err)
+	}
+	call(reader, writeTool, false, "change me", "services", "source-grep", service.Id, "--pattern", "change me", "--context", "1")
+	edit := []string{"services", "source-replace", service.Id, "--revision", source.Revision, "--old-string", "  change me  ", "--new-string", "  changed  "}
+	call(reader, writeTool, true, "403", edit...)
+	call(writer, writeTool, false, "  changed  ", edit...)
+	call(writer, writeTool, true, "409", edit...)
+	call(reader, readTool, false, "  changed  ", "services", "source-read", service.Id)
+
 	checkStatus := func(token, origin string, want int) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+mcpPath, nil)
