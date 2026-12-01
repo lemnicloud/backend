@@ -31,6 +31,12 @@ func TestDiscoverySearchRanksNamedCommands(t *testing.T) {
 		{"show deployment logs", []string{"services build-log"}, "services build-log"},
 		{"deploy a service", []string{"services deploy"}, "services deploy"},
 		{"read the source of a service", []string{"services source-read"}, "services source-read"},
+		// Body fields and everyday verbs: starting, stopping, scaling, and resizing are updates.
+		{"start stopped service", []string{"services update"}, "services update"},
+		{"stop a service", []string{"services update"}, "services update"},
+		{"scale service to 3 cells", []string{"services update"}, "services update"},
+		{"change service tier", []string{"services update"}, "services update"},
+		{"delete a service", []string{"services delete"}, ""},
 	} {
 		got := searchCommands(t, test.query)
 		if len(got) > searchLimit {
@@ -45,4 +51,29 @@ func TestDiscoverySearchRanksNamedCommands(t *testing.T) {
 			t.Errorf("%q returned %v, want %q first", test.query, got, test.first)
 		}
 	}
+}
+
+// Delete commands appear only for queries that ask to delete, and results name the fields
+// that matched.
+func TestDiscoverySearchSafetyAndFields(t *testing.T) {
+	for _, query := range []string{"stop a service", "pause my service", "halt the app", "remove nothing, just stop it"} {
+		for _, name := range searchCommands(t, query) {
+			if index, _ := loadDiscovery(); index.commands[name].Level == "delete" && query != "remove nothing, just stop it" {
+				t.Errorf("%q suggested %s", query, name)
+			}
+		}
+	}
+	index, err := loadDiscovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, match := range index.search("start stopped service").Commands {
+		if match.Command == "services update" {
+			if !slices.Equal(match.Fields, []string{"desired_state"}) {
+				t.Fatalf("services update fields = %v, want [desired_state]", match.Fields)
+			}
+			return
+		}
+	}
+	t.Fatal("services update not found")
 }

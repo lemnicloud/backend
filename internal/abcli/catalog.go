@@ -18,6 +18,7 @@ type schema struct {
 	Type                json.RawMessage
 	Properties          map[string]schema
 	AllOf, OneOf, AnyOf []schema
+	Enum                []any
 }
 
 func (s schema) scalar() string {

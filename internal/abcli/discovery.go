@@ -27,6 +27,9 @@ type commandMatch struct {
 	Access       string `json:"access"`
 	Tool         string `json:"tool,omitempty"`
 	TerminalOnly bool   `json:"terminal_only,omitempty"`
+	// Fields are the body fields the query matched, such as desired_state for "stop a
+	// service". Set them with the command's flags or --data.
+	Fields []string `json:"fields,omitempty"`
 }
 
 type searchEntry struct {
@@ -35,7 +38,28 @@ type searchEntry struct {
 	// resource and action hold the search terms of the command's two name parts, such as
 	// [service] and [list] for "services list".
 	resource, action []string
+	// fields maps each body field to its search terms: its name's words and its allowed
+	// values, such as desired_state to [desired state running stopped].
+	fields map[string][]string
+	destructive bool
 }
+
+// fieldWeight ranks a term found only in a body field below the same term in the command's
+// name, summary, or description, which weigh 2, 4, and 6.
+const fieldWeight = 1
+
+// queryVocabulary adds the API's words for things people say differently. Changing a field
+// of something that exists is an update.
+var queryVocabulary = map[string][]string{
+	"start": {"running", "update"}, "resume": {"running", "update"}, "unpause": {"running", "update"},
+	"stop": {"stopped", "update"}, "pause": {"stopped", "update"}, "halt": {"stopped", "update"}, "suspend": {"stopped", "update"},
+	"scale": {"cell", "count", "update"}, "replica": {"cell", "count", "update"}, "instance": {"cell", "count", "update"},
+	"resize": {"tier", "update"}, "size": {"tier", "update"}, "plan": {"tier", "update"},
+}
+
+// deleteWords are the words that let a Delete-level command appear in search results, so a
+// query like "stop a service" never suggests deleting one.
+var deleteWords = []string{"delete", "remove", "destroy", "drop", "erase", "purge", "wipe", "uninstall", "deprovision"}
 
 type discoveryIndex struct {
 	catalog
@@ -55,14 +79,27 @@ var loadDiscovery = sync.OnceValues(func() (discoveryIndex, error) {
 		match := cmd.discoveryMatch()
 		index.resources[resource] = append(index.resources[resource], match)
 		weights := map[string]int{}
-		for i, field := range []string{cmd.Description, cmd.Summary, name} {
-			for _, term := range searchTerms(field) {
-				weights[term] = i + 1
+		fields := map[string][]string{}
+		for field, definition := range cmd.BodyFields {
+			terms := searchTerms(strings.ReplaceAll(field, "_", " "))
+			for _, value := range definition.Enum {
+				if text, ok := value.(string); ok {
+					terms = append(terms, searchTerms(text)...)
+				}
+			}
+			fields[field] = terms
+			for _, term := range terms {
+				weights[term] = fieldWeight
+			}
+		}
+		for i, text := range []string{cmd.Description, cmd.Summary, name} {
+			for _, term := range searchTerms(text) {
+				weights[term] = 2 * (i + 1)
 			}
 		}
 		resourceName, action, _ := strings.Cut(name, " ")
 		index.entries = append(index.entries, searchEntry{match: match, terms: weights,
-			resource: searchTerms(resourceName), action: searchTerms(action)})
+			resource: searchTerms(resourceName), action: searchTerms(action), fields: fields, destructive: cmd.Level == "delete"})
 	}
 	return index, nil
 })
@@ -108,8 +145,17 @@ type commandMatches struct {
 
 func (index discoveryIndex) search(query string) commandMatches {
 	terms := map[string]bool{}
+	destructive := false
 	for _, term := range searchTerms(query) {
 		terms[term] = true
+		destructive = destructive || slices.Contains(deleteWords, term)
+	}
+	// Words the user said keep priority: vocabulary only adds terms.
+	said := maps.Clone(terms)
+	for term := range said {
+		for _, extra := range queryVocabulary[term] {
+			terms[extra] = true
+		}
 	}
 	type rankedMatch struct {
 		match           commandMatch
@@ -122,8 +168,16 @@ func (index discoveryIndex) search(query string) commandMatches {
 	}
 	var ranked []rankedMatch
 	for _, entry := range index.entries {
+		if entry.destructive && !destructive {
+			continue
+		}
 		resource, _, _ := strings.Cut(entry.match.Command, " ")
 		match := rankedMatch{match: entry.match, resource: resource, named: all(entry.resource)}
+		for _, field := range slices.Sorted(maps.Keys(entry.fields)) {
+			if slices.ContainsFunc(entry.fields[field], func(term string) bool { return terms[term] }) {
+				match.match.Fields = append(match.match.Fields, field)
+			}
+		}
 		// A query that names both a command's resource and its action, such as "list
 		// services", asks for that command, however many other words it has.
 		match.pair = match.named && all(entry.action)
