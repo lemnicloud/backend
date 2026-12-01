@@ -13,7 +13,8 @@ collection to `collectionPolicies` or `keyClosedCollections` in
 `collection_access.go`. In handlers, check access with `canAccess` and record
 users with `principalUserID`, never `e.Auth.Id`, because the request's auth
 record can be a namespace API key. Document key-accessible routes in the API
-reference with `x-access-level`. `access_test.go` enforces all of this.
+reference, `api/openapi.yaml`, with `x-access-level` and `x-cli`, and run
+`make api-lint`. `access_test.go` enforces all of this.
 
 ## Namespace activity
 

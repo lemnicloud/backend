@@ -1,0 +1,8 @@
+extends:
+  - minimal
+rules:
+  no-invalid-media-type-examples: error
+  no-invalid-schema-examples: error
+  no-server-example.com: off
+  security-defined: error
+telemetry: off

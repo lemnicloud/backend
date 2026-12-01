@@ -7,7 +7,7 @@ APP    ?= /data/srv/apps/angelcloud-backend.service
 BIN    := angelcloud-backend
 TMP    := /tmp/angelcloud-backend-deploy
 
-.PHONY: all deploy proto proto-check
+.PHONY: all deploy proto proto-check api-lint
 
 # Pinned beside go.mod. proto-check regenerates and fails if the committed files differ.
 PROTOC_GEN_GO := google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
@@ -21,6 +21,11 @@ proto:
 
 proto-check: proto
 	git diff --exit-code -- api/runner/v1/runner.pb.go api/runner/v1/runner_grpc.pb.go api/edge/v1/edge.pb.go api/edge/v1/edge_grpc.pb.go api/storage/v1/storage.pb.go api/storage/v1/storage_grpc.pb.go
+
+# Validates api/openapi.yaml, the API reference the backend embeds and serves.
+REDOCLY := @redocly/cli@2.85.0
+api-lint:
+	REDOCLY_TELEMETRY=off bunx --bun $(REDOCLY) lint api/openapi.yaml --config api/redocly.yaml
 
 all:
 	GOOS=$(GOOS) GOARCH=$(GOARCH) CGO_ENABLED=0 go build -o $(BIN) .

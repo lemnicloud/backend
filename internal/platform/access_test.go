@@ -2,6 +2,7 @@ package platform
 
 import (
 	"bufio"
+	"bytes"
 	"maps"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"angelcloud/backend/api"
 )
 
 // Routes are registered only through apiRoutes, so each one declares its access.
@@ -92,11 +95,6 @@ func TestRouteLevelsRefuseLowerKeys(t *testing.T) {
 
 // The API reference documents each key-accessible operation at its declared level.
 func TestAPIReferenceMatchesRouteLevels(t *testing.T) {
-	spec, err := os.Open("../../../frontend/api-reference/openapi.yaml")
-	if err != nil {
-		t.Skip("frontend repository not checked out beside the backend")
-	}
-	defer spec.Close()
 	app := newApp(t)
 	svc, _, _ := deployFixture(t, app, 1)
 	activityCall(t, app, userToken(t, app, "erin"), "GET", "/api/namespaces/"+svc.GetString("namespace")+"/usage", "", 200)
@@ -104,7 +102,7 @@ func TestAPIReferenceMatchesRouteLevels(t *testing.T) {
 	documented := map[string]string{}
 	cliNames := map[string]string{}
 	path, method := "", ""
-	scanner := bufio.NewScanner(spec)
+	scanner := bufio.NewScanner(bytes.NewReader(api.OpenAPI))
 	for scanner.Scan() {
 		line := scanner.Text()
 		switch {

@@ -1,0 +1,2139 @@
+openapi: 3.1.0
+info:
+  title: angelbase API
+  version: "1.0"
+  description: |
+    Read, create, update, and delete resources in one namespace, and request
+    deployments from scripts or CI.
+
+    [Download OpenAPI JSON](/api/openapi.json)
+
+    ## Authenticate
+
+    A namespace owner or admin creates keys on the namespace's **Secrets**
+    page. Send a key as `Authorization: Bearer <key>`. A key belongs to its
+    namespace, not to the person who created it, and keeps working when
+    members change.
+
+    Each key has one access level:
+
+    - **Read** views resources, logs, usage, and activity.
+    - **Read + Write** also creates and changes resources, and deploys.
+    - **Read + Write + Delete** also deletes resources.
+
+    Each operation below lists the level it needs as `x-access-level`. No key
+    can create or delete a namespace, change its ownership, open a shell,
+    use the volume file explorer, or manage API keys.
+
+    See the [API key guide](/docs/api-keys/) for setup and rotation.
+
+    ## Create and update records
+
+    Read + Write keys can `POST` and `PATCH` the record collections marked
+    below with a JSON body. Read + Write + Delete keys can also `DELETE`
+    services, networks, volumes, and memberships. Each collection accepts
+    only the fields listed in its request schema. Other fields, query
+    parameters, and records in another namespace are rejected. New records
+    must set `namespace` to the key's namespace, and a record cannot be moved
+    to another namespace.
+
+    ## Find resource IDs
+
+    List `services` to find a service's `id` and its `namespace` ID.
+    To check a deployment, use its `id` in the `deployments` collection and its
+    `release` ID with the build-log endpoint.
+
+    Collection lists are scoped to the key's namespace and ordered by ID.
+    Use `page`, `perPage`, and `skipTotal` to paginate. A key cannot use
+    `filter`, `sort`, `expand`, or other collection query options.
+    Single-record calls accept no query parameters.
+    Without credentials, PocketBase collection lists can return an empty page
+    and single-record requests can return 404.
+
+    ## PocketBase SDK
+
+    Collection headings use the exact PocketBase names. For example, in a
+    server-side script with the [JavaScript SDK](https://pocketbase.io/docs/api-records/):
+
+    ```js
+    import PocketBase, { BaseAuthStore } from 'pocketbase';
+
+    const pb = new PocketBase('https://angelbase.ai.id', new BaseAuthStore());
+    pb.authStore.save(process.env.ANGELBASE_API_KEY, null);
+
+    const services = await pb.collection('services').getList(1, 20);
+    ```
+
+    The in-memory store sends the key on each SDK request. The SDK's
+    `authStore.isValid` checks JWTs and returns `false` for angelbase API keys.
+    Use the API response to check whether the key was accepted.
+servers:
+  - url: /
+security:
+  - NamespaceKey: []
+tags:
+  - name: namespaces
+    description: PocketBase namespace records.
+  - name: services
+    description: PocketBase service records.
+  - name: releases
+    description: PocketBase release records.
+  - name: deployments
+    description: PocketBase deployment records.
+  - name: networks
+    description: PocketBase private network records.
+  - name: volumes
+    description: PocketBase volume records.
+  - name: namespace_members
+    description: PocketBase namespace membership records.
+  - name: domains
+    description: PocketBase custom domain records.
+  - name: service_routes
+    description: PocketBase path route records.
+  - name: Namespace operations
+    description: Usage, activity, and latest deployment summaries.
+  - name: Namespace resources
+    description: Members, secrets, and schedules.
+  - name: Service operations
+    description: Build logs and deployment requests.
+  - name: Service configuration
+    description: Branches, environment variables, domains, routes, and webhooks.
+  - name: Volume snapshots
+    description: Volume snapshots and restores.
+  - name: Platform
+    description: Platform catalog.
+x-tagGroups:
+  - name: Collections
+    tags:
+      - namespaces
+      - services
+      - releases
+      - deployments
+      - networks
+      - volumes
+      - namespace_members
+      - domains
+      - service_routes
+  - name: Cloud Operations
+    tags:
+      - Namespace operations
+      - Namespace resources
+      - Service operations
+      - Service configuration
+      - Volume snapshots
+      - Platform
+paths:
+  /api/collections/namespaces/records:
+    get:
+      operationId: listNamespaces
+      x-cli: namespaces list
+      x-access-level: read
+      summary: List namespaces
+      description: Returns at most the single namespace the key belongs to.
+      tags: [namespaces]
+      parameters: &pagination
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/SkipTotal'
+      responses:
+        "200":
+          description: Namespace page.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/RecordPage'
+                  - properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Namespace' }
+        "400": &badRequest { $ref: '#/components/responses/BadRequest' }
+        "401": &unauthorized { $ref: '#/components/responses/Unauthorized' }
+        "404": &notFound { $ref: '#/components/responses/NotFound' }
+  /api/collections/namespaces/records/{id}:
+    get:
+      operationId: getNamespace
+      x-cli: namespaces get
+      x-access-level: read
+      summary: Get a namespace
+      tags: [namespaces]
+      parameters: &idParameter
+        - $ref: '#/components/parameters/Id'
+      responses:
+        "200":
+          description: Namespace record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Namespace' }
+        "400": *badRequest
+        "401": *unauthorized
+        "404": *notFound
+    patch:
+      operationId: updateNamespace
+      x-cli: namespaces update
+      x-access-level: write
+      summary: Update a namespace picture
+      description: Replaces a shared namespace's picture.
+      tags: [namespaces]
+      parameters: *idParameter
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                avatar: { type: string, format: binary, description: "PNG, JPEG, or WebP image." }
+      responses:
+        "200":
+          description: Updated namespace record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Namespace' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": &forbidden { $ref: '#/components/responses/Forbidden' }
+        "404": *notFound
+  /api/collections/services/records:
+    get:
+      operationId: listServices
+      x-cli: services list
+      x-access-level: read
+      summary: List services
+      tags: [services]
+      parameters: *pagination
+      responses:
+        "200":
+          description: Service page.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/RecordPage'
+                  - properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Service' }
+        "400": *badRequest
+        "401": *unauthorized
+        "404": *notFound
+    post:
+      operationId: createService
+      x-cli: services create
+      x-access-level: write
+      summary: Create a service
+      description: Creates a stopped or running service. Request a deployment to build it.
+      tags: [services]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ServiceCreate' }
+            example: { namespace: ns0000000000001, name: hello, type: web, runtime: rtm000000000001, tier: tir000000000001, repo_url: "https://git.example.com/hello.git", ref: main, entrypoint: "node server.js", port: 3000 }
+      responses:
+        "200":
+          description: Created service record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/services/records/{id}:
+    get:
+      operationId: getService
+      x-cli: services get
+      x-access-level: read
+      summary: Get a service
+      tags: [services]
+      parameters: *idParameter
+      responses:
+        "200":
+          description: Service record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+        "400": *badRequest
+        "401": *unauthorized
+        "404": *notFound
+    patch:
+      operationId: updateService
+      x-cli: services update
+      x-access-level: write
+      summary: Update a service
+      description: Changes a service's configuration. Changes that need a new build take effect on the next deployment.
+      tags: [services]
+      parameters: *idParameter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ServiceUpdate' }
+            example: { cell_count: 2 }
+      responses:
+        "200":
+          description: Updated service record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    delete:
+      operationId: deleteService
+      x-cli: services delete
+      x-access-level: delete
+      summary: Delete a service
+      description: "Stops and removes the service."
+      tags: [services]
+      parameters: *idParameter
+      responses:
+        "204": &deleted { $ref: '#/components/responses/Deleted' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/releases/records:
+    get:
+      operationId: listReleases
+      x-cli: releases list
+      x-access-level: read
+      summary: List releases
+      tags: [releases]
+      parameters: *pagination
+      responses:
+        "200":
+          description: Release page.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/RecordPage'
+                  - properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Release' }
+        "400": *badRequest
+        "401": *unauthorized
+        "404": *notFound
+  /api/collections/releases/records/{id}:
+    get:
+      operationId: getRelease
+      x-cli: releases get
+      x-access-level: read
+      summary: Get a release
+      tags: [releases]
+      parameters: *idParameter
+      responses:
+        "200":
+          description: Release record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Release' }
+        "400": *badRequest
+        "401": *unauthorized
+        "404": *notFound
+  /api/collections/deployments/records:
+    get:
+      operationId: listDeployments
+      x-cli: deployments list
+      x-access-level: read
+      summary: List deployments
+      tags: [deployments]
+      parameters: *pagination
+      responses:
+        "200":
+          description: Deployment page.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/RecordPage'
+                  - properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Deployment' }
+        "400": *badRequest
+        "401": *unauthorized
+        "404": *notFound
+  /api/collections/deployments/records/{id}:
+    get:
+      operationId: getDeployment
+      x-cli: deployments get
+      x-access-level: read
+      summary: Get a deployment
+      tags: [deployments]
+      parameters: *idParameter
+      responses:
+        "200":
+          description: Deployment record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Deployment' }
+        "400": *badRequest
+        "401": *unauthorized
+        "404": *notFound
+  /api/collections/networks/records:
+    get:
+      operationId: listNetworks
+      x-cli: networks list
+      x-access-level: read
+      summary: List networks
+      tags: [networks]
+      parameters: *pagination
+      responses:
+        "200": &recordPage
+          description: Record page.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordPage' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    post:
+      operationId: createNetwork
+      x-cli: networks create
+      x-access-level: write
+      summary: Create a network
+      description: Creates a private network. Attach a service by updating its `network` field.
+      tags: [networks]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [namespace, name, ip_range]
+              properties:
+                namespace: { type: string, description: The key's namespace ID. }
+                name: { type: string, description: DNS label within the namespace. }
+                ip_range: { type: string, description: IPv4 CIDR range. }
+            example: { namespace: ns0000000000001, name: backend, ip_range: 10.51.0.0/24 }
+      responses:
+        "200": &record
+          description: Saved record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Record' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/networks/records/{id}:
+    get:
+      operationId: getNetwork
+      x-cli: networks get
+      x-access-level: read
+      summary: Get a network
+      tags: [networks]
+      parameters: *idParameter
+      responses:
+        "200": *record
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    delete:
+      operationId: deleteNetwork
+      x-cli: networks delete
+      x-access-level: delete
+      summary: Delete a network
+      tags: [networks]
+      parameters: *idParameter
+      responses:
+        "204": *deleted
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/volumes/records:
+    get:
+      operationId: listVolumes
+      x-cli: volumes list
+      x-access-level: read
+      summary: List volumes
+      tags: [volumes]
+      parameters: *pagination
+      responses:
+        "200": *recordPage
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    post:
+      operationId: createVolume
+      x-cli: volumes create
+      x-access-level: write
+      summary: Create a volume
+      description: Creates a volume in a tier group's pool. Volumes attach only to services in the same group.
+      tags: [volumes]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/VolumeUpdate'
+                - type: object
+                  required: [namespace, name, pool, size_mb]
+                  properties:
+                    namespace: { type: string, description: The key's namespace ID. }
+                    name: { type: string, description: DNS label within the namespace. }
+                    pool: { type: string, description: Runner pool ID of the tier group. }
+            example: { namespace: ns0000000000001, name: uploads, pool: pol000000000001, size_mb: 1024 }
+      responses:
+        "200": *record
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/volumes/records/{id}:
+    get:
+      operationId: getVolume
+      x-cli: volumes get
+      x-access-level: read
+      summary: Get a volume
+      tags: [volumes]
+      parameters: *idParameter
+      responses:
+        "200": *record
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    patch:
+      operationId: updateVolume
+      x-cli: volumes update
+      x-access-level: write
+      summary: Update a volume
+      description: Resizes, attaches, or detaches a volume.
+      tags: [volumes]
+      parameters: *idParameter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VolumeUpdate' }
+            example: { service: svc000000000001, mount_path: uploads }
+      responses:
+        "200": *record
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    delete:
+      operationId: deleteVolume
+      x-cli: volumes delete
+      x-access-level: delete
+      summary: Delete a volume
+      description: "Deletes the volume and its data."
+      tags: [volumes]
+      parameters: *idParameter
+      responses:
+        "204": *deleted
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/namespace_members/records:
+    get:
+      operationId: listNamespaceMemberRecords
+      x-cli: namespace-members list
+      x-access-level: read
+      summary: List memberships
+      tags: [namespace_members]
+      parameters: *pagination
+      responses:
+        "200": *recordPage
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/namespace_members/records/{id}:
+    get:
+      operationId: getNamespaceMemberRecord
+      x-cli: namespace-members get
+      x-access-level: read
+      summary: Get a membership
+      tags: [namespace_members]
+      parameters: *idParameter
+      responses:
+        "200": *record
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    patch:
+      operationId: updateNamespaceMember
+      x-cli: namespace-members update
+      x-access-level: write
+      summary: Change a member's role
+      description: A key cannot grant or change the owner role.
+      tags: [namespace_members]
+      parameters: *idParameter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [role]
+              properties:
+                role: { $ref: '#/components/schemas/NamespaceRole' }
+            example: { role: developer }
+      responses:
+        "200": *record
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    delete:
+      operationId: removeNamespaceMember
+      x-cli: namespace-members delete
+      x-access-level: delete
+      summary: Remove a member
+      description: "A namespace keeps at least one owner, and a key cannot remove an owner."
+      tags: [namespace_members]
+      parameters: *idParameter
+      responses:
+        "204": *deleted
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/domains/records:
+    get:
+      operationId: listDomains
+      x-cli: domains list
+      x-access-level: read
+      summary: List custom domains
+      description: Add domains with the service domain operation.
+      tags: [domains]
+      parameters: *pagination
+      responses:
+        "200": *recordPage
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/domains/records/{id}:
+    get:
+      operationId: getDomain
+      x-cli: domains get
+      x-access-level: read
+      summary: Get a custom domain
+      tags: [domains]
+      parameters: *idParameter
+      responses:
+        "200": *record
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/service_routes/records:
+    get:
+      operationId: listServiceRoutes
+      x-cli: service-routes list
+      x-access-level: read
+      summary: List path routes
+      description: Add routes with the service route operation.
+      tags: [service_routes]
+      parameters: *pagination
+      responses:
+        "200": *recordPage
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/service_routes/records/{id}:
+    get:
+      operationId: getServiceRoute
+      x-cli: service-routes get
+      x-access-level: read
+      summary: Get a path route
+      tags: [service_routes]
+      parameters: *idParameter
+      responses:
+        "200": *record
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/namespaces/{id}/usage:
+    get:
+      operationId: getNamespaceUsage
+      x-cli: namespaces usage
+      x-access-level: read
+      summary: Get namespace usage
+      description: Returns resolved limits and current allocations. An omitted limit means unlimited.
+      tags: [Namespace operations]
+      parameters:
+        - $ref: '#/components/parameters/NamespaceId'
+      responses:
+        "200":
+          description: Resolved limits and usage.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [limits, used]
+                properties:
+                  limits: { $ref: '#/components/schemas/Limits' }
+                  used: { $ref: '#/components/schemas/Usage' }
+              example:
+                limits: { limit_build_seconds: 300, limit_build_mb: 1024 }
+                used: { cpu: 0.25, memory_mb: 256, storage_mb: 0, volume_used_bytes: 0, volume_snapshot_used_bytes: 0, networks: 0, credits_per_hour: 0, storage_credits_per_hour: 0, repo_mb: 0 }
+        "401": *unauthorized
+        "404": *notFound
+  /api/namespaces/{id}/activity:
+    get:
+      operationId: listNamespaceActivity
+      x-cli: namespaces activity
+      x-access-level: read
+      summary: List namespace activity
+      description: Returns the newest events first. Keep the same namespace and filters when passing a cursor.
+      tags: [Namespace operations]
+      parameters:
+        - $ref: '#/components/parameters/NamespaceId'
+        - name: limit
+          in: query
+          description: Maximum events to return.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          description: Opaque next_cursor from the prior response.
+          schema: { type: string }
+        - { name: action, in: query, description: Exact action identifier., schema: { type: string, example: deployment.requested } }
+        - { name: source, in: query, description: Exact event source., schema: { type: string, example: api } }
+        - { name: actor_id, in: query, description: Exact actor ID., schema: { type: string } }
+        - { name: resource_type, in: query, description: Exact resource type., schema: { type: string, example: service } }
+        - { name: resource_id, in: query, description: Exact resource ID., schema: { type: string } }
+        - { name: result, in: query, description: Exact event result., schema: { $ref: '#/components/schemas/ActivityResult' } }
+        - { name: since, in: query, description: Inclusive lower bound in RFC 3339., schema: { type: string, format: date-time } }
+        - { name: until, in: query, description: Inclusive upper bound in RFC 3339., schema: { type: string, format: date-time } }
+      responses:
+        "200":
+          description: Activity page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ActivityEvent' }
+                  next_cursor: { type: string, description: Pass this as cursor to continue. An empty string marks the last page. }
+              example:
+                items:
+                  - id: evt000000000001
+                    collectionId: pbc_1874680536
+                    collectionName: activity_events
+                    namespace: ns0000000000001
+                    action: deployment.requested
+                    source: api
+                    actor_kind: api_key
+                    actor_label: API key (@example)
+                    resource_type: service
+                    resource_id: svc000000000001
+                    resource_name: hello
+                    result: accepted
+                    http_method: POST
+                    http_status: 200
+                    route: 'POST /api/services/{id}/deploy'
+                    created: "2026-11-30 10:00:00.000Z"
+                    updated: "2026-11-30 10:00:00.000Z"
+                    details: { response_id: dep000000000001, response_status: checking_out }
+                next_cursor: ""
+        "400": *badRequest
+        "401": *unauthorized
+        "404": *notFound
+  /api/namespaces/{id}/latest-deployments:
+    get:
+      operationId: listLatestDeployments
+      x-cli: namespaces latest-deployments
+      x-access-level: read
+      summary: List latest deployments by service
+      description: Returns one summary per service with a matching deployment. An empty namespace returns an empty array.
+      tags: [Namespace operations]
+      parameters:
+        - $ref: '#/components/parameters/NamespaceId'
+        - name: source_only
+          in: query
+          description: Exclude environment-only deployments before selecting the latest row per service.
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Summaries ordered newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/LatestDeployment' }
+              example:
+                - { id: dep000000000001, service: svc000000000001, release: rel000000000001, kind: deploy, status: checking_out, created: "2026-11-30 10:00:00.000Z", commit_sha: "" }
+        "401": *unauthorized
+        "404": *notFound
+  /api/services/{id}/releases/{release}/build-log:
+    get:
+      operationId: getBuildLog
+      x-cli: services build-log
+      x-access-level: read
+      summary: Get a release build log
+      description: Returns the tail of the build log in chronological order. The release must belong to the service.
+      tags: [Service operations]
+      parameters:
+        - $ref: '#/components/parameters/ServiceId'
+        - name: release
+          in: path
+          required: true
+          description: Release record ID.
+          schema: { type: string, example: rel000000000001 }
+      responses:
+        "200":
+          description: The log is empty if there is no recorded output or logging is unconfigured.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [log]
+                properties:
+                  log: { type: string }
+              example: { log: "Installing dependencies\nBuild completed" }
+        "401": *unauthorized
+        "404": *notFound
+        "500":
+          description: Could not read configured build logs.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/services/{id}/deploy:
+    post:
+      operationId: requestDeploy
+      x-cli: services deploy
+      x-access-level: write
+      summary: Request a deployment
+      description: Follow the returned deployment record to track progress.
+      tags: [Service operations]
+      parameters:
+        - $ref: '#/components/parameters/ServiceId'
+      requestBody:
+        description: Omit the body or ref to deploy the service's configured ref.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ref: { type: string, description: Git ref to deploy. }
+            example: { ref: main }
+      responses:
+        "200":
+          description: Deployment record. Build and rollout continue asynchronously.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Deployment' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403":
+          description: The key has Read permission only.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        "404": *notFound
+  /api/platform/models:
+    get:
+      operationId: listModels
+      x-cli: platform models
+      x-access-level: read
+      summary: List deployable models
+      description: Lists tier groups, tiers, and runtimes available for new services and volumes.
+      tags: [Platform]
+      responses:
+        "200": &json { $ref: '#/components/responses/Json' }
+        "401": *unauthorized
+        "403": *forbidden
+  /api/namespaces/{id}/members:
+    parameters: &namespaceParameter
+      - $ref: '#/components/parameters/NamespaceId'
+    get:
+      operationId: listNamespaceMembers
+      x-cli: namespace-members list-users
+      x-access-level: read
+      summary: List members
+      tags: [Namespace resources]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    post:
+      operationId: addNamespaceMember
+      x-cli: namespace-members add
+      x-access-level: write
+      summary: Add a member
+      description: Adds an account to a shared namespace by handle. A key cannot add an owner.
+      tags: [Namespace resources]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [handle, role]
+              properties:
+                handle: { type: string, description: "Account handle, with or without a leading @." }
+                role: { $ref: '#/components/schemas/NamespaceRole' }
+            example: { handle: ada, role: developer }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/namespaces/{id}/secrets:
+    parameters: *namespaceParameter
+    get:
+      operationId: listSecrets
+      x-cli: secrets list
+      x-access-level: read
+      summary: List secrets
+      description: Returns secret metadata. Stored values are never returned.
+      tags: [Namespace resources]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    post:
+      operationId: createSecret
+      x-cli: secrets create
+      x-access-level: write
+      summary: Create a secret
+      description: Stores a Git or S3 credential for services in the namespace.
+      tags: [Namespace resources]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/SecretInput'
+                - required: [kind, name]
+            example: { kind: git_https, name: Deploy token, username: deploy, password: "<token>" }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/namespaces/{id}/secrets/{secret}:
+    parameters:
+      - $ref: '#/components/parameters/NamespaceId'
+      - { name: secret, in: path, required: true, description: Secret record ID., schema: { type: string } }
+    patch:
+      operationId: updateSecret
+      x-cli: secrets update
+      x-access-level: write
+      summary: Update a secret
+      description: Renames a secret or replaces its values. Omitted values are kept.
+      tags: [Namespace resources]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecretInput' }
+            example: { name: CI deploy token }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    delete:
+      operationId: deleteSecret
+      x-cli: secrets delete
+      x-access-level: delete
+      summary: Delete a secret
+      tags: [Namespace resources]
+      responses:
+        "204": *deleted
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/namespaces/{id}/scheduled-jobs:
+    parameters: *namespaceParameter
+    get:
+      operationId: listScheduledJobs
+      x-cli: scheduled-jobs list
+      x-access-level: read
+      summary: List schedules
+      tags: [Namespace resources]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    post:
+      operationId: createScheduledJob
+      x-cli: scheduled-jobs create
+      x-access-level: write
+      summary: Create a schedule
+      tags: [Namespace resources]
+      requestBody: &scheduleBody
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScheduledJobInput' }
+            example: { name: Nightly snapshots, kind: volume.snapshot, target_id: vol000000000001, expression: "0 0 * * *", timezone: UTC, enabled: true, config: { keep_last: 7 } }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/namespaces/{id}/scheduled-jobs/{job}:
+    parameters: &jobParameters
+      - $ref: '#/components/parameters/NamespaceId'
+      - { name: job, in: path, required: true, description: Schedule record ID., schema: { type: string } }
+    get:
+      operationId: getScheduledJob
+      x-cli: scheduled-jobs get
+      x-access-level: read
+      summary: Get a schedule
+      tags: [Namespace resources]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    put:
+      operationId: updateScheduledJob
+      x-cli: scheduled-jobs update
+      x-access-level: write
+      summary: Update a schedule
+      description: Replaces a schedule's name, timing, and settings. Its kind and target cannot change.
+      tags: [Namespace resources]
+      requestBody: *scheduleBody
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    delete:
+      operationId: deleteScheduledJob
+      x-cli: scheduled-jobs delete
+      x-access-level: delete
+      summary: Delete a schedule
+      description: "Stops future runs."
+      tags: [Namespace resources]
+      responses:
+        "204": *deleted
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/namespaces/{id}/scheduled-jobs/{job}/runs:
+    parameters: *jobParameters
+    get:
+      operationId: listScheduledJobRuns
+      x-cli: scheduled-jobs runs
+      x-access-level: read
+      summary: List schedule runs
+      tags: [Namespace resources]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/branches:
+    parameters: &serviceParameter
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      operationId: createBranch
+      x-cli: services create-branch
+      x-access-level: write
+      summary: Create a branch service
+      description: Creates a service for another ref of a repository-backed service and requests its first deployment.
+      tags: [Service configuration]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, ref]
+              properties:
+                name: { type: string, description: Starts with the parent service name and a hyphen. }
+                ref: { type: string, description: Git ref to deploy. }
+                tier: { type: string, description: Tier record ID. Defaults to the parent's tier. }
+                env: { type: array, items: { $ref: '#/components/schemas/EnvVarInput' }, description: Environment variables. Omit to copy the parent's. }
+                volumes:
+                  type: object
+                  description: Keyed by the parent's volume ID.
+                  additionalProperties:
+                    type: object
+                    properties:
+                      data: { type: string, enum: [empty, copy], default: empty }
+                      size_mb: { type: integer }
+                      name: { type: string }
+                join_network: { type: boolean, description: Join the parent's private network. }
+            example: { name: hello-staging, ref: staging }
+      responses:
+        "200":
+          description: The branch service, with its deployment or the reason it could not start.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  service: { $ref: '#/components/schemas/Service' }
+                  deployment: { $ref: '#/components/schemas/Deployment' }
+                  deploy_error: { type: string }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/env:
+    parameters: *serviceParameter
+    get:
+      operationId: getEnv
+      x-cli: services env
+      x-access-level: read
+      summary: List environment variables
+      description: Secret values are returned as empty strings.
+      tags: [Service configuration]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    put:
+      operationId: putEnv
+      x-cli: services set-env
+      x-access-level: write
+      summary: Replace environment variables
+      description: Replaces the full variable list. Omit `value` to keep an existing variable's value. A change creates a release and redeploys a running service.
+      tags: [Service configuration]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [vars]
+              properties:
+                vars: { type: array, items: { $ref: '#/components/schemas/EnvVarInput' } }
+            example: { vars: [{ key: LOG_LEVEL, value: info }, { key: DATABASE_URL, secret: true }] }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/traffic-configs:
+    parameters: *serviceParameter
+    get:
+      operationId: listTrafficConfigs
+      x-cli: services traffic-configs
+      x-access-level: read
+      summary: List public traffic profiles
+      description: Lists profiles that can be set in a service's `edge_configs`.
+      tags: [Service configuration]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/domains:
+    parameters: *serviceParameter
+    post:
+      operationId: createDomain
+      x-cli: domains create
+      x-access-level: write
+      summary: Add a custom domain
+      description: Set the returned DNS record, then check the domain.
+      tags: [Service configuration]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hostname]
+              properties:
+                hostname: { type: string }
+            example: { hostname: app.example.org }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/domains/{domain}/verification:
+    parameters: &domainParameters
+      - $ref: '#/components/parameters/ServiceId'
+      - { name: domain, in: path, required: true, description: Domain record ID., schema: { type: string } }
+    put:
+      operationId: setDomainVerification
+      x-cli: domains set-verification
+      x-access-level: write
+      summary: Choose domain verification
+      description: Switching methods requires the domain to verify again. A root domain uses TXT.
+      tags: [Service configuration]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [method]
+              properties:
+                method: { type: string, enum: [cname, txt] }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/domains/{domain}/redirect:
+    parameters: *domainParameters
+    put:
+      operationId: setDomainRedirect
+      x-cli: domains set-redirect
+      x-access-level: write
+      summary: Redirect to a custom domain
+      description: Redirects the service's platform hostname to this verified domain.
+      tags: [Service configuration]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/domains/{domain}/certificate:
+    parameters: *domainParameters
+    put:
+      operationId: putDomainCertificate
+      x-cli: domains upload-certificate
+      x-access-level: write
+      summary: Upload a certificate
+      description: Uses your own certificate for the domain. Each PEM value can be up to 32 KiB.
+      tags: [Service configuration]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [certificate, private_key]
+              properties:
+                certificate: { type: string, description: PEM certificate chain. }
+                private_key: { type: string, description: PEM private key. It is stored encrypted and never returned. }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    delete:
+      operationId: useAutomaticCertificate
+      x-cli: domains remove-certificate
+      x-access-level: delete
+      summary: Use an automatic certificate
+      description: "Removes an uploaded certificate and returns to automatic certificates."
+      tags: [Service configuration]
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/domains/{domain}/check:
+    parameters: *domainParameters
+    post:
+      operationId: checkDomain
+      x-cli: domains check
+      x-access-level: write
+      summary: Check a domain's DNS
+      tags: [Service configuration]
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/routes:
+    parameters: *serviceParameter
+    post:
+      operationId: createServiceRoute
+      x-cli: service-routes create
+      x-access-level: write
+      summary: Add a path route
+      description: Sends requests under a path of this web service to another service in the namespace.
+      tags: [Service configuration]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, target]
+              properties:
+                path: { type: string, example: /api }
+                target: { type: string, description: Target service ID. }
+                target_port: { type: integer, description: Target port. Defaults to the target's primary port. }
+                strip_path: { type: boolean }
+                exact: { type: boolean }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/webhooks:
+    parameters: *serviceParameter
+    get:
+      operationId: listWebhooks
+      x-cli: webhooks list
+      x-access-level: read
+      summary: List deploy webhooks
+      tags: [Service configuration]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    post:
+      operationId: createWebhook
+      x-cli: webhooks create
+      x-access-level: write
+      summary: Create a deploy webhook
+      description: The response includes the webhook URL and secret once.
+      tags: [Service configuration]
+      requestBody: &webhookBody
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind: { type: string, enum: [github, gitlab, gitea, generic] }
+                name: { type: string, maxLength: 64 }
+            example: { kind: github, name: Main branch }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/webhooks/{webhook}:
+    parameters: &webhookParameters
+      - $ref: '#/components/parameters/ServiceId'
+      - { name: webhook, in: path, required: true, description: Webhook record ID., schema: { type: string } }
+    patch:
+      operationId: updateWebhook
+      x-cli: webhooks update
+      x-access-level: write
+      summary: Update a deploy webhook
+      description: Omitted fields are kept.
+      tags: [Service configuration]
+      requestBody: *webhookBody
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    delete:
+      operationId: deleteWebhook
+      x-cli: webhooks delete
+      x-access-level: delete
+      summary: Delete a deploy webhook
+      description: "Its URL stops accepting deliveries."
+      tags: [Service configuration]
+      responses:
+        "204": *deleted
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/webhooks/{webhook}/rotate:
+    parameters: *webhookParameters
+    post:
+      operationId: rotateWebhook
+      x-cli: webhooks rotate
+      x-access-level: write
+      summary: Rotate a webhook secret
+      description: The old secret stops working. The response includes the new secret once.
+      tags: [Service configuration]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/webhooks/{webhook}/deliveries:
+    parameters: *webhookParameters
+    get:
+      operationId: listWebhookDeliveries
+      x-cli: webhooks deliveries
+      x-access-level: read
+      summary: List webhook deliveries
+      tags: [Service configuration]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/volumes/{id}/snapshots:
+    parameters: &volumeParameter
+      - { name: id, in: path, required: true, description: Volume record ID., schema: { type: string } }
+    get:
+      operationId: listVolumeSnapshots
+      x-cli: snapshots list
+      x-access-level: read
+      summary: List snapshots
+      tags: [Volume snapshots]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    post:
+      operationId: createVolumeSnapshot
+      x-cli: snapshots create
+      x-access-level: write
+      summary: Take a snapshot
+      description: Queues a snapshot and returns HTTP 202.
+      tags: [Volume snapshots]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+      responses:
+        "202": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/volumes/{id}/snapshots/{snapshot}/restore:
+    parameters:
+      - { name: id, in: path, required: true, description: Volume record ID., schema: { type: string } }
+      - { name: snapshot, in: path, required: true, description: Snapshot record ID., schema: { type: string } }
+    post:
+      operationId: restoreVolumeSnapshot
+      x-cli: snapshots restore
+      x-access-level: write
+      summary: Restore a snapshot to a new volume
+      description: Queues a new volume created from the snapshot.
+      tags: [Volume snapshots]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, description: New volume name. }
+                size_mb: { type: integer, description: New volume size. Defaults to the source volume's size. }
+      responses:
+        "202": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/domains/{domain}:
+    parameters: *domainParameters
+    delete:
+      operationId: deleteDomain
+      x-cli: domains delete
+      x-access-level: delete
+      summary: Remove a custom domain
+      tags: [Service configuration]
+      responses:
+        "204": *deleted
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/routes/{route}:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+      - { name: route, in: path, required: true, description: Path route record ID., schema: { type: string } }
+    delete:
+      operationId: deleteServiceRoute
+      x-cli: service-routes delete
+      x-access-level: delete
+      summary: Remove a path route
+      tags: [Service configuration]
+      responses:
+        "204": *deleted
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/volumes/{id}/snapshots/{snapshot}:
+    parameters:
+      - { name: id, in: path, required: true, description: Volume record ID., schema: { type: string } }
+      - { name: snapshot, in: path, required: true, description: Snapshot record ID., schema: { type: string } }
+    delete:
+      operationId: deleteVolumeSnapshot
+      x-cli: snapshots delete
+      x-access-level: delete
+      summary: Delete a snapshot
+      description: "Queues the deletion and returns HTTP 202."
+      tags: [Volume snapshots]
+      responses:
+        "202": { description: Deletion queued. }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/namespaces/{id}/backup-connections:
+    parameters:
+      - $ref: '#/components/parameters/NamespaceId'
+    get:
+      operationId: listBackupConnections
+      x-cli: backup-connections list
+      x-access-level: read
+      summary: List backup connections
+      description: "Connect Google Drive from the console."
+      tags: [Namespace resources]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/namespaces/{id}/backup-connections/{connection}:
+    parameters:
+      - $ref: '#/components/parameters/NamespaceId'
+      - { name: connection, in: path, required: true, description: Backup connection record ID., schema: { type: string } }
+    delete:
+      operationId: deleteBackupConnection
+      x-cli: backup-connections delete
+      x-access-level: delete
+      summary: Remove a backup connection
+      description: "Schedules that export to it stop."
+      tags: [Namespace resources]
+      responses:
+        "204": *deleted
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/namespaces/{id}/scheduled-jobs/{job}/run:
+    parameters: *jobParameters
+    post:
+      operationId: runScheduledJob
+      x-cli: scheduled-jobs run
+      x-access-level: write
+      summary: Run a schedule now
+      description: "Queues one run and returns HTTP 202."
+      tags: [Namespace resources]
+      responses:
+        "202": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/namespaces/{id}/service-options:
+    parameters:
+      - $ref: '#/components/parameters/NamespaceId'
+    get:
+      operationId: listServiceOptions
+      x-cli: namespaces service-options
+      x-access-level: write
+      summary: List service choices
+      description: "Lists what can be chosen when creating or changing a service, such as runtimes, tiers, networks, and secrets."
+      tags: [Namespace resources]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/platform/info:
+    get:
+      operationId: getPlatformInfo
+      x-cli: platform info
+      x-access-level: read
+      summary: Get platform information
+      description: "Platform settings and prices that clients need. It belongs to no namespace."
+      tags: [Platform]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/deployed-source:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    get:
+      operationId: getDeployedSource
+      x-cli: services deployed-source
+      x-access-level: read
+      summary: Get deployed editor source
+      description: "The source of an editor-backed service as its current release runs it."
+      tags: [Service operations]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/favicon:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    get:
+      operationId: getServiceFavicon
+      x-cli: services favicon
+      x-access-level: read
+      summary: Get a service favicon
+      description: "The icon the service serves, when one was found."
+      tags: [Service operations]
+      responses:
+        "200": { description: Image. }
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/build-cache/clear:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      operationId: clearBuildCache
+      x-cli: services clear-build-cache
+      x-access-level: write
+      summary: Clear the build cache
+      description: "The next build starts without a cache. Branches share their parent's cache."
+      tags: [Service operations]
+      responses:
+        "204": *deleted
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/repo/reset:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      operationId: resetRepository
+      x-cli: services reset-repository
+      x-access-level: write
+      summary: Reset the repository copy
+      description: "The platform downloads the repository again for the next build. Running cells are not affected."
+      tags: [Service operations]
+      responses:
+        "204": *deleted
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/operations:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    get:
+      operationId: listServiceOperations
+      x-cli: operations list
+      x-access-level: write
+      summary: List app operations
+      description: "Operations the running app offers. Every operation route needs Read + Write, because operations expose the app's own data."
+      tags: [Service operations]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/operations/inspect:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      operationId: inspectServiceOperation
+      x-cli: operations inspect
+      x-access-level: write
+      summary: Inspect an app operation
+      tags: [Service operations]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/operations/{operation}/read:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+      - { name: operation, in: path, required: true, description: Operation name., schema: { type: string } }
+    post:
+      operationId: readServiceOperation
+      x-cli: operations read
+      x-access-level: write
+      summary: Run a read operation
+      description: "Runs an operation that only reads app data."
+      tags: [Service operations]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/operations/{operation}/invoke:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+      - { name: operation, in: path, required: true, description: Operation name., schema: { type: string } }
+    post:
+      operationId: invokeServiceOperation
+      x-cli: operations invoke
+      x-access-level: write
+      summary: Invoke an operation
+      description: "Queues an operation that can change app data and returns HTTP 202. Follow the returned run."
+      tags: [Service operations]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "202": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/operation-tables/{table}/read:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+      - { name: table, in: path, required: true, description: Table name., schema: { type: string } }
+    post:
+      operationId: readServiceOperationTable
+      x-cli: operations read-table
+      x-access-level: write
+      summary: Read an operation table
+      tags: [Service operations]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/operation-runs:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    get:
+      operationId: listServiceOperationRuns
+      x-cli: operation-runs list
+      x-access-level: write
+      summary: List operation runs
+      tags: [Service operations]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/services/{id}/operation-runs/{run}:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+      - { name: run, in: path, required: true, description: Operation run record ID., schema: { type: string } }
+    get:
+      operationId: getServiceOperationRun
+      x-cli: operation-runs get
+      x-access-level: write
+      summary: Get an operation run
+      tags: [Service operations]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+components:
+  securitySchemes:
+    NamespaceKey:
+      type: http
+      scheme: bearer
+      description: angelbase namespace API key from the Secrets page.
+  parameters:
+    Page:
+      name: page
+      in: query
+      description: Page number starting at 1.
+      schema: { type: integer, minimum: 1, default: 1 }
+    PerPage:
+      name: perPage
+      in: query
+      description: Page size. Values above 1000 are capped.
+      schema: { type: integer, minimum: 1, maximum: 1000, default: 30 }
+    SkipTotal:
+      name: skipTotal
+      in: query
+      description: Skip counting matching records. Both totalItems and totalPages are then -1.
+      schema: { type: boolean, default: false }
+    Id:
+      name: id
+      in: path
+      required: true
+      description: PocketBase record ID.
+      schema: { type: string }
+    NamespaceId:
+      name: id
+      in: path
+      required: true
+      description: Namespace record ID.
+      schema: { type: string, example: ns0000000000001 }
+    ServiceId:
+      name: id
+      in: path
+      required: true
+      description: Service record ID.
+      schema: { type: string, example: svc000000000001 }
+  responses:
+    BadRequest:
+      description: Invalid input or unsupported query parameters. Deployments can also be refused if prerequisites are missing.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Unauthorized:
+      description: Invalid or revoked credentials, or authentication is required by the operation.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    NotFound:
+      description: Resource does not exist or is outside the caller's current access.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Forbidden:
+      description: The API key's access level, or the user's namespace role, does not allow this operation.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Deleted:
+      description: Deleted.
+    Json:
+      description: JSON result. Credentials, private keys, and secret values are never returned after creation.
+      content:
+        application/json:
+          schema: { type: object }
+  schemas:
+    NamespaceRole:
+      type: string
+      enum: [owner, admin, developer, viewer]
+    ServiceUpdate:
+      type: object
+      description: Only these fields can be written with an API key.
+      properties:
+        type: { type: string, enum: [web, private, worker] }
+        tier: { type: string, description: Tier record ID. }
+        entrypoint: { type: string }
+        repo_url: { type: string }
+        git_secret: { type: string, description: Git credential record ID or an empty string. }
+        ref: { type: string }
+        root_dir: { type: string }
+        build_script: { type: string }
+        compiled: { type: boolean }
+        target_binary: { type: string }
+        source_filename: { type: string }
+        source_code: { type: string }
+        port: { type: integer }
+        additional_ports: { $ref: '#/components/schemas/AdditionalPorts' }
+        edge_configs: { type: array, items: { type: string } }
+        network: { type: string, description: Network record ID or an empty string. }
+        cell_count: { type: integer }
+        desired_state: { type: string, enum: [running, stopped] }
+        stay_current: { type: boolean }
+    ServiceCreate:
+      allOf:
+        - $ref: '#/components/schemas/ServiceUpdate'
+        - type: object
+          required: [namespace, name, type, runtime, tier]
+          properties:
+            namespace: { type: string, description: The key's namespace ID. }
+            name: { type: string, description: DNS label within the namespace. }
+            runtime: { type: string, description: Runtime record ID. }
+    VolumeUpdate:
+      type: object
+      properties:
+        size_mb: { type: integer, minimum: 1, description: Capacity in MB. }
+        service: { type: string, description: Attached service ID or an empty string to detach. }
+        mount_path: { type: string, description: Path under /srv. }
+        s3: { type: boolean, description: Serve the volume over S3. }
+        public: { type: boolean, description: Allow anonymous S3 reads. }
+    SecretInput:
+      type: object
+      properties:
+        kind: { type: string, enum: [git_https, git_ssh, s3], description: Cannot change after creation. }
+        name: { type: string, maxLength: 64 }
+        username: { type: string, description: Git HTTPS username. }
+        password: { type: string, description: Git HTTPS password or token. }
+        private_key: { type: string, description: Git SSH private key. }
+        passphrase: { type: string, description: Git SSH key passphrase. }
+        generate: { type: boolean, description: Generate an SSH key or S3 credential instead of supplying one. }
+    ScheduledJobInput:
+      type: object
+      required: [name, kind, target_id, expression, timezone]
+      properties:
+        name: { type: string, maxLength: 60 }
+        kind: { type: string, enum: [volume.snapshot, volume.export] }
+        target_id: { type: string, description: Volume record ID. }
+        expression: { type: string, description: Five-field cron expression. }
+        timezone: { type: string, example: UTC }
+        enabled: { type: boolean }
+        config: { type: object, description: "Settings for the kind, such as `keep_last` for snapshots." }
+    EnvVarInput:
+      type: object
+      required: [key]
+      properties:
+        key: { type: string }
+        value: { type: string, description: Omit to keep an existing variable's value. }
+        secret: { type: boolean }
+        stage: { type: string, enum: [run, build], description: "Defaults to run, or keeps an existing variable's stage." }
+    ApiError:
+      type: object
+      required: [status, message, data]
+      properties:
+        status: { type: integer }
+        message: { type: string }
+        data: { type: object, description: Error details when available. }
+    RecordPage:
+      type: object
+      required: [page, perPage, totalItems, totalPages, items]
+      properties:
+        page: { type: integer, example: 1 }
+        perPage: { type: integer, example: 30 }
+        totalItems: { type: integer, example: 1 }
+        totalPages: { type: integer, example: 1 }
+        items: { type: array }
+    Record:
+      type: object
+      description: PocketBase record metadata. Timestamps use UTC and a space between the date and time. Collection records may also include platform bookkeeping fields.
+      required: [id, collectionId, collectionName, created, updated]
+      properties:
+        id: { type: string, description: Record ID. }
+        collectionId: { type: string, description: PocketBase collection ID. }
+        collectionName: { type: string, description: PocketBase SDK collection name. }
+        created: { type: string, example: "2026-11-30 10:00:00.000Z" }
+        updated: { type: string, example: "2026-11-30 10:00:00.000Z" }
+    Namespace:
+      title: namespaces
+      allOf:
+        - $ref: '#/components/schemas/Record'
+        - properties:
+            collectionName: { type: string, const: namespaces }
+            slug: { type: string, description: Namespace DNS label. }
+            kind: { type: string, enum: [personal, shared, system] }
+            avatar: { type: string, description: Shared namespace picture filename or an empty string. }
+            avatar_url: { type: string, description: Personal namespace picture URL path or an empty string. }
+            personal_for: { type: string, description: Owner user ID for a personal namespace. }
+            credits: { type: number, description: Balance in billionths of a US dollar. }
+            readers: { type: array, items: { type: string }, description: User IDs with read access. }
+            writers: { type: array, items: { type: string }, description: User IDs with write access. }
+            admins: { type: array, items: { type: string }, description: User IDs with admin access. }
+            limit_cpu: { type: number, description: vCPU override. Zero inherits the default and -1 allows none. }
+            limit_memory_mb: { type: integer, description: Memory override in MB. Zero inherits the default and -1 allows none. }
+            limit_storage_mb: { type: integer, description: Storage override in MB. Zero inherits the default and -1 allows none. }
+            limit_networks: { type: integer, description: Private network count override. Zero inherits the default and -1 allows none. }
+            limit_repo_mb: { type: integer, description: Repository quota override in MB. Zero inherits the default and -1 allows none. }
+            limit_build_mb: { type: integer, description: Build quota override in MB. Zero inherits the default and -1 allows none. }
+            limit_build_seconds: { type: integer, description: Build timeout override in seconds. Zero inherits the default and -1 allows none. }
+      examples:
+        - { id: ns0000000000001, collectionId: pbc_1736829489, collectionName: namespaces, created: "2026-11-30 10:00:00.000Z", updated: "2026-11-30 10:00:00.000Z", slug: example, kind: shared, credits: 1200000000, limit_cpu: 0 }
+    Service:
+      title: services
+      allOf:
+        - $ref: '#/components/schemas/Record'
+        - properties:
+            collectionName: { type: string, const: services }
+            namespace: { type: string, description: Namespace record ID. }
+            name: { type: string, description: DNS label within the namespace. }
+            type: { type: string, enum: [web, private, worker] }
+            repo_url: { type: string, description: Repository URL or an empty string. }
+            git_secret: { type: string, description: Git credential record ID or an empty string. }
+            ref: { type: string, description: Configured Git ref. }
+            parent: { type: string, description: Parent service ID for a branch or an empty string. }
+            ref_missing_since: { type: string, description: UTC timestamp or an empty string. }
+            root_dir: { type: string, description: Working directory relative to the repository root. }
+            runtime: { type: string, description: Runtime record ID. }
+            entrypoint: { type: string, description: Command used to start the service. }
+            build_script: { type: string, description: Build command or an empty string. }
+            compiled: { type: boolean, description: Publish a single build artifact. }
+            target_binary: { type: string, description: Build artifact path or an empty string. }
+            source_filename: { type: string, description: Filename for an editor-backed service. }
+            source_code: { type: string, description: Current source for an editor-backed service. }
+            stay_current: { type: boolean, description: Automatically redeploy for compatible runtime upgrades. }
+            port: { type: integer, description: Primary service port. }
+            additional_ports: { $ref: '#/components/schemas/AdditionalPorts' }
+            tier: { type: string, description: Tier record ID. }
+            network: { type: string, description: Network record ID or an empty string. }
+            edge_configs: { type: array, items: { type: string }, description: Public traffic profile IDs. }
+            desired_state: { type: string, enum: [running, stopped] }
+            cell_count: { type: integer, description: Configured cell count. }
+            release: { type: string, description: Target release ID or an empty string. }
+            env_version: { type: integer, description: Environment configuration version. }
+      examples:
+        - { id: svc000000000001, collectionId: pbc_863811952, collectionName: services, created: "2026-11-30 10:00:00.000Z", updated: "2026-11-30 10:00:00.000Z", namespace: ns0000000000001, name: hello, type: web, ref: main, repo_url: "https://git.example.com/hello.git", port: 3000, desired_state: running, cell_count: 1, release: rel000000000001 }
+    Release:
+      title: releases
+      allOf:
+        - $ref: '#/components/schemas/Record'
+        - properties:
+            collectionName: { type: string, const: releases }
+            namespace: { type: string, description: Namespace record ID. }
+            service: { type: string, description: Service record ID. }
+            version: { type: integer, description: Release sequence within the service. }
+            ref: { type: string, description: Requested Git ref. }
+            pinned: { type: boolean, description: The service must check out the requested commit exactly. }
+            commit_sha: { type: string, description: Resolved checkout commit or an empty string before checkout. }
+            runtime_version: { type: string, description: Runtime version record ID or an empty string. }
+            runtime: { type: string, description: Runtime record ID or an empty string. }
+            runtime_version_number: { type: integer, description: Runtime version number. Zero means it was not recorded. }
+            entrypoint: { type: string, description: Startup command captured at deployment. }
+            build_script: { type: string, description: Build command captured at deployment. }
+            port: { type: integer, description: Primary port captured at deployment. }
+            additional_ports: { $ref: '#/components/schemas/AdditionalPorts' }
+            compiled: { type: boolean }
+            target_binary: { type: string, description: Published artifact path or an empty string. }
+            root_dir: { type: string, description: Build working directory. }
+            source_filename: { type: string, description: Editor filename at deployment or an empty string. }
+            env_version: { type: integer }
+            reason: { type: string, enum: [deploy, env, ""], description: An empty string indicates an older release without a recorded reason. }
+            status: { type: string, enum: [queued, checking_out, building, ready, failed] }
+            error: { type: string, description: Build or checkout error or an empty string. }
+            checked_out_at: { type: string, description: UTC checkout timestamp or an empty string. }
+      examples:
+        - { id: rel000000000001, collectionId: pbc_953728200, collectionName: releases, created: "2026-11-30 10:00:00.000Z", updated: "2026-11-30 10:00:00.000Z", namespace: ns0000000000001, service: svc000000000001, version: 2, ref: main, commit_sha: "", status: queued, reason: deploy }
+    AdditionalPorts:
+      type: [array, "null"]
+      description: Additional web ports. Older releases can return null.
+      items:
+        type: object
+        required: [slot, port]
+        properties:
+          slot: { type: integer, minimum: 1, maximum: 9 }
+          port: { type: integer, minimum: 1, maximum: 65535 }
+          label: { type: string }
+    DeploymentKind:
+      type: string
+      enum: [deploy, env_change, upgrade, tier_change]
+    DeploymentStatus:
+      type: string
+      enum: [pending, checking_out, rolling_out, succeeded, failed]
+    Deployment:
+      title: deployments
+      allOf:
+        - $ref: '#/components/schemas/Record'
+        - properties:
+            collectionName: { type: string, const: deployments }
+            namespace: { type: string, description: Namespace record ID. }
+            service: { type: string, description: Service record ID. }
+            release: { type: string, description: Target release record ID. }
+            from_release: { type: string, description: Previous release record ID or an empty string. }
+            kind: { $ref: '#/components/schemas/DeploymentKind' }
+            status: { $ref: '#/components/schemas/DeploymentStatus' }
+            created_by: { type: string, description: User record ID or an empty string for automated requests. }
+            webhook: { type: string, description: Webhook record ID or an empty string. }
+            events:
+              type: [array, "null"]
+              items:
+                type: object
+                required: [at, message]
+                properties:
+                  at: { type: string, description: UTC event timestamp. }
+                  message: { type: string }
+      examples:
+        - id: dep000000000001
+          collectionId: pbc_3352125601
+          collectionName: deployments
+          created: "2026-11-30 10:00:00.000Z"
+          updated: "2026-11-30 10:00:00.000Z"
+          namespace: ns0000000000001
+          service: svc000000000001
+          release: rel000000000001
+          kind: deploy
+          status: checking_out
+          events: [{ at: "2026-11-30 10:00:00.000Z", message: Checking out main }]
+    Limits:
+      type: object
+      description: Omitted fields are unlimited. Zero means none is allowed.
+      properties:
+        cpu: { type: number, description: vCPU. }
+        memory_mb: { type: integer, description: Memory in MB. }
+        storage_mb: { type: integer, description: Volume capacity in MB. }
+        networks: { type: integer, description: Private network count. }
+        limit_repo_mb: { type: integer, description: Repository quota in MB. }
+        limit_build_mb: { type: integer, description: Build quota in MB. }
+        limit_build_seconds: { type: integer, description: Build timeout in seconds. }
+    Usage:
+      type: object
+      properties:
+        cpu: { type: number, description: Allocated vCPU. }
+        memory_mb: { type: integer, description: Allocated memory in MB. }
+        storage_mb: { type: integer, description: Allocated volume capacity in MB. }
+        volume_used_bytes: { type: integer, description: Bytes used in volumes. }
+        volume_snapshot_used_bytes: { type: integer, description: Bytes used in volume snapshots. }
+        networks: { type: integer, description: Private network count. }
+        credits_per_hour: { type: number, description: Estimated total cost per hour in billionths of a US dollar. }
+        storage_credits_per_hour: { type: number, description: Estimated storage cost per hour in billionths of a US dollar. }
+        repo_mb: { type: integer, description: Repository bytes rounded up to MB. }
+        repos:
+          type: array
+          items: { $ref: '#/components/schemas/ServiceDiskUsage' }
+          description: Repository use by service, excluding build caches.
+        build_caches:
+          type: array
+          items: { $ref: '#/components/schemas/ServiceDiskUsage' }
+          description: Build cache use by parent service, summed across runners.
+    ServiceDiskUsage:
+      type: object
+      required: [service_id, bytes]
+      properties:
+        service_id: { type: string, description: Service record ID. }
+        bytes: { type: integer }
+    ActivityResult:
+      type: string
+      enum: [succeeded, accepted, failed, skipped, pending, unknown]
+    ActivityEvent:
+      allOf:
+        - $ref: '#/components/schemas/Record'
+        - properties:
+            collectionName: { type: string, const: activity_events }
+            namespace: { type: string, description: Namespace record ID. }
+            action: { type: string, description: Action identifier. }
+            source: { type: string, description: Origin of the activity such as api or webhook. }
+            actor_kind: { type: string, description: Kind of actor such as user or api_key. }
+            actor_id: { type: string, description: ID of the actor when known. }
+            actor_label: { type: string, description: Display name for the actor. }
+            resource_type: { type: string }
+            resource_id: { type: string }
+            resource_name: { type: string }
+            result: { $ref: '#/components/schemas/ActivityResult' }
+            http_method: { type: string }
+            http_status: { type: integer }
+            route: { type: string, description: Request route pattern when applicable. }
+            error_code: { type: string }
+            details: { type: [object, "null"], description: Action-specific metadata. }
+    LatestDeployment:
+      type: object
+      required: [id, service, release, kind, status, created, commit_sha]
+      properties:
+        id: { type: string, description: Deployment record ID. }
+        service: { type: string, description: Service record ID. }
+        release: { type: string, description: Release record ID. }
+        kind: { $ref: '#/components/schemas/DeploymentKind' }
+        status: { $ref: '#/components/schemas/DeploymentStatus' }
+        created: { type: string, description: UTC deployment creation timestamp. }
+        commit_sha: { type: string, description: Resolved commit SHA or an empty string. }

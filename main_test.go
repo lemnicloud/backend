@@ -142,13 +142,8 @@ func TestAPIReferenceRoutes(t *testing.T) {
 	if err := os.Mkdir(assets, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{
-		"index.html":   "<!doctype html><h1>AngelCloud API</h1>",
-		"openapi.json": `{"openapi":"3.1.0"}`,
-	} {
-		if err := os.WriteFile(filepath.Join(assets, name), []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(assets, "index.html"), []byte("<!doctype html><h1>angelbase API</h1>"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	app, err := tests.NewTestApp(t.TempDir())
 	if err != nil {
@@ -169,9 +164,9 @@ func TestAPIReferenceRoutes(t *testing.T) {
 		path, contentType, body, location string
 		status                            int
 	}{
-		{"/api", "text/html", "AngelCloud API", "", http.StatusOK},
+		{"/api", "text/html", "angelbase API", "", http.StatusOK},
 		{"/api/", "", "", "/api", http.StatusMovedPermanently},
-		{"/api/openapi.json", "application/json", `"openapi":"3.1.0"`, "", http.StatusOK},
+		{"/api/openapi.json", "application/json", `"x-cli":"services deploy"`, "", http.StatusOK},
 		{"/api/health", "application/json", "API is healthy.", "", http.StatusOK},
 		{"/api/collections/unknown/records", "application/json", `"status":404`, "", http.StatusNotFound},
 		{"/api/unknown", "application/json", `"status":404`, "", http.StatusNotFound},
@@ -185,14 +180,15 @@ func TestAPIReferenceRoutes(t *testing.T) {
 			}
 		})
 	}
-	for path, name := range map[string]string{"/api": "index.html", "/api/openapi.json": "openapi.json"} {
-		if err := os.Remove(filepath.Join(assets, name)); err != nil {
-			t.Fatal(err)
-		}
+	// The page comes from the console build; the spec is embedded in the backend.
+	if err := os.Remove(filepath.Join(assets, "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	for path, status := range map[string]int{"/api": http.StatusNotFound, "/api/openapi.json": http.StatusOK} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != http.StatusNotFound || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
-			t.Fatalf("missing asset %s: got %d, headers %v", path, rec.Code, rec.Header())
+		if rec.Code != status || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+			t.Fatalf("without the console page %s: got %d, headers %v", path, rec.Code, rec.Header())
 		}
 	}
 }

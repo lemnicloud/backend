@@ -16,6 +16,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/router"
 	"github.com/spf13/cobra"
 
+	"angelcloud/backend/api"
 	_ "angelcloud/backend/internal/migrations"
 	"angelcloud/backend/internal/platform"
 )
@@ -278,10 +279,12 @@ func bindAPIReference(r *router.Router[*core.RequestEvent], consoleDir string) {
 	r.GET("/api/{$}", func(e *core.RequestEvent) error {
 		return e.Redirect(http.StatusMovedPermanently, "/api")
 	})
+	// The backend owns the API contract, so it serves the spec it embeds. The API reference
+	// page in the console build loads it from here.
 	r.GET("/api/openapi.json", func(e *core.RequestEvent) error {
-		raw, err := os.ReadFile(filepath.Join(consoleDir, "api-reference", "openapi.json"))
+		raw, err := api.OpenAPIJSON()
 		if err != nil {
-			return e.NotFoundError("", nil)
+			return e.InternalServerError("", err)
 		}
 		e.Response.Header().Set("Cache-Control", "no-cache")
 		return e.Blob(http.StatusOK, "application/json", raw)
