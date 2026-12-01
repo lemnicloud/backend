@@ -57,7 +57,7 @@ func NewTerminalCommand(version, origin, key, namespace string) (*cobra.Command,
 		&cobra.Group{ID: "account", Title: "Namespace and platform"},
 		&cobra.Group{ID: "cli", Title: "CLI tools"},
 	)
-	root.AddCommand(updateCommand(origin), loginCommand(origin))
+	root.AddCommand(updateCommand(origin), loginCommand(origin), logoutCommand(origin))
 	root.SetHelpCommandGroupID("cli")
 	root.SetCompletionCommandGroupID("cli")
 	root.SetVersionTemplate("{{.Version}}\n")

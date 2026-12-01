@@ -19,30 +19,32 @@ import (
 
 func (p *Provider) authorizeClient(e *core.RequestEvent, id, callback string) (*core.Record, error) {
 	client, err := findClient(e.App, id)
-	if !errors.Is(err, invalidClient) || p.config.CIMDHosts == nil || len(id) > 512 {
-		return client, err
-	}
-	u, err := url.Parse(id)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
-		strings.Contains(id, "#") || u.EscapedPath() == "" || u.EscapedPath() == "/" || (u.Port() != "" && u.Port() != "443") ||
-		slices.ContainsFunc(strings.Split(u.Path, "/"), func(part string) bool { return part == "." || part == ".." }) ||
-		!slices.Contains(p.config.CIMDHosts(e.App), strings.ToLower(u.Hostname())) {
-		return nil, invalidClient
-	}
-	if registered, err := e.App.FindFirstRecordByData(clientCollection, "client_id", id); !errors.Is(err, sql.ErrNoRows) {
-		if err == nil && registered.GetBool("disabled") {
-			return nil, invalidClient
+	if err == nil {
+		// A CIMD client may have added a callback since its document was last read.
+		if client.GetString("source") == "cimd" && !matchingCallback(client, callback) {
+			if u, ok := p.cimdURL(e.App, id); ok {
+				p.refreshCIMD(e, client, u, callback)
+			}
 		}
-		return registered, err
+		return client, nil
 	}
-	document, err := fetchCIMD(e.Request.Context(), u)
-	if err != nil || document.ID != id || strings.TrimSpace(document.Name) == "" || len(document.Name) > 100 ||
-		!document.supportsPublicAuth() || len(document.Callbacks) == 0 ||
-		(len(document.GrantTypes) > 0 && !slices.Contains(document.GrantTypes, "authorization_code")) {
+	if !errors.Is(err, invalidClient) {
+		return nil, err
+	}
+	u, ok := p.cimdURL(e.App, id)
+	if !ok {
 		return nil, invalidClient
 	}
-	if !slices.Contains(document.Callbacks, callback) || strings.Join(document.Callbacks, "\n") == "" {
+	// findClient also refuses a disabled client. Don't recreate it from its document.
+	if _, err := e.App.FindFirstRecordByData(clientCollection, "client_id", id); !errors.Is(err, sql.ErrNoRows) {
+		if err != nil {
+			return nil, err
+		}
 		return nil, invalidClient
+	}
+	document, err := p.document(e, u, id, callback)
+	if err != nil {
+		return nil, err
 	}
 	err = e.App.RunInTransaction(func(tx core.App) error {
 		var err error
@@ -73,6 +75,58 @@ func (p *Provider) authorizeClient(e *core.RequestEvent, id, callback string) (*
 		return nil
 	})
 	return client, err
+}
+
+// cimdURL parses a client ID as a metadata document URL on an allowed host.
+func (p *Provider) cimdURL(app core.App, id string) (*url.URL, bool) {
+	if p.config.CIMDHosts == nil || len(id) > 512 {
+		return nil, false
+	}
+	u, err := url.Parse(id)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
+		strings.Contains(id, "#") || u.EscapedPath() == "" || u.EscapedPath() == "/" || (u.Port() != "" && u.Port() != "443") ||
+		slices.ContainsFunc(strings.Split(u.Path, "/"), func(part string) bool { return part == "." || part == ".." }) ||
+		!slices.Contains(p.config.CIMDHosts(app), strings.ToLower(u.Hostname())) {
+		return nil, false
+	}
+	return u, true
+}
+
+// document fetches and checks a client ID metadata document that must list callback.
+func (p *Provider) document(e *core.RequestEvent, u *url.URL, id, callback string) (clientDocument, error) {
+	document, err := p.fetch(e.Request.Context(), u)
+	if err != nil || document.ID != id || strings.TrimSpace(document.Name) == "" || len(document.Name) > 100 ||
+		!document.supportsPublicAuth() || len(document.Callbacks) == 0 ||
+		(len(document.GrantTypes) > 0 && !slices.Contains(document.GrantTypes, "authorization_code")) ||
+		!slices.Contains(document.Callbacks, callback) {
+		return clientDocument{}, invalidClient
+	}
+	return document, nil
+}
+
+// cimdRefreshInterval limits how often an unknown callback makes a CIMD client's document be
+// fetched again.
+const cimdRefreshInterval = time.Minute
+
+// refreshCIMD fetches a CIMD client's document again when a request names a callback the
+// stored record lacks, as when the client adds one. It updates the callbacks and name, and keeps
+// the scopes, resources, and status superusers set. A failed fetch leaves the record as it was.
+func (p *Provider) refreshCIMD(e *core.RequestEvent, client *core.Record, u *url.URL, callback string) {
+	now := time.Now()
+	if last, ok := p.refreshed.Load(client.Id); ok && now.Sub(last.(time.Time)) < cimdRefreshInterval {
+		return
+	}
+	p.refreshed.Store(client.Id, now)
+	document, err := p.document(e, u, client.GetString("client_id"), callback)
+	if err != nil {
+		return
+	}
+	client.Set("name", document.Name)
+	client.Set("redirect_uris", strings.Join(document.Callbacks, "\n"))
+	if err := e.App.Save(client); err != nil {
+		e.App.Logger().Warn("Refreshing an OAuth client metadata document failed", "client", client.Id, "error", err)
+		client.Load(client.Original().FieldsData())
+	}
 }
 
 type clientDocument struct {

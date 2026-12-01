@@ -95,6 +95,11 @@ func TestOAuthTokenCore(t *testing.T) {
 	if meta["issuer"] != "https://angelbase.ai.id" || meta["token_endpoint"] != meta["issuer"]+"/oauth/token" {
 		t.Fatalf("unexpected metadata: %v", meta)
 	}
+	resourceMeta := response(call("GET", "/.well-known/oauth-protected-resource/mcp", "", "", "", nil), 200)
+	if resourceMeta["resource"] != meta["issuer"]+"/mcp" || resourceMeta["resource_name"] != "Angelbase" ||
+		resourceMeta["resource_policy_uri"] != meta["issuer"]+"/privacy" || resourceMeta["resource_tos_uri"] != meta["issuer"]+"/tos" {
+		t.Fatalf("unexpected protected resource metadata: %v", resourceMeta)
+	}
 	verifier := oauth2.GenerateVerifier()
 	authParams := url.Values{"client_id": {clientID}, "redirect_uri": {callback}, "response_type": {"code"},
 		"code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "code_challenge_method": {"S256"},

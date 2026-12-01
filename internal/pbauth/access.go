@@ -1,7 +1,6 @@
 package pbauth
 
 import (
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 type Access struct {
 	UserID, ClientID, ConnectionID, SessionID, KeyID string
 	Scopes                                           []string
-	Constraints                                      json.RawMessage
 }
 
 // Access validates a bearer token for exactly the requested resource.
@@ -69,8 +67,7 @@ func (p *Provider) Access(app core.App, raw, resource string) (Access, error) {
 		}
 	}
 	return Access{UserID: conn.GetString("user"), ClientID: client.Id, ConnectionID: conn.Id,
-		SessionID: session.Id, KeyID: conn.GetString("key"), Scopes: scopes,
-		Constraints: json.RawMessage(session.GetString("constraints"))}, nil
+		SessionID: session.Id, KeyID: conn.GetString("key"), Scopes: scopes}, nil
 }
 
 func containsResource(allowed []string, resource string) bool {

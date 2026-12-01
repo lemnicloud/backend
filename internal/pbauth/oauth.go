@@ -2,6 +2,7 @@
 package pbauth
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"angelcloud/backend/internal/platformkey"
@@ -33,13 +35,15 @@ const (
 )
 
 type Config struct {
-	Issuer          string
-	Users           string
-	ConsentURL      string
-	Resources       map[string]string
-	Scopes          []string
-	Approved        func(*core.Record) bool
-	Approve         func(core.App, *core.Record, *core.Record, *core.Record, Decision) (any, error)
+	Issuer     string
+	Users      string
+	ConsentURL string
+	Resources  map[string]string
+	Scopes     []string
+	Approved   func(*core.Record) bool
+	// Approve runs in the approval transaction for namespace access. The connection's choices
+	// apply to every session of the connection, so it keeps no per-session state.
+	Approve         func(core.App, *core.Record, *core.Record, *core.Record, Decision) error
 	Choices         func(core.App, *core.Record, *core.Record) (any, error)
 	Claims          func(*core.Record, []string) map[string]any
 	CIMDHosts       func(core.App) []string
@@ -53,11 +57,17 @@ type Decision struct {
 	Data    json.RawMessage `json:"data"`
 }
 
-type Provider struct{ config Config }
+type Provider struct {
+	config Config
+	// fetch reads a client ID metadata document. Tests replace it.
+	fetch func(context.Context, *url.URL) (clientDocument, error)
+	// refreshed holds when each CIMD client's document was last fetched again.
+	refreshed sync.Map
+}
 
 func Register(app core.App, config Config) *Provider {
 	bindClients(app)
-	p := &Provider{config: config}
+	p := &Provider{config: config, fetch: fetchCIMD}
 	p.bindLoginProof(app)
 	app.Cron().MustAdd("cleanupOAuth", "27 * * * *", func() {
 		if err := cleanupOAuth(app); err != nil {

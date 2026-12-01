@@ -56,11 +56,13 @@ func oauthNamespaceChoices(app core.App, user, _ *core.Record) (any, error) {
 	return out, nil
 }
 
-func approveOAuthKey(app core.App, user, client, connection *core.Record, decision pbauth.Decision) (any, error) {
+// approveOAuthKey stores the approved namespaces and level on the connection's key. Every
+// session of the connection uses them from its next request.
+func approveOAuthKey(app core.App, user, client, connection *core.Record, decision pbauth.Decision) error {
 	var selection oauthNamespaces
 	if err := json.Unmarshal(decision.Data, &selection); err != nil || len(selection.IDs) > maxUserKeyNamespaces ||
 		(!selection.All && len(selection.IDs) == 0) {
-		return nil, pbauth.InvalidDecision("Choose namespaces you are a member of.")
+		return pbauth.InvalidDecision("Choose namespaces you are a member of.")
 	}
 	if selection.All {
 		selection.IDs = nil
@@ -68,24 +70,24 @@ func approveOAuthKey(app core.App, user, client, connection *core.Record, decisi
 	for _, id := range selection.IDs {
 		namespace, err := app.FindRecordById("namespaces", id)
 		if err != nil || !slices.Contains(namespace.GetStringSlice("readers"), user.Id) {
-			return nil, pbauth.InvalidDecision("Choose namespaces you are a member of.")
+			return pbauth.InvalidDecision("Choose namespaces you are a member of.")
 		}
 	}
 	level := oauthLevel(decision.Scopes)
 	if level == "" || len(decision.Scopes) != levelRank(level) {
-		return nil, pbauth.InvalidDecision("Choose Read, Read + Write, or Read + Write + Delete.")
+		return pbauth.InvalidDecision("Choose Read, Read + Write, or Read + Write + Delete.")
 	}
 	var key *core.Record
 	if id := connection.GetString("key"); id != "" {
 		existing, err := app.FindRecordById(apiKeysCollection, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		key = existing
 	} else {
 		collection, err := app.FindCachedCollectionByNameOrId(apiKeysCollection)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		key = core.NewRecord(collection)
 		key.SetPassword(randomHex(32))
@@ -99,10 +101,10 @@ func approveOAuthKey(app core.App, user, client, connection *core.Record, decisi
 	key.Set("all_namespaces", selection.All)
 	key.Set("namespaces", selection.IDs)
 	if err := app.Save(key); err != nil {
-		return nil, err
+		return err
 	}
 	connection.Set("key", key.Id)
-	return selection, app.Save(connection)
+	return app.Save(connection)
 }
 
 func (p *Platform) bindOAuthResources(se *core.ServeEvent) {
@@ -115,6 +117,9 @@ func (p *Platform) bindOAuthResources(se *core.ServeEvent) {
 		metadata := mcpauth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
 			Resource: p.oauthIssuer + "/" + resource, AuthorizationServers: []string{p.oauthIssuer},
 			ScopesSupported: scopes, BearerMethodsSupported: []string{"header"},
+			ResourceName:          "Angelbase",
+			ResourceDocumentation: p.oauthIssuer + "/api/",
+			ResourcePolicyURI:     p.oauthIssuer + "/privacy", ResourceTOSURI: p.oauthIssuer + "/tos",
 		})
 		r.GET(oauthResourceMetadata+"/"+resource, func(e *core.RequestEvent) error {
 			metadata.ServeHTTP(e.Response, e.Request)
@@ -182,7 +187,7 @@ func (p *Platform) authenticateOAuthResource(e *core.RequestEvent) error {
 		p.oauthChallenge(e, resource, "invalid_token")
 		return e.UnauthorizedError("The connection has no active key.", nil)
 	}
-	if err := applyOAuthLimits(key, access); err != nil {
+	if err := applyOAuthLevel(key, access); err != nil {
 		p.oauthChallenge(e, resource, "invalid_token")
 		return e.UnauthorizedError("Invalid token permissions.", nil)
 	}
@@ -205,31 +210,18 @@ func (p *Platform) authenticateOAuthResource(e *core.RequestEvent) error {
 	return e.Next()
 }
 
-func applyOAuthLimits(key *core.Record, access pbauth.Access) error {
-	var limits oauthNamespaces
-	if err := json.Unmarshal(access.Constraints, &limits); err != nil {
-		return err
-	}
+// applyOAuthLevel lowers the key's level, for this request, to the token's scopes. A session
+// keeps the level it was issued even after another session of the connection approves a higher
+// one. Collection rules read the stored key, so this narrowing relies on the Go checks that every
+// write passes first: authorizeKeyRoute for routes and authorizeKeyRecords for records. Reads
+// need only Read, which every token has.
+func applyOAuthLevel(key *core.Record, access pbauth.Access) error {
 	level := oauthLevel(access.Scopes)
 	if level == "" {
 		return errors.New("the grant has no read scope")
 	}
 	if levelRank(level) < levelRank(key.GetString("level")) {
 		key.Set("level", level)
-	}
-	if !limits.All {
-		allowed := limits.IDs
-		if !key.GetBool("all_namespaces") {
-			var narrowed []string
-			for _, id := range allowed {
-				if slices.Contains(key.GetStringSlice("namespaces"), id) {
-					narrowed = append(narrowed, id)
-				}
-			}
-			allowed = narrowed
-		}
-		key.Set("all_namespaces", false)
-		key.Set("namespaces", allowed)
 	}
 	return nil
 }

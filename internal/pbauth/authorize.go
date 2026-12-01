@@ -297,11 +297,9 @@ func (p *Provider) Consent(e *core.RequestEvent) error {
 		}
 		session.Set("connection", connection.Id)
 		if p.config.Approve != nil && !identity {
-			constraints, err := p.config.Approve(tx, user, client, connection, decision)
-			if err != nil {
+			if err := p.config.Approve(tx, user, client, connection, decision); err != nil {
 				return err
 			}
-			session.Set("constraints", constraints)
 		}
 		if err := tx.Save(session); err != nil {
 			return err
