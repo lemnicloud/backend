@@ -40,7 +40,7 @@ type searchEntry struct {
 	resource, action []string
 	// fields maps each body field to its search terms: its name's words and its allowed
 	// values, such as desired_state to [desired state running stopped].
-	fields map[string][]string
+	fields      map[string][]string
 	destructive bool
 }
 
