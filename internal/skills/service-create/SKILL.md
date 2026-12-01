@@ -111,8 +111,13 @@ starting another.
 
 ## 5. Deploy
 
-Load the `service-deploy` skill to deploy the service and follow it. Tell the
-user what you chose for them, such as the runtime and tier.
+Deploy the service and follow it with the `service-deploy` skill, loading it
+only if it isn't already in this conversation. Tell the user what you chose for
+them, such as the runtime and tier.
+
+A `web` service's code must listen on the port in the `PORT` environment
+variable, on `0.0.0.0`. The platform sets `PORT` from the service's `port`. The
+runtime's example code already does this; keep it when you adapt the code.
 
 ## Don't
 

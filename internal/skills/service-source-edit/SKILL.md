@@ -56,12 +56,33 @@ differs from the editor.
 Check the result: read the changed range again, and look for syntax errors
 before deploying.
 
+### The port is mandatory
+
+A `web` service's code must listen on the port in the `PORT` environment
+variable, on all interfaces (`0.0.0.0`), never on a hard-coded port or on
+`localhost`. The platform sets `PORT` from the service's `port`, and the edge
+reaches the app on that port over the cell's network. Code that listens
+anywhere else starts, then never answers: the deployment succeeds and the
+probe returns 502.
+
+- Node.js: `Number(process.env.PORT)`. Bun: `Bun.serve({ hostname: "0.0.0.0",
+  port: Number(process.env.PORT) })`. Go: `os.Getenv("PORT")`. Python:
+  `int(os.environ["PORT"])`.
+- Keep a fallback like `?? 3000` for running the code locally, but read `PORT`
+  first.
+- Extra ports come in `ADDITIONAL_PORT_<slot>`, 1 to 9, one for each entry in
+  the service's `additional_ports`, by that entry's `slot`.
+
+When you write new code or rewrite how the server starts, keep this. When you
+find code that ignores `PORT`, fix that first, and tell the user.
+
 ## 3. Deploy
 
 Saving doesn't change the running service. When the user wants the change
 live, run `services deploy <service>` and follow the deployment as the
-`service-deploy` skill describes. If the user only asked to edit, say the edit
-is saved and ask before deploying.
+`service-deploy` skill describes. Load that skill only if it isn't already in
+this conversation; when it is, reuse it. If the user only asked to edit, say
+the edit is saved and ask before deploying.
 
 ## Report
 
