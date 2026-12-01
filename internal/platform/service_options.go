@@ -30,7 +30,7 @@ func (p *Platform) serviceOptions(e *core.RequestEvent) error {
 	q := e.Request.URL.Query()
 	network, err := e.App.FindRecordById("networks", q.Get("network"))
 	if err != nil || network.GetString("namespace") != ns.Id {
-		return e.BadRequestError("Choose a private network in this namespace.", nil)
+		return e.BadRequestError("Pass network, the ID of a private network in this namespace. List them with networks list.", nil)
 	}
 	runtime := q.Get("runtime")
 	if !api.RPCServiceRuntimeValid(runtime) || len(q.Get("search")) > 100 {

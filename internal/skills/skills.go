@@ -59,12 +59,14 @@ func Load(name string) (Skill, error) {
 	if err != nil {
 		return Skill{}, err
 	}
+	names := make([]string, 0, len(all))
 	for _, skill := range all {
 		if skill.Name == name {
 			return skill, nil
 		}
+		names = append(names, skill.Name)
 	}
-	return Skill{}, fmt.Errorf("unknown skill %q", name)
+	return Skill{}, fmt.Errorf("unknown skill %q. Available skills: %s", name, strings.Join(names, ", "))
 }
 
 // parse reads the front matter: a --- block of "key: value" lines with name and description.

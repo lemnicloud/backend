@@ -175,3 +175,27 @@ func TestRunRejectsUnsupportedPathsAndRequests(t *testing.T) {
 		t.Fatalf("read-only HTTP check returned %v", err)
 	}
 }
+
+// --fields trims record lists, and replaces the expansion human output asks for.
+func TestRunFields(t *testing.T) {
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Query().Get("fields")+"|"+r.URL.Query().Get("expand"))
+		io.WriteString(w, `{"items":[]}`)
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "test-key", "ns0000000000001", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{FormatJSON, FormatHuman} {
+		result, err := Run(context.Background(), []string{"services", "list", "--fields", "id,name,desired_state"}, client, Options{Format: format})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result.Body.Close()
+	}
+	if want := []string{"id,name,desired_state|", "id,name,desired_state|"}; !reflect.DeepEqual(asked, want) {
+		t.Fatalf("got %v, want %v", asked, want)
+	}
+}

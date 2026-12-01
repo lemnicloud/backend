@@ -33,7 +33,7 @@ the user when the code doesn't make the choice obvious.
 | `example_source_filename`, `example_source_code`, `example_entrypoint_editor` | Starting points for a Code editor service |
 | `compiled_default`, `target_binary_example` | The build produces one binary. Set `compiled` to true and `target_binary` to its path |
 | `required_envs` | Variables the service must have. Set them in step 4; store secret ones as secret |
-| `requirements` | `private_network` means the service needs a `network`. `services` names runtimes that should already run on that network, such as a database. `namespaces service-options` lists the namespace's networks |
+| `requirements` | `private_network` means the service needs a `network`. `services` names runtimes that should already run on that network, such as a database. `networks list` shows the namespace's networks, and `namespaces service-options --network <network>` the services already on one |
 | `env_reference` | The runtime's own documentation of its variables |
 | `models` | The tiers this runtime can use, per model, smallest first |
 
@@ -86,7 +86,9 @@ runtime upgrades.
 ["services", "create", "--data", "{\"name\":\"hello\",\"type\":\"web\",\"runtime\":\"<runtime id>\",\"tier\":\"<tier id>\",\"repo_url\":\"https://github.com/acme/hello.git\",\"ref\":\"main\",\"entrypoint\":\"node server.js\",\"port\":3000,\"desired_state\":\"running\"}"]
 ```
 
-`services create` fills in the namespace. Change an existing service with
+`services create` fills in the namespace. A new service starts in the
+`desired_state` you set: use `running` unless the user asked for it stopped.
+Change an existing service with
 `services update <service> --data '{...}'`, sending only the fields that change.
 Its runtime can't be among them. Creating a service doesn't build or run it.
 

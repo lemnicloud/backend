@@ -122,7 +122,9 @@ func (cmd command) run(ctx context.Context, args []string, client *Client, flags
 	}
 	// Human output shows related records by name, so ask the API to expand them and keep
 	// only the fields it labels them with.
-	if options.Format == FormatHuman && cmd.Method == http.MethodGet && cmd.Display != nil && len(cmd.Display.Expand) != 0 {
+	// --fields chooses the response's fields, so it replaces this.
+	if options.Format == FormatHuman && cmd.Method == http.MethodGet && cmd.Display != nil && len(cmd.Display.Expand) != 0 &&
+		!(flags.Lookup("fields") != nil && flags.Changed("fields")) {
 		relations := slices.Sorted(maps.Keys(cmd.Display.Expand))
 		fields := []string{"*"}
 		for _, relation := range relations {

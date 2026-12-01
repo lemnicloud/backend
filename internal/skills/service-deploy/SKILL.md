@@ -9,7 +9,22 @@ Run reads with `run_abcli_ro_command` and the deploy with `run_abcli_command`.
 Pass one string per argument, and add `--namespace <slug>` when the key reaches
 several namespaces.
 
-## 1. Deploy
+## 1. Check it is meant to run
+
+`services get <service>` shows its `desired_state` and its current `release`. A deployment builds the release either way, but a service whose
+`desired_state` is `stopped` runs nothing: the deployment succeeds, and its
+last event says "The service is stopped, so no cells were started". When the
+user wants it live, start it first:
+
+```json
+["services", "update", "<service>", "--desired-state", "running"]
+```
+
+Starting a service that already has a `release` runs that release right away,
+without a deployment record: check it with the probe in step 4. If the user
+asked for new code, or the service has no release yet, deploy as below.
+
+## 2. Deploy
 
 Run `services deploy <service>`, adding `--ref <branch, tag, or commit>` to
 deploy something other than the configured ref. It returns a deployment
@@ -19,14 +34,16 @@ Changing a running service's environment variables or tier already starts a
 deployment. Find it with `deployments list` and follow it instead of starting
 another.
 
-## 2. Follow it
+## 3. Follow it
 
 Poll `deployments get <deployment>` until `status` is `succeeded` or `failed`.
 It moves through `pending`, `checking_out`, and `rolling_out`, and its `events`
 say what is happening. Wait several seconds between polls; a build can take
-minutes. Don't report success from the deploy request alone.
+minutes. Don't report success from the deploy request alone. Read the last
+event before reporting: "succeeded" with "no cells were started" means the
+service is stopped, not running.
 
-## 3. Check that it answers
+## 4. Check that it answers
 
 For a `web` service, a succeeded deployment means its cells started, not that
 the app serves requests. Run `services probe <service>`, adding
@@ -46,7 +63,7 @@ of the body.
 
 Probes are limited per service, so probe once, then again only after a change.
 
-## 4. When it fails
+## 5. When it fails
 
 Also look when it stays in `checking_out` for long.
 
@@ -64,7 +81,7 @@ Also look when it stays in `checking_out` for long.
 
 Don't delete or recreate the service to fix a deployment.
 
-## 5. Report
+## 6. Report
 
 Tell the user the outcome, the release version, and for a `web` service its
 URL, the probe's `url` without the path, and what the probe returned.

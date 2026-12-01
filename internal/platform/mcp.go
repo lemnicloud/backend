@@ -166,7 +166,8 @@ func addSkillTool(server *mcp.Server) error {
 	schema, err := json.Marshal(map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"name": map[string]any{"type": "string", "enum": names, "description": "The skill to load."},
+			// No enum: a client that cached this tool's schema can still load skills added later.
+			"name": map[string]any{"type": "string", "description": "The skill to load, one of: " + strings.Join(names, ", ") + "."},
 		},
 		"required": []string{"name"},
 	})

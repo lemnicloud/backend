@@ -201,6 +201,7 @@ paths:
         - $ref: '#/components/parameters/PerPage'
         - $ref: '#/components/parameters/SkipTotal'
         - $ref: '#/components/parameters/Namespace'
+        - $ref: '#/components/parameters/Fields'
       responses:
         "200":
           description: Namespace page.
@@ -1695,9 +1696,38 @@ paths:
       operationId: listServiceOptions
       x-cli: namespaces service-options
       x-access-level: write
-      summary: List service choices
-      description: "Lists what can be chosen when creating or changing a service, such as runtimes, tiers, networks, and secrets."
+      summary: List services on a private network
+      description: >-
+        Lists the web and private services on one private network in the namespace, with
+        the internal endpoint each answers on, such as db.backend.internal:5432. Service
+        operation forms use it to choose another service, such as a database. network is
+        required; networks list shows the namespace's networks. Returns up to 50 services
+        per page, with has_more when there are more. To list services in general, use
+        services list.
       tags: [Namespace resources]
+      parameters:
+        - name: network
+          in: query
+          required: true
+          description: ID of a private network in the namespace.
+          schema: { type: string }
+        - name: runtime
+          in: query
+          description: Only services on this runtime, by slug.
+          schema: { type: string }
+        - name: search
+          in: query
+          description: Only services whose name contains this text, up to 100 characters.
+          schema: { type: string }
+        - name: exclude
+          in: query
+          description: A service ID to leave out, such as the one being configured.
+          schema: { type: string }
+        - name: selected
+          in: query
+          description: An endpoint to resolve even when it is outside this page or search.
+          schema: { type: string }
+        - $ref: '#/components/parameters/Page'
       responses:
         "200": *json
         "401": *unauthorized
@@ -2051,6 +2081,13 @@ components:
       in: query
       description: Skip counting matching records. Both totalItems and totalPages are then -1.
       schema: { type: boolean, default: false }
+    Fields:
+      name: fields
+      in: query
+      description: >-
+        Comma-separated fields to return for each record, such as id,name,desired_state.
+        Omit to return every field.
+      schema: { type: string }
     Namespace:
       name: namespace
       in: query
