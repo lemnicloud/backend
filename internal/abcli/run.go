@@ -49,7 +49,7 @@ func usage(format string, args ...any) error {
 }
 
 func Run(ctx context.Context, args []string, client *Client, options Options) (Result, error) {
-	commands, err := loadCatalog()
+	catalog, err := loadCatalog()
 	if err != nil {
 		return Result{}, err
 	}
@@ -57,9 +57,9 @@ func Run(ctx context.Context, args []string, client *Client, options Options) (R
 		args = append(slices.Clone(args[1:]), "--help")
 	}
 	if len(args) < 2 || isHelp(args[1]) || (len(args) == 3 && isHelp(args[2])) {
-		return commands.help(args, options)
+		return catalog.help(args, options)
 	}
-	cmd, ok := commands[strings.Join(args[:2], " ")]
+	cmd, ok := catalog.commands[strings.Join(args[:2], " ")]
 	if !ok {
 		return Result{}, usage("unknown command. Run abcli help to see available commands")
 	}
@@ -350,7 +350,8 @@ func (cmd command) multipartBody(files []string) (io.Reader, string, error) {
 
 func isHelp(arg string) bool { return arg == "--help" || arg == "-h" }
 
-func (commands catalog) help(args []string, options Options) (Result, error) {
+func (catalog catalog) help(args []string, options Options) (Result, error) {
+	commands := catalog.commands
 	var target []string
 	for _, arg := range args {
 		if !isHelp(arg) {

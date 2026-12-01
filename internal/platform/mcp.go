@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -25,7 +26,30 @@ type mcpClientContext struct{}
 
 func bindMCP(se *core.ServeEvent) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "angelbase", Version: "1.0.0"}, &mcp.ServerOptions{
-		Instructions: `Use the abcli tools with an array of arguments. Call run_abcli_ro_command with ["help"] to discover read commands. Use run_abcli_command with ["help"] for all commands. For details, pass a resource, an action, and "--help". Results are JSON; add "--format", "toon" for a compact form, or "yaml" or "human".`,
+		Instructions: `Use discover_abcli_commands before executing an unfamiliar command. Pass an intent, a resource name, or an exact command name as query. An empty query lists resources. For a search result, look up its exact command name for syntax, then follow the tool and access level in the result. Pass one string per argument, without the abcli executable. Replace example IDs and placeholders with values from the current namespace. Structured command output defaults to TOON. Add "--format", "json" for JSON, or choose "yaml" or "human".`,
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "discover_abcli_commands",
+		Description: "Search available angelbase API commands by intent, resource, or operation. Returns command syntax, supported arguments, request schemas, access requirements, and usage examples. Use this tool before executing unfamiliar commands.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"query": {
+					"type": "string",
+					"description": "What you want to accomplish on angelbase."
+				}
+			},
+			"required": ["query"]
+		}`),
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: new(false)},
+	}, func(_ context.Context, _ *mcp.CallToolRequest, input struct {
+		Query string `json:"query"`
+	}) (*mcp.CallToolResult, any, error) {
+		result, err := abcli.DiscoverCommands(input.Query)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(result)}}}, nil, nil
 	})
 	serverTool := func(name, description string, readOnly bool) {
 		mcp.AddTool(server, &mcp.Tool{
@@ -33,13 +57,13 @@ func bindMCP(se *core.ServeEvent) {
 			Description: description,
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, DestructiveHint: new(!readOnly)},
 		}, func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
-			Args []string `json:"args" jsonschema:"abcli arguments without the abcli executable"`
+			Args []string `json:"args" jsonschema:"One string per abcli argument, without the abcli executable. Example: [\"services\", \"list\", \"--per-page\", \"20\"]."`
 		}) (*mcp.CallToolResult, any, error) {
 			client, ok := ctx.Value(mcpClientContext{}).(*abcli.Client)
 			if !ok {
 				return nil, nil, errors.New("MCP API key is required")
 			}
-			result, err := abcli.Run(ctx, input.Args, client, abcli.Options{ReadOnly: readOnly})
+			result, err := abcli.Run(ctx, input.Args, client, abcli.Options{ReadOnly: readOnly, Format: abcli.FormatTOON})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -74,8 +98,8 @@ func bindMCP(se *core.ServeEvent) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 		})
 	}
-	serverTool("run_abcli_command", "Run one documented angelbase API command with the caller's namespace API key. Use inline JSON for --data. Use [\"help\"] to list resources.", false)
-	serverTool("run_abcli_ro_command", "Run one abcli GET command at the Read access level. Use [\"help\"] to list resources.", true)
+	serverTool(abcli.MCPCommandTool, "Execute a documented angelbase API command with the caller's namespace API key. Use this tool for create, update, delete, and other operations unavailable through run_abcli_ro_command. Use discover_abcli_commands to check required arguments, flags, request schemas, and access before running an unfamiliar command. Pass the request body as one inline JSON argument after --data. Prefer run_abcli_ro_command for reads it supports.", false)
+	serverTool(abcli.MCPReadCommandTool, "Retrieve data through the Angelbase CLI. This tool accepts GET commands at the Read access level. Prefer it for reads it supports. Use discover_abcli_commands to find and inspect unfamiliar commands before running them.", true)
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		Stateless:    true,

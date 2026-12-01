@@ -2,11 +2,14 @@ package platform
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"angelcloud/backend/internal/apiformat"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -91,14 +94,17 @@ func TestHostedMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 2 || tools.Tools[0].Name != "run_abcli_command" ||
-		tools.Tools[1].Name != "run_abcli_ro_command" || !tools.Tools[1].Annotations.ReadOnlyHint {
+	const discoveryTool = "discover_abcli_commands"
+	const readTool = "run_abcli_ro_command"
+	const writeTool = "run_abcli_command"
+	if len(tools.Tools) != 3 || tools.Tools[0].Name != discoveryTool || !tools.Tools[0].Annotations.ReadOnlyHint ||
+		tools.Tools[1].Name != writeTool || tools.Tools[2].Name != readTool || !tools.Tools[2].Annotations.ReadOnlyHint {
 		t.Fatalf("unexpected tool catalog: %+v", tools.Tools)
 	}
-	call := func(connection *mcp.ClientSession, tool string, wantError bool, contains string, args ...string) {
+	invoke := func(connection *mcp.ClientSession, tool string, arguments map[string]any, wantError bool) string {
 		t.Helper()
 		result, err := connection.CallTool(ctx, &mcp.CallToolParams{
-			Name: tool, Arguments: map[string]any{"args": args},
+			Name: tool, Arguments: arguments,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -106,22 +112,99 @@ func TestHostedMCP(t *testing.T) {
 		if result.IsError != wantError || len(result.Content) != 1 {
 			t.Fatalf("unexpected tool result: %+v", result)
 		}
-		if text, ok := result.Content[0].(*mcp.TextContent); !ok || !strings.Contains(text.Text, contains) {
-			t.Fatalf("expected %q, got %+v", contains, result.Content[0])
+		text, ok := result.Content[0].(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("expected text, got %+v", result.Content[0])
+		}
+		return text.Text
+	}
+	call := func(connection *mcp.ClientSession, tool string, wantError bool, contains string, args ...string) {
+		t.Helper()
+		if text := invoke(connection, tool, map[string]any{"args": args}, wantError); !strings.Contains(text, contains) {
+			t.Fatalf("expected %q, got %s", contains, text)
 		}
 	}
-	const readTool = "run_abcli_ro_command"
-	const writeTool = "run_abcli_command"
+	invoke(reader, discoveryTool, map[string]any{}, true)
+	invoke(reader, discoveryTool, map[string]any{"query": 1}, true)
+	discover := func(query string, target any) {
+		t.Helper()
+		text := invoke(reader, discoveryTool, map[string]any{"query": query}, false)
+		raw, err := apiformat.Decode([]byte(text), apiformat.TOON)
+		if err != nil {
+			t.Fatalf("decode discovery response: %v\n%s", err, text)
+		}
+		if err := json.Unmarshal(raw, target); err != nil {
+			t.Fatalf("read discovery response: %v\n%s", err, text)
+		}
+	}
+	var resources struct{ Resources []string }
+	discover("", &resources)
+	if len(resources.Resources) == 0 {
+		t.Fatal("empty resource catalog")
+	}
+	var matches struct {
+		Commands []struct{ Command, Tool, Access string }
+	}
+	discover("services", &matches)
+	if len(matches.Commands) == 0 || !strings.HasPrefix(matches.Commands[0].Command, "services ") {
+		t.Fatalf("unexpected resource commands: %+v", matches)
+	}
+	discover("show deployment logs", &matches)
+	if len(matches.Commands) == 0 || len(matches.Commands) > 5 || matches.Commands[0].Command != "services build-log" || matches.Commands[0].Tool != readTool {
+		t.Fatalf("unexpected search results: %+v", matches)
+	}
+	discover("zzzznomatch", &matches)
+	if len(matches.Commands) != 0 {
+		t.Fatalf("expected no matches, got %+v", matches)
+	}
+	var list struct {
+		Command, Tool, Access, Syntax string
+		ExampleArgs                   []string `json:"example_args"`
+	}
+	discover(" SERVICES   LIST ", &list)
+	if list.Command != "services list" || list.Tool != readTool || list.Access != "read" || list.Syntax != "abcli services list [flags]" {
+		t.Fatalf("unexpected command details: %+v", list)
+	}
+	var create struct {
+		Tool, Access string
+		ExampleArgs  []string `json:"example_args"`
+		RequestBody  struct {
+			Required bool
+			Schema   map[string]json.RawMessage
+		} `json:"request_body"`
+	}
+	discover("services create", &create)
+	if create.Tool != writeTool || create.Access != "write" || !create.RequestBody.Required ||
+		string(create.RequestBody.Schema["$ref"]) != `"#/$defs/ServiceCreate"` ||
+		!strings.Contains(string(create.RequestBody.Schema["$defs"]), `"AdditionalPorts"`) ||
+		len(create.ExampleArgs) != 4 || create.ExampleArgs[2] != "--data" || !json.Valid([]byte(create.ExampleArgs[3])) {
+		t.Fatalf("unexpected create command details: %+v", create)
+	}
+	type executionDetails struct {
+		Tool, Access, Method string
+		TerminalOnly         bool `json:"terminal_only"`
+	}
+	var details executionDetails
+	discover("operations read", &details)
+	if details.Method != http.MethodPost || details.Tool != writeTool || details.Access != "write" {
+		t.Fatalf("unexpected read operation details: %+v", details)
+	}
+	var upload executionDetails
+	discover("namespaces update", &upload)
+	if !upload.TerminalOnly || upload.Tool != "" {
+		t.Fatalf("expected terminal-only upload: %+v", upload)
+	}
 	call(reader, readTool, false, "services list", "services", "--help")
+	call(reader, list.Tool, false, service.Id, list.ExampleArgs...)
 	call(reader, readTool, false, service.Id, "services", "list", "--per-page", "5")
-	call(reader, readTool, false, namespace, "namespaces", "get")
+	call(reader, readTool, false, "id: "+namespace, "namespaces", "get")
 	call(outsider, readTool, true, "404", "services", "get", service.Id)
 	call(writer, readTool, true, "GET commands", "services", "update", service.Id, "--cell-count", "2")
 	call(writer, readTool, true, "GET commands", "operations", "list", service.Id)
 	call(reader, writeTool, true, "403", "services", "update", service.Id, "--cell-count", "2")
 	call(writer, writeTool, true, "pass --data inline", "services", "update", service.Id, "--data", "@/tmp/mcp-input")
 	call(writer, writeTool, true, "unknown flag", "namespaces", "update", "--file", "avatar=/tmp/mcp-input")
-	call(writer, writeTool, false, `"cell_count":2`, "services", "update", service.Id, "--cell-count", "2")
+	call(writer, writeTool, false, `"cell_count":2`, "services", "update", service.Id, "--cell-count", "2", "--format", "json")
 
 	events, err := app.FindRecordsByFilter("activity_events", "resource_id = {:id}", "", 0, 0, map[string]any{"id": service.Id})
 	if err != nil {

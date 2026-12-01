@@ -35,7 +35,9 @@ type parameter struct {
 	Schema                schema
 }
 
-type mediaType struct{ Schema schema }
+type mediaType struct {
+	Schema, Example json.RawMessage
+}
 
 // display is how human output presents an operation's records: the table columns in
 // order, and the relations to expand into the named field of the related record.
@@ -50,7 +52,10 @@ type operation struct {
 	Display              *display `json:"x-display"`
 	Summary, Description string
 	Parameters           []parameter
-	RequestBody          struct{ Content map[string]mediaType }
+	RequestBody          struct {
+		Required bool
+		Content  map[string]mediaType
+	}
 }
 
 type command struct {
@@ -63,7 +68,10 @@ type command struct {
 	Files        map[string]schema
 }
 
-type catalog map[string]command
+type catalog struct {
+	commands map[string]command
+	schemas  map[string]json.RawMessage
+}
 
 var pathField = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
 
@@ -86,24 +94,32 @@ func kebab(name string) string {
 var loadCatalog = sync.OnceValues(func() (catalog, error) {
 	data, err := api.OpenAPIJSON()
 	if err != nil {
-		return nil, err
+		return catalog{}, err
 	}
 	var spec struct {
 		Paths      map[string]map[string]json.RawMessage
 		Components struct {
 			Parameters map[string]parameter
-			Schemas    map[string]schema
+			Schemas    map[string]json.RawMessage
 		}
 	}
 	if err := json.Unmarshal(data, &spec); err != nil {
-		return nil, err
+		return catalog{}, err
 	}
-	commands := catalog{}
+	schemas := make(map[string]schema, len(spec.Components.Schemas))
+	for name, raw := range spec.Components.Schemas {
+		var definition schema
+		if err := json.Unmarshal(raw, &definition); err != nil {
+			return catalog{}, fmt.Errorf("schema %s: %w", name, err)
+		}
+		schemas[name] = definition
+	}
+	commands := map[string]command{}
 	for path, item := range spec.Paths {
 		var shared []parameter
 		if raw := item["parameters"]; raw != nil {
 			if err := json.Unmarshal(raw, &shared); err != nil {
-				return nil, fmt.Errorf("%s: %w", path, err)
+				return catalog{}, fmt.Errorf("%s: %w", path, err)
 			}
 		}
 		for key, raw := range item {
@@ -115,13 +131,13 @@ var loadCatalog = sync.OnceValues(func() (catalog, error) {
 			}
 			var op operation
 			if err := json.Unmarshal(raw, &op); err != nil {
-				return nil, fmt.Errorf("%s %s: %w", method, path, err)
+				return catalog{}, fmt.Errorf("%s %s: %w", method, path, err)
 			}
 			if op.Name == "" {
 				continue
 			}
 			if _, exists := commands[op.Name]; exists || !strings.HasPrefix(path, "/api/") {
-				return nil, fmt.Errorf("invalid CLI mapping %q for %s %s", op.Name, method, path)
+				return catalog{}, fmt.Errorf("invalid CLI mapping %q for %s %s", op.Name, method, path)
 			}
 			cmd := command{operation: op, Method: method, Path: path, Query: map[string]parameter{}}
 			pathParams := map[string]parameter{}
@@ -131,7 +147,7 @@ var loadCatalog = sync.OnceValues(func() (catalog, error) {
 					var ok bool
 					param, ok = spec.Components.Parameters[ref]
 					if !ok {
-						return nil, fmt.Errorf("%s: unknown parameter %s", op.Name, ref)
+						return catalog{}, fmt.Errorf("%s: unknown parameter %s", op.Name, ref)
 					}
 					param.Ref = ref
 				}
@@ -145,7 +161,7 @@ var loadCatalog = sync.OnceValues(func() (catalog, error) {
 			for _, part := range pathField.FindAllStringSubmatch(path, -1) {
 				param, ok := pathParams[part[1]]
 				if !ok {
-					return nil, fmt.Errorf("%s: missing path parameter %s", op.Name, part[1])
+					return catalog{}, fmt.Errorf("%s: missing path parameter %s", op.Name, part[1])
 				}
 				if param.Ref == "NamespaceId" || path == "/api/collections/namespaces/records/{id}" {
 					param.Ref = "NamespaceId"
@@ -154,15 +170,23 @@ var loadCatalog = sync.OnceValues(func() (catalog, error) {
 			}
 			if body, ok := op.RequestBody.Content["application/json"]; ok {
 				cmd.JSONBody = true
-				cmd.BodyFields = schemaFields(body.Schema, spec.Components.Schemas, map[string]bool{})
+				var definition schema
+				if err := json.Unmarshal(body.Schema, &definition); err != nil {
+					return catalog{}, fmt.Errorf("%s JSON body: %w", op.Name, err)
+				}
+				cmd.BodyFields = schemaFields(definition, schemas, map[string]bool{})
 			}
 			if body, ok := op.RequestBody.Content["multipart/form-data"]; ok {
-				cmd.Files = schemaFields(body.Schema, spec.Components.Schemas, map[string]bool{})
+				var definition schema
+				if err := json.Unmarshal(body.Schema, &definition); err != nil {
+					return catalog{}, fmt.Errorf("%s multipart body: %w", op.Name, err)
+				}
+				cmd.Files = schemaFields(definition, schemas, map[string]bool{})
 			}
 			commands[op.Name] = cmd
 		}
 	}
-	return commands, nil
+	return catalog{commands: commands, schemas: spec.Components.Schemas}, nil
 })
 
 func schemaFields(s schema, components map[string]schema, visiting map[string]bool) map[string]schema {

@@ -163,11 +163,11 @@ func sameJSONText(a, b string) bool {
 
 // Human output names related records instead of showing their IDs, in the declared order.
 func TestHumanResolvesRelations(t *testing.T) {
-	commands, err := loadCatalog()
+	catalog, err := loadCatalog()
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := commands["services list"]
+	list := catalog.commands["services list"]
 	page := `{"page":1,"perPage":30,"totalItems":2,"totalPages":1,"items":[` +
 		`{"collectionId":"c","collectionName":"services","build_cache_generation":1,"cell_count":1,"desired_state":"running","edge_configs":["e1","e2"],"id":"svc000000000001","name":"hello","network":"","ref":"main","runtime":"rt1","tier":"tr1","type":"web","release":"rel1","updated":"2026-11-30 10:00:00.000Z",` +
 		`"expand":{"runtime":{"name":"node22"},"tier":{"name":"ax1"},"release":{"version":3},"edge_configs":[{"name":"default"},{"name":"waf"}]}},` +
@@ -192,7 +192,7 @@ func TestHumanResolvesRelations(t *testing.T) {
 	record := `{"collectionName":"services","build_script":"","edge_configs":["e1","e2"],"id":"svc1","name":"hello","runtime":"rt1","type":"web",` +
 		`"expand":{"runtime":{"name":"node22"},"edge_configs":[{"name":"default"},{"name":"waf"}]}}`
 	out.Reset()
-	result = Result{Body: io.NopCloser(strings.NewReader(record)), ContentType: "application/json", Display: commands["services get"].Display}
+	result = Result{Body: io.NopCloser(strings.NewReader(record)), ContentType: "application/json", Display: catalog.commands["services get"].Display}
 	if err := Render(&out, result, FormatHuman, 200); err != nil {
 		t.Fatal(err)
 	}

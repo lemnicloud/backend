@@ -35,7 +35,7 @@ var terminalResources = map[string]struct{ group, description string }{
 
 // NewTerminalCommand builds Cobra's command tree from the same catalog used by MCP.
 func NewTerminalCommand(version, origin, key string) (*cobra.Command, error) {
-	commands, err := loadCatalog()
+	catalog, err := loadCatalog()
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +71,8 @@ func NewTerminalCommand(version, origin, key string) (*cobra.Command, error) {
 		return usage("%s\nRun %q for help.", err, cmd.CommandPath()+" --help")
 	})
 	resources := map[string]*cobra.Command{}
-	for _, name := range slices.Sorted(maps.Keys(commands)) {
-		spec := commands[name]
+	for _, name := range slices.Sorted(maps.Keys(catalog.commands)) {
+		spec := catalog.commands[name]
 		resource, action, _ := strings.Cut(name, " ")
 		group := resources[resource]
 		if group == nil {

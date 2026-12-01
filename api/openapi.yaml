@@ -156,7 +156,7 @@ paths:
       operationId: mcpRequest
       x-access-level: read
       summary: Send an MCP message
-      description: Streamable HTTP endpoint. The key's access level also applies to the API operation each tool runs.
+      description: Streamable HTTP endpoint. Use `discover_abcli_commands` to find CLI commands and their usage. Structured command output defaults to TOON. Pass `--format` in the execution tool arguments to override it. The key's access level applies to each API operation.
       tags: [Platform]
       requestBody:
         required: true
@@ -875,7 +875,7 @@ paths:
       x-cli: services build-log
       x-access-level: read
       summary: Get a release build log
-      description: Returns the tail of the build log in chronological order. The release must belong to the service.
+      description: Inspect build output for a deployment's release. Returns the tail of the build log in chronological order. The release must belong to the service.
       tags: [Service operations]
       parameters:
         - $ref: '#/components/parameters/ServiceId'
