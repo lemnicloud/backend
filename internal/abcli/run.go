@@ -1,0 +1,356 @@
+package abcli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/spf13/pflag"
+)
+
+var ErrUsage = errors.New("invalid command")
+
+const maxInput = 16 << 20
+
+type Options struct {
+	ReadOnly bool
+	// Stdin also enables local file arguments. Hosted callers leave it nil.
+	Stdin io.Reader
+}
+
+type Result struct {
+	Body        io.ReadCloser
+	ContentType string
+}
+
+func usage(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrUsage, fmt.Sprintf(format, args...))
+}
+
+func Run(ctx context.Context, args []string, client *Client, options Options) (Result, error) {
+	commands, err := loadCatalog()
+	if err != nil {
+		return Result{}, err
+	}
+	if len(args) != 0 && args[0] == "help" {
+		args = append(slices.Clone(args[1:]), "--help")
+	}
+	if len(args) < 2 || isHelp(args[1]) || (len(args) == 3 && isHelp(args[2])) {
+		return commands.help(args, options)
+	}
+	cmd, ok := commands[strings.Join(args[:2], " ")]
+	if !ok {
+		return Result{}, usage("unknown command. Run abcli help to see available commands")
+	}
+	if options.ReadOnly && !cmd.readOnly() {
+		return Result{}, usage("this tool accepts only GET commands at the Read access level")
+	}
+
+	flags := pflag.NewFlagSet(cmd.Name, pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	for name, param := range cmd.Query {
+		addFlag(flags, name, param.Schema.scalar())
+	}
+	for name, field := range cmd.BodyFields {
+		if kind := field.scalar(); kind != "" {
+			addFlag(flags, kebab(name), kind)
+		}
+	}
+	var data string
+	var files []string
+	if cmd.JSONBody {
+		flags.StringVar(&data, "data", "", "")
+	}
+	if len(cmd.Files) != 0 && options.Stdin != nil {
+		flags.StringArrayVar(&files, "file", nil, "")
+	}
+	if err := flags.Parse(args[2:]); err != nil {
+		return Result{}, usage("%s", err)
+	}
+
+	path, err := cmd.expandPath(ctx, client, flags.Args())
+	if err != nil {
+		return Result{}, err
+	}
+	query := url.Values{}
+	for flag, param := range cmd.Query {
+		if flags.Changed(flag) {
+			value, _ := flags.GetString(flag)
+			encoded, err := scalarJSON(param.Schema.scalar(), value)
+			if err != nil {
+				return Result{}, usage("--%s expects %s", flag, param.Schema.scalar())
+			}
+			if param.Schema.scalar() == "boolean" {
+				value = string(encoded)
+			}
+			query.Set(param.Name, value)
+		}
+	}
+	if len(query) != 0 {
+		path += "?" + query.Encode()
+	}
+	body, contentType, err := cmd.body(ctx, client, flags, data, files, options.Stdin)
+	if err != nil {
+		return Result{}, err
+	}
+	res, err := client.request(ctx, cmd.Method, path, contentType, body, options.ReadOnly)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Body: res.Body, ContentType: res.Header.Get("Content-Type")}, nil
+}
+
+func (cmd command) readOnly() bool { return cmd.Method == http.MethodGet && cmd.Level == "read" }
+
+func (cmd command) expandPath(ctx context.Context, client *Client, args []string) (string, error) {
+	var positional []string
+	for _, param := range cmd.PathArgs {
+		if param.Ref != "NamespaceId" {
+			positional = append(positional, param.Name)
+		}
+	}
+	if len(args) != len(positional) {
+		return "", usage("expected %d positional arguments for abcli %s", len(positional), cmd.Name)
+	}
+	path := cmd.Path
+	for _, param := range cmd.PathArgs {
+		var value string
+		if param.Ref == "NamespaceId" {
+			var err error
+			value, err = client.namespaceID(ctx)
+			if err != nil {
+				return "", err
+			}
+		} else {
+			value, args = args[0], args[1:]
+		}
+		if value == "" || value == "." || value == ".." || strings.ContainsAny(value, "/\\") ||
+			strings.ContainsFunc(value, unicode.IsControl) {
+			return "", usage("%s must be a single path segment", param.Name)
+		}
+		path = strings.Replace(path, "{"+param.Name+"}", url.PathEscape(value), 1)
+	}
+	return path, nil
+}
+
+func addFlag(flags *pflag.FlagSet, name, kind string) {
+	flags.String(name, "", "")
+	if kind == "boolean" {
+		flags.Lookup(name).NoOptDefVal = "true"
+	}
+}
+
+func scalarJSON(kind, value string) (json.RawMessage, error) {
+	switch kind {
+	case "boolean":
+		parsed, err := strconv.ParseBool(value)
+		return json.RawMessage(strconv.FormatBool(parsed)), err
+	case "number", "integer":
+		raw := json.RawMessage(value)
+		var number json.Number
+		if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) ||
+			json.Unmarshal(raw, &number) != nil || (kind == "integer" && strings.ContainsAny(value, ".eE")) {
+			return nil, errors.New("invalid number")
+		}
+		return raw, nil
+	default:
+		return json.Marshal(value)
+	}
+}
+
+func (cmd command) body(ctx context.Context, client *Client, flags *pflag.FlagSet, data string, files []string, stdin io.Reader) (io.Reader, string, error) {
+	if len(files) != 0 {
+		return cmd.multipartBody(files)
+	}
+	if len(cmd.Files) != 0 && !cmd.JSONBody {
+		return nil, "", usage("this operation requires a local multipart upload using --file field=path")
+	}
+	if !cmd.JSONBody {
+		return nil, "", nil
+	}
+	raw := []byte("{}")
+	if flags.Changed("data") {
+		var err error
+		raw, err = dataArgument(data, stdin)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	fields := map[string]json.RawMessage{}
+	object := len(bytes.TrimSpace(raw)) != 0 && bytes.TrimSpace(raw)[0] == '{'
+	if object {
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, "", usage("--data must contain valid JSON")
+		}
+	}
+	for name, field := range cmd.BodyFields {
+		flag := kebab(name)
+		if field.scalar() == "" || !flags.Changed(flag) {
+			continue
+		}
+		if !object {
+			return nil, "", usage("body flags require a JSON object in --data")
+		}
+		value, _ := flags.GetString(flag)
+		encoded, err := scalarJSON(field.scalar(), value)
+		if err != nil {
+			return nil, "", usage("--%s expects %s", flag, field.scalar())
+		}
+		fields[name] = encoded
+	}
+	if object {
+		if _, hasNamespace := cmd.BodyFields["namespace"]; hasNamespace && fields["namespace"] == nil {
+			namespace, err := client.namespaceID(ctx)
+			if err != nil {
+				return nil, "", err
+			}
+			fields["namespace"], _ = json.Marshal(namespace)
+		}
+		raw, _ = json.Marshal(fields)
+	}
+	return bytes.NewReader(raw), "application/json", nil
+}
+
+func dataArgument(data string, stdin io.Reader) ([]byte, error) {
+	raw := []byte(data)
+	if data == "-" || strings.HasPrefix(data, "@") {
+		if stdin == nil {
+			return nil, usage("use inline JSON for --data with hosted MCP")
+		}
+		source := stdin
+		if data != "-" {
+			file, err := os.Open(strings.TrimPrefix(data, "@"))
+			if err != nil {
+				return nil, usage("could not open the --data file")
+			}
+			defer file.Close()
+			source = file
+		}
+		var err error
+		raw, err = io.ReadAll(io.LimitReader(source, maxInput+1))
+		if err != nil {
+			return nil, usage("could not read --data")
+		}
+	}
+	if len(raw) > maxInput || !json.Valid(raw) {
+		return nil, usage("--data must contain valid JSON of at most 16 MiB")
+	}
+	return raw, nil
+}
+
+func (cmd command) multipartBody(files []string) (io.Reader, string, error) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	seen := map[string]bool{}
+	for _, arg := range files {
+		field, filename, ok := strings.Cut(arg, "=")
+		if !ok || cmd.Files[field].Format != "binary" || filename == "" || seen[field] {
+			return nil, "", usage("--file expects a documented file field followed by =path")
+		}
+		seen[field] = true
+		file, err := os.Open(filename)
+		if err != nil {
+			return nil, "", usage("could not open the upload file")
+		}
+		part, err := writer.CreateFormFile(field, filepath.Base(filename))
+		if err == nil {
+			_, err = io.Copy(part, io.LimitReader(file, max(0, maxInput-int64(body.Len())+1)))
+		}
+		file.Close()
+		if err != nil || body.Len() > maxInput {
+			return nil, "", usage("could not read the upload or it exceeds 16 MiB")
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, "", err
+	}
+	return &body, writer.FormDataContentType(), nil
+}
+
+func isHelp(arg string) bool { return arg == "--help" || arg == "-h" }
+
+func (commands catalog) help(args []string, options Options) (Result, error) {
+	var target []string
+	for _, arg := range args {
+		if !isHelp(arg) {
+			target = append(target, arg)
+		}
+	}
+	var out strings.Builder
+	if len(target) == 2 {
+		cmd, ok := commands[strings.Join(target, " ")]
+		if !ok || options.ReadOnly && !cmd.readOnly() {
+			return Result{}, usage("unknown or unavailable command")
+		}
+		fmt.Fprintf(&out, "abcli %s", cmd.Name)
+		for _, param := range cmd.PathArgs {
+			if param.Ref != "NamespaceId" {
+				fmt.Fprintf(&out, " <%s>", param.Name)
+			}
+		}
+		fmt.Fprintf(&out, "\n\n%s\n%s\nAccess: %s (%s %s)\n", cmd.Summary, cmd.Description, cmd.Level, cmd.Method, cmd.Path)
+		for _, flag := range slices.Sorted(maps.Keys(cmd.Query)) {
+			param := cmd.Query[flag]
+			fmt.Fprintf(&out, "  --%s <%s>  %s\n", flag, param.Schema.scalar(), param.Description)
+		}
+		if cmd.JSONBody {
+			fmt.Fprintln(&out, "  --data <json>  JSON request body. Body flags override individual fields.")
+		}
+		for _, name := range slices.Sorted(maps.Keys(cmd.BodyFields)) {
+			field := cmd.BodyFields[name]
+			if kind := field.scalar(); kind != "" {
+				fmt.Fprintf(&out, "  --%s <%s>  %s\n", kebab(name), kind, field.Description)
+			} else {
+				fmt.Fprintf(&out, "  %s via --data  %s\n", name, field.Description)
+			}
+		}
+		if options.Stdin != nil {
+			for _, name := range slices.Sorted(maps.Keys(cmd.Files)) {
+				fmt.Fprintf(&out, "  --file %s=path  %s\n", name, cmd.Files[name].Description)
+			}
+		} else if len(cmd.Files) != 0 {
+			fmt.Fprintln(&out, "  Multipart uploads are available in the terminal CLI.")
+		}
+	} else {
+		resource := ""
+		if len(target) == 1 {
+			resource = target[0]
+		}
+		fmt.Fprintln(&out, "Usage: abcli <resource> <action> [arguments] [flags]")
+		fmt.Fprintln(&out, "Use abcli <resource> <action> --help for command details.")
+		var previous string
+		for _, name := range slices.Sorted(maps.Keys(commands)) {
+			cmd := commands[name]
+			group, action, _ := strings.Cut(name, " ")
+			if options.ReadOnly && !cmd.readOnly() || resource != "" && resource != group {
+				continue
+			}
+			if resource != "" {
+				fmt.Fprintf(&out, "  %s %s  %s\n", group, action, cmd.Summary)
+			} else if group != previous {
+				fmt.Fprintf(&out, "  %s\n", group)
+				previous = group
+			}
+			if resource != "" {
+				previous = group
+			}
+		}
+		if resource != "" && previous == "" {
+			return Result{}, usage("unknown or unavailable resource")
+		}
+	}
+	return Result{Body: io.NopCloser(strings.NewReader(out.String())), ContentType: "text/plain; charset=utf-8"}, nil
+}

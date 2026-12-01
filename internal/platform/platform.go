@@ -131,6 +131,7 @@ func Register(app core.App) *Platform {
 		p.bindWebhookRoutes(se)
 		p.bindCaptcha(se)
 		p.bindAPIKeys(se)
+		bindMCP(se)
 		r := newRoutes(se)
 		svc, ns := servicePath("id"), namespacePath("id")
 		r.GET("/api/services/{id}/traffic-configs", p.serviceTrafficConfigs, readAccess(svc))

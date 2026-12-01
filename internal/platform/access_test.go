@@ -161,7 +161,7 @@ func TestAPIReferenceMatchesRouteLevels(t *testing.T) {
 	checkCLINames(t, documented, cliNames)
 }
 
-// Every documented operation is an abcli command: "<resource> <action>" in kebab case,
+// Every documented resource operation is an abcli command: "<resource> <action>" in kebab case,
 // unique, and record operations use the collection's name with the standard verbs.
 func checkCLINames(t *testing.T, documented, cliNames map[string]string) {
 	t.Helper()
@@ -169,6 +169,13 @@ func checkCLINames(t *testing.T, documented, cliNames map[string]string) {
 	recordOp := regexp.MustCompile(`^(GET|POST|PATCH|DELETE) /api/collections/([a-z_]+)/records(/\{id\})?$`)
 	seen := map[string]string{}
 	for op := range documented {
+		// MCP is a transport for these commands and cannot invoke itself.
+		if op == "GET "+mcpPath || op == "POST "+mcpPath {
+			if _, ok := cliNames[op]; ok {
+				t.Errorf("%s must not declare a CLI command", op)
+			}
+			continue
+		}
 		name, ok := cliNames[op]
 		if !ok {
 			t.Errorf("%s has no x-cli command name", op)

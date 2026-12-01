@@ -14,7 +14,7 @@ collection to `collectionPolicies` or `keyClosedCollections` in
 users with `principalUserID`, never `e.Auth.Id`, because the request's auth
 record can be a namespace API key. Document key-accessible routes in the API
 reference, `api/openapi.yaml`, with `x-access-level` and `x-cli`, and run
-`make api-lint`. `access_test.go` enforces all of this.
+`make api-lint`. The MCP transport itself declares access but has no `x-cli`. `access_test.go` enforces all of this.
 
 ## Namespace activity
 

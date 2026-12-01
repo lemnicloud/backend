@@ -260,6 +260,9 @@ func authenticateAPIKey(e *core.RequestEvent) error {
 	if err := authorizeKeyRoute(e, key); err != nil {
 		return err
 	}
+	if e.Request.Pattern == "POST "+mcpPath || e.Request.Pattern == "GET "+mcpPath {
+		e.Set(mcpAPIKey, token)
+	}
 	touchAPIKey(e.App, key)
 	return e.Next()
 }

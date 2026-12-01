@@ -7,7 +7,7 @@ APP    ?= /data/srv/apps/angelcloud-backend.service
 BIN    := angelcloud-backend
 TMP    := /tmp/angelcloud-backend-deploy
 
-.PHONY: all deploy proto proto-check api-lint
+.PHONY: all deploy proto proto-check api-lint abcli
 
 # Pinned beside go.mod. proto-check regenerates and fails if the committed files differ.
 PROTOC_GEN_GO := google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
@@ -29,6 +29,19 @@ api-lint:
 
 all:
 	GOOS=$(GOOS) GOARCH=$(GOARCH) CGO_ENABLED=0 go build -o $(BIN) .
+
+# Build versioned abcli binaries with the same embedded spec as the backend.
+abcli:
+	mkdir -p dist/abcli
+	@set -e; version=$$(git describe --tags --always --dirty); \
+	for os in darwin linux windows freebsd; do \
+		for arch in amd64 arm64; do \
+			name=abcli-$$os-$$arch; \
+			if [ "$$os" = windows ]; then name=$$name.exe; fi; \
+			GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$$version" -o "dist/abcli/$$name" ./cmd/abcli; \
+		done; \
+	done
+	cd dist/abcli && shasum -a 256 abcli-* > SHA256SUMS
 
 deploy: all
 	ssh $(HOST) 'rm -rf $(TMP) && mkdir -m 0700 $(TMP)'
