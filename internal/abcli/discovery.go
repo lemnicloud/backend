@@ -32,6 +32,9 @@ type commandMatch struct {
 type searchEntry struct {
 	match commandMatch
 	terms map[string]int
+	// resource and action hold the search terms of the command's two name parts, such as
+	// [service] and [list] for "services list".
+	resource, action []string
 }
 
 type discoveryIndex struct {
@@ -57,7 +60,9 @@ var loadDiscovery = sync.OnceValues(func() (discoveryIndex, error) {
 				weights[term] = i + 1
 			}
 		}
-		index.entries = append(index.entries, searchEntry{match: match, terms: weights})
+		resourceName, action, _ := strings.Cut(name, " ")
+		index.entries = append(index.entries, searchEntry{match: match, terms: weights,
+			resource: searchTerms(resourceName), action: searchTerms(action)})
 	}
 	return index, nil
 })
@@ -108,11 +113,20 @@ func (index discoveryIndex) search(query string) commandMatches {
 	}
 	type rankedMatch struct {
 		match           commandMatch
+		resource        string
+		named, pair     bool
 		matched, weight int
+	}
+	all := func(words []string) bool {
+		return len(words) != 0 && !slices.ContainsFunc(words, func(word string) bool { return !terms[word] })
 	}
 	var ranked []rankedMatch
 	for _, entry := range index.entries {
-		match := rankedMatch{match: entry.match}
+		resource, _, _ := strings.Cut(entry.match.Command, " ")
+		match := rankedMatch{match: entry.match, resource: resource, named: all(entry.resource)}
+		// A query that names both a command's resource and its action, such as "list
+		// services", asks for that command, however many other words it has.
+		match.pair = match.named && all(entry.action)
 		for term, weight := range entry.terms {
 			if terms[term] {
 				match.matched++
@@ -125,15 +139,38 @@ func (index discoveryIndex) search(query string) commandMatches {
 	}
 	// Entries start in command-name order, so ties have a stable order.
 	slices.SortStableFunc(ranked, func(a, b rankedMatch) int {
-		if a.matched != b.matched {
+		switch {
+		case a.pair != b.pair:
+			if a.pair {
+				return -1
+			}
+			return 1
+		case a.matched != b.matched:
 			return b.matched - a.matched
 		}
 		return b.weight - a.weight
 	})
-	count := min(len(ranked), searchLimit)
+	// A query may ask about several resources. Keep the best command of each resource it
+	// names, then fill the remaining places in rank order.
+	chosen := make([]bool, len(ranked))
+	count, seen := 0, map[string]bool{}
+	for i, match := range ranked {
+		if count < searchLimit && match.named && !seen[match.resource] {
+			chosen[i], seen[match.resource] = true, true
+			count++
+		}
+	}
+	for i := range ranked {
+		if count < searchLimit && !chosen[i] {
+			chosen[i] = true
+			count++
+		}
+	}
 	commands := make([]commandMatch, 0, count)
-	for _, match := range ranked[:count] {
-		commands = append(commands, match.match)
+	for i, match := range ranked {
+		if chosen[i] {
+			commands = append(commands, match.match)
+		}
 	}
 	if len(commands) == 0 {
 		return commandMatches{commands, "No matching commands. Use an empty query to browse resources."}
