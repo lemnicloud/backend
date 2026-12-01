@@ -353,3 +353,25 @@ func TestVolumeCreateNeedsCredits(t *testing.T) {
 		t.Fatalf("a balance above zero was refused: %d %s", res.status, res.body)
 	}
 }
+
+// charge_credits is an operator switch: superusers see it, members' responses don't.
+func TestChargeCreditsHidden(t *testing.T) {
+	app := newApp(t)
+	user, err := newUser(t, app, "hidden-switch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := app.FindFirstRecordByData("namespaces", "personal_for", user.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/collections/namespaces/records/" + ns.Id
+	member := string(activityCall(t, app, userToken(t, app, "hidden-switch"), "GET", path, "", 200))
+	if strings.Contains(member, "charge_credits") {
+		t.Fatalf("a member saw charge_credits: %s", member)
+	}
+	operator := string(activityCall(t, app, superuserToken(t, app), "GET", path, "", 200))
+	if !strings.Contains(operator, `"charge_credits":false`) {
+		t.Fatalf("a superuser didn't see charge_credits: %s", operator)
+	}
+}
