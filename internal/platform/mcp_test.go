@@ -98,7 +98,8 @@ func TestHostedMCP(t *testing.T) {
 	const readTool = "run_abcli_ro_command"
 	const writeTool = "run_abcli_command"
 	if len(tools.Tools) != 3 || tools.Tools[0].Name != discoveryTool || !tools.Tools[0].Annotations.ReadOnlyHint ||
-		tools.Tools[1].Name != writeTool || tools.Tools[2].Name != readTool || !tools.Tools[2].Annotations.ReadOnlyHint {
+		tools.Tools[1].Name != writeTool || tools.Tools[1].Annotations.ReadOnlyHint ||
+		tools.Tools[2].Name != readTool || !tools.Tools[2].Annotations.ReadOnlyHint {
 		t.Fatalf("unexpected tool catalog: %+v", tools.Tools)
 	}
 	invoke := func(connection *mcp.ClientSession, tool string, arguments map[string]any, wantError bool) string {

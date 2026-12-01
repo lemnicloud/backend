@@ -14,6 +14,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -133,6 +134,9 @@ func TestOAuthMCPClient(t *testing.T) {
 			request, err := url.Parse(args.URL)
 			if err != nil {
 				return nil, err
+			}
+			if scopes := strings.Fields(request.Query().Get("scope")); !slices.Equal(scopes, oauthScopes) {
+				t.Fatalf("MCP discovery requested scopes %v, want %v", scopes, oauthScopes)
 			}
 			wrongPort := *request
 			params := wrongPort.Query()

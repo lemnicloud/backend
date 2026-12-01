@@ -108,9 +108,13 @@ func approveOAuthKey(app core.App, user, client, connection *core.Record, decisi
 func (p *Platform) bindOAuthResources(se *core.ServeEvent) {
 	r := newRoutes(se)
 	for _, resource := range []string{"mcp", "api"} {
+		scopes := oauthScopes
+		if resource == "api" {
+			scopes = oauthScopes[:1]
+		}
 		metadata := mcpauth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
 			Resource: p.oauthIssuer + "/" + resource, AuthorizationServers: []string{p.oauthIssuer},
-			ScopesSupported: oauthScopes[:1], BearerMethodsSupported: []string{"header"},
+			ScopesSupported: scopes, BearerMethodsSupported: []string{"header"},
 		})
 		r.GET(oauthResourceMetadata+"/"+resource, func(e *core.RequestEvent) error {
 			metadata.ServeHTTP(e.Response, e.Request)
@@ -124,7 +128,11 @@ func (p *Platform) bindOAuthResources(se *core.ServeEvent) {
 }
 
 func (p *Platform) oauthChallenge(e *core.RequestEvent, resource, failure string) {
-	challenge := "Bearer resource_metadata=\"" + p.oauthIssuer + oauthResourceMetadata + "/" + resource + "\", scope=\"namespaces:read\""
+	challenge := "Bearer resource_metadata=\"" + p.oauthIssuer + oauthResourceMetadata + "/" + resource + "\""
+	// MCP clients prefer a challenge's scope to the scopes listed in metadata.
+	if resource == "api" {
+		challenge += ", scope=\"namespaces:read\""
+	}
 	if failure != "" {
 		challenge += ", error=\"" + failure + "\""
 	}
