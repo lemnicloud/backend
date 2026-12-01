@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"angelcloud/backend/internal/apiformat"
+	"angelcloud/backend/internal/skills"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -104,10 +105,22 @@ func TestHostedMCP(t *testing.T) {
 	const discoveryTool = "discover_abcli_commands"
 	const readTool = "run_abcli_ro_command"
 	const writeTool = "run_abcli_command"
-	if len(tools.Tools) != 3 || tools.Tools[0].Name != discoveryTool || !tools.Tools[0].Annotations.ReadOnlyHint ||
-		tools.Tools[1].Name != writeTool || tools.Tools[1].Annotations.ReadOnlyHint ||
-		tools.Tools[2].Name != readTool || !tools.Tools[2].Annotations.ReadOnlyHint {
+	const skillTool = "load_skill"
+	if len(tools.Tools) != 4 || tools.Tools[0].Name != discoveryTool || !tools.Tools[0].Annotations.ReadOnlyHint ||
+		tools.Tools[1].Name != skillTool || !tools.Tools[1].Annotations.ReadOnlyHint ||
+		tools.Tools[2].Name != writeTool || tools.Tools[2].Annotations.ReadOnlyHint ||
+		tools.Tools[3].Name != readTool || !tools.Tools[3].Annotations.ReadOnlyHint {
 		t.Fatalf("unexpected tool catalog: %+v", tools.Tools)
+	}
+	// load_skill lists every skill with its description, so agents need no listing call.
+	allSkills, err := skills.All()
+	if err != nil || len(allSkills) < 2 {
+		t.Fatalf("skills: %v", err)
+	}
+	for _, skill := range allSkills {
+		if !strings.Contains(tools.Tools[1].Description, "- "+skill.Name+": "+skill.Description) {
+			t.Fatalf("load_skill description omits %s: %s", skill.Name, tools.Tools[1].Description)
+		}
 	}
 	invoke := func(connection *mcp.ClientSession, tool string, arguments map[string]any, wantError bool) string {
 		t.Helper()
@@ -132,6 +145,14 @@ func TestHostedMCP(t *testing.T) {
 			t.Fatalf("expected %q, got %s", contains, text)
 		}
 	}
+	if text := invoke(reader, skillTool, map[string]any{"name": "service-deploy"}, false); !strings.Contains(text, "# Deploy a service") {
+		t.Fatalf("load_skill returned %q", text)
+	}
+	// Any credential may read skills, including another namespace's key.
+	if text := invoke(outsider, skillTool, map[string]any{"name": "service-source-edit"}, false); !strings.HasPrefix(text, "---\nname: service-source-edit\n") {
+		t.Fatalf("load_skill returned %q", text)
+	}
+	invoke(reader, skillTool, map[string]any{"name": "missing"}, true)
 	invoke(reader, discoveryTool, map[string]any{}, true)
 	invoke(reader, discoveryTool, map[string]any{"query": 1}, true)
 	discover := func(query string, target any) {

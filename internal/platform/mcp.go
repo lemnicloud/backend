@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"angelcloud/backend/internal/abcli"
+	"angelcloud/backend/internal/skills"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -34,7 +35,7 @@ func (p *Platform) bindMCP(se *core.ServeEvent) {
 			{Source: p.oauthIssuer + "/favicon.svg", MIMEType: "image/svg+xml", Sizes: []string{"any"}},
 		},
 	}, &mcp.ServerOptions{
-		Instructions: `Use discover_abcli_commands before executing an unfamiliar command. Pass an intent, a resource name, or an exact command name as query. An empty query lists resources. For a search result, look up its exact command name for syntax, then follow the tool and access level in the result. Pass one string per argument, without the abcli executable. If the API key reaches several namespaces, add "--namespace" and a namespace slug or ID; "namespaces list" shows them. Replace example IDs and placeholders with values from the current namespace. Structured command output defaults to TOON. Add "--format", "json" for JSON, or choose "yaml" or "human".`,
+		Instructions: `When a task matches a skill listed in load_skill, load that skill first and follow it. Use discover_abcli_commands before executing an unfamiliar command. Pass an intent, a resource name, or an exact command name as query. An empty query lists resources. For a search result, look up its exact command name for syntax, then follow the tool and access level in the result. Pass one string per argument, without the abcli executable. If the API key reaches several namespaces, add "--namespace" and a namespace slug or ID; "namespaces list" shows them. Replace example IDs and placeholders with values from the current namespace. Structured command output defaults to TOON. Add "--format", "json" for JSON, or choose "yaml" or "human".`,
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "discover_abcli_commands",
@@ -59,6 +60,9 @@ func (p *Platform) bindMCP(se *core.ServeEvent) {
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(result)}}}, nil, nil
 	})
+	if err := addSkillTool(server); err != nil {
+		se.App.Logger().Error("MCP skills are unavailable", "error", err)
+	}
 	serverTool := func(name, description string, readOnly bool) {
 		mcp.AddTool(server, &mcp.Tool{
 			Name:        name,
@@ -143,4 +147,45 @@ func (p *Platform) bindMCP(se *core.ServeEvent) {
 	r := newRoutes(se)
 	r.GET(mcpPath, serve, globalRead())
 	r.POST(mcpPath, serve, globalRead())
+}
+
+// addSkillTool registers load_skill. Its description lists every skill with its description,
+// so an agent sees which skills exist without another call.
+func addSkillTool(server *mcp.Server) error {
+	all, err := skills.All()
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(all))
+	var description strings.Builder
+	description.WriteString("Load an Angelbase skill: step-by-step instructions for a task, with the commands to run and the mistakes to avoid. When the user's request matches a skill below, load it before starting and follow it.\n\nSkills:")
+	for _, skill := range all {
+		names = append(names, skill.Name)
+		description.WriteString("\n- " + skill.Name + ": " + skill.Description)
+	}
+	schema, err := json.Marshal(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"name": map[string]any{"type": "string", "enum": names, "description": "The skill to load."},
+		},
+		"required": []string{"name"},
+	})
+	if err != nil {
+		return err
+	}
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "load_skill",
+		Description: description.String(),
+		InputSchema: json.RawMessage(schema),
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: new(false)},
+	}, func(_ context.Context, _ *mcp.CallToolRequest, input struct {
+		Name string `json:"name"`
+	}) (*mcp.CallToolResult, any, error) {
+		skill, err := skills.Load(input.Name)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: skill.Content}}}, nil, nil
+	})
+	return nil
 }

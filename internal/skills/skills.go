@@ -1,0 +1,102 @@
+// Package skills holds the agent skills hosted MCP serves through load_skill. Each skill is a
+// directory with a SKILL.md in the Agent Skills format: front matter with a name and a
+// description, then Markdown instructions. They ship in the backend binary, so they change in
+// the same commit as the API they describe.
+package skills
+
+import (
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+)
+
+//go:embed */SKILL.md
+var files embed.FS
+
+// Skill is one skill: its name, when to use it, and its full SKILL.md.
+type Skill struct {
+	Name        string
+	Description string
+	Content     string
+}
+
+var namePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// All returns every skill, sorted by name. It fails if a skill is malformed; tests keep
+// that from shipping.
+var All = sync.OnceValues(func() ([]Skill, error) {
+	dirs, err := fs.ReadDir(files, ".")
+	if err != nil {
+		return nil, err
+	}
+	var out []Skill
+	for _, dir := range dirs {
+		raw, err := fs.ReadFile(files, dir.Name()+"/SKILL.md")
+		if err != nil {
+			return nil, err
+		}
+		skill, err := parse(string(raw))
+		if err != nil {
+			return nil, fmt.Errorf("skill %s: %w", dir.Name(), err)
+		}
+		if skill.Name != dir.Name() {
+			return nil, fmt.Errorf("skill %s: name %q must match its directory", dir.Name(), skill.Name)
+		}
+		out = append(out, skill)
+	}
+	slices.SortFunc(out, func(a, b Skill) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+})
+
+// Load returns the named skill.
+func Load(name string) (Skill, error) {
+	all, err := All()
+	if err != nil {
+		return Skill{}, err
+	}
+	for _, skill := range all {
+		if skill.Name == name {
+			return skill, nil
+		}
+	}
+	return Skill{}, fmt.Errorf("unknown skill %q", name)
+}
+
+// parse reads the front matter: a --- block of "key: value" lines with name and description.
+func parse(raw string) (Skill, error) {
+	rest, ok := strings.CutPrefix(raw, "---\n")
+	if !ok {
+		return Skill{}, errors.New("SKILL.md must start with --- front matter")
+	}
+	header, body, ok := strings.Cut(rest, "\n---\n")
+	if !ok {
+		return Skill{}, errors.New("front matter has no closing ---")
+	}
+	skill := Skill{Content: raw}
+	for _, line := range strings.Split(header, "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			return Skill{}, fmt.Errorf("front matter line %q is not key: value", line)
+		}
+		switch strings.TrimSpace(key) {
+		case "name":
+			skill.Name = strings.TrimSpace(value)
+		case "description":
+			skill.Description = strings.TrimSpace(value)
+		}
+	}
+	switch {
+	case len(skill.Name) > 64 || !namePattern.MatchString(skill.Name):
+		return Skill{}, errors.New("name must be lowercase letters, digits, and single hyphens, at most 64 characters")
+	case skill.Description == "" || len(skill.Description) > 1024:
+		return Skill{}, errors.New("description must be 1 to 1024 characters")
+	case strings.TrimSpace(body) == "":
+		return Skill{}, errors.New("SKILL.md has no instructions")
+	}
+	return skill, nil
+}
