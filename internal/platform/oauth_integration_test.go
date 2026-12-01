@@ -135,8 +135,12 @@ func TestOAuthMCPClient(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			if scopes := strings.Fields(request.Query().Get("scope")); !slices.Equal(scopes, oauthScopes) {
-				t.Fatalf("MCP discovery requested scopes %v, want %v", scopes, oauthScopes)
+			// The SDK merges scopes through a map, so their order varies.
+			scopes, want := strings.Fields(request.Query().Get("scope")), slices.Clone(oauthScopes)
+			slices.Sort(scopes)
+			slices.Sort(want)
+			if !slices.Equal(scopes, want) {
+				t.Fatalf("MCP discovery requested scopes %v, want %v", scopes, want)
 			}
 			wrongPort := *request
 			params := wrongPort.Query()
