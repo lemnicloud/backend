@@ -31,6 +31,11 @@ or `go build ./cmd/abcli` for your current platform. Use `abcli help` to
 browse commands, `abcli services list --help` for command flags, and
 `abcli completion --help` for shell setup.
 
+Run `make deploy-cli` from a clean checkout to publish the latest CLI binaries
+and installer independently of the backend service. Import
+[`deploy/cli/Caddyfile`](deploy/cli/Caddyfile) inside the Angelbase Caddy site
+block once to serve `/cli/*`.
+
 ## Deploy with Ansible
 
 On a host managed with per-service playbooks under `/data/srv/apps`, use [`deploy/angelcloud-backend.service/`](deploy/angelcloud-backend.service/ansible.yaml): copy the folder there, add the binary to `bin/` and the console build to `www/console/`, and run its `ansible.yaml`. It installs the `angelcloud_backend` service (port 3000 on all interfaces; keep it closed to the outside in pf), with data in `data/pb/` and logs in `/data/log/angelcloud/`. A new binary restarts the service, which runs migrations. Create the operator account once by hand:

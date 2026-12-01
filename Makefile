@@ -7,7 +7,7 @@ APP    ?= /data/srv/apps/angelcloud-backend.service
 BIN    := angelcloud-backend
 TMP    := /tmp/angelcloud-backend-deploy
 
-.PHONY: all deploy proto proto-check api-lint cli abcli
+.PHONY: all deploy proto proto-check api-lint cli abcli deploy-cli
 
 # Pinned beside go.mod. proto-check regenerates and fails if the committed files differ.
 PROTOC_GEN_GO := google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
@@ -42,8 +42,12 @@ abcli:
 			if [ "$$os" = windows ]; then name=$$name.exe; fi; \
 			GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$$version" -o "dist/abcli/$$name" ./cmd/abcli; \
 		done; \
-	done
+	done; \
+	printf '%s\n' "$$version" > dist/abcli/version.txt
 	cd dist/abcli && shasum -a 256 abcli-* > SHA256SUMS
+
+deploy-cli: cli
+	sh deploy/cli/deploy.sh "$(HOST)" "$(APP)"
 
 deploy: all
 	ssh $(HOST) 'rm -rf $(TMP) && mkdir -m 0700 $(TMP)'

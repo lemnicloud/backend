@@ -1,0 +1,7 @@
+# Import inside the Angelbase site block, alongside the /docs handler.
+handle_path /cli/* {
+    root * /data/srv/apps/angelcloud-backend.service/www/cli
+    header /install.sh Content-Type "text/plain; charset=utf-8"
+    header Cache-Control "no-cache"
+    file_server
+}
