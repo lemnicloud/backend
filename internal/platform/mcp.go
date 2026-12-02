@@ -15,11 +15,14 @@ import (
 	"angelcloud/backend/internal/abcli"
 	"angelcloud/backend/internal/skills"
 
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const mcpPath = "/mcp"
+const mcpDocsPath = "/docs/mcp/"
 const mcpAPIKey = "angelbaseMCPAPIKey"
 const mcpOutputLimit = 64 << 10
 
@@ -122,6 +125,18 @@ func (p *Platform) bindMCP(se *core.ServeEvent) {
 		MaxRequestBodyBytes:          1 << 20,
 		PropagateRequestCancellation: true,
 	})
+	// Run before oauthResource and RequireAuth, so a browser opening /mcp
+	// is sent to the docs instead of a raw 401 JSON body.
+	se.Router.Bind(&hook.Handler[*core.RequestEvent]{
+		Id:       "mcpDocsRedirect",
+		Priority: apis.DefaultLoadAuthTokenMiddlewarePriority - 3,
+		Func: func(e *core.RequestEvent) error {
+			if e.Request.URL.Path == mcpPath && mcpWantsDocs(e.Request) {
+				return e.Redirect(http.StatusFound, mcpDocsPath)
+			}
+			return e.Next()
+		},
+	})
 	serve := func(e *core.RequestEvent) error {
 		if len(e.Request.Header.Values("Origin")) != 0 {
 			return e.ForbiddenError("Browser origins are not supported by this endpoint.", nil)
@@ -189,4 +204,57 @@ func addSkillTool(server *mcp.Server) error {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: skill.Content}}}, nil, nil
 	})
 	return nil
+}
+
+// mcpWantsDocs reports an unauthenticated GET from a browser opening /mcp,
+// as opposed to an MCP client probing the endpoint.
+func mcpWantsDocs(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	if r.Header.Get("Authorization") != "" {
+		return false
+	}
+	if len(r.Header.Values("Origin")) != 0 {
+		return false
+	}
+	if r.Header.Get("Mcp-Session-Id") != "" || r.Header.Get("MCP-Protocol-Version") != "" {
+		return false
+	}
+	return acceptPrefersHTML(r.Header.Get("Accept"))
+}
+
+// acceptPrefersHTML reports that Accept explicitly names HTML and does not
+// also name an MCP response type. A wildcard such as */* does not count.
+func acceptPrefersHTML(header string) bool {
+	if acceptTypeQuality(header, "text/html") == 0 && acceptTypeQuality(header, "application/xhtml+xml") == 0 {
+		return false
+	}
+	return acceptTypeQuality(header, "application/json") == 0 && acceptTypeQuality(header, "text/event-stream") == 0
+}
+
+func acceptTypeQuality(header, typ string) float64 {
+	for _, part := range strings.Split(header, ",") {
+		fields := strings.Split(part, ";")
+		if strings.ToLower(strings.TrimSpace(fields[0])) != typ {
+			continue
+		}
+		q := 1.0
+		for _, param := range fields[1:] {
+			key, value, ok := strings.Cut(strings.TrimSpace(param), "=")
+			if !ok || !strings.EqualFold(key, "q") {
+				continue
+			}
+			parsed, err := strconv.ParseFloat(strings.Trim(value, `"`), 64)
+			if err != nil || parsed < 0 {
+				return 0
+			}
+			if parsed > 1 {
+				parsed = 1
+			}
+			q = parsed
+		}
+		return q
+	}
+	return 0
 }

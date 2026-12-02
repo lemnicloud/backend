@@ -305,3 +305,92 @@ func TestHostedMCP(t *testing.T) {
 	activityCall(t, app, session, http.MethodDelete, "/api/namespaces/"+namespace+"/api-keys/"+read.ID, "", http.StatusNoContent)
 	checkStatus(read.Token, "", http.StatusUnauthorized)
 }
+
+func TestMCPDocsRedirect(t *testing.T) {
+	app := newApp(t)
+	service, _, _ := deployFixture(t, app, 1)
+	session := userToken(t, app, "erin")
+	key := issueKey(t, app, session, service.GetString("namespace"), levelRead)
+
+	router, err := apis.NewRouter(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.OnServe().Trigger(&core.ServeEvent{App: app, Router: router}); err != nil {
+		t.Fatal(err)
+	}
+	mux, err := router.BuildMux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(mux)
+	t.Cleanup(httpServer.Close)
+
+	challenge := `Bearer resource_metadata="` + oauthIssuer + oauthResourceMetadata + `/mcp"`
+	browserAccept := "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;q=b3;q=0.7"
+
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	call := func(t *testing.T, method, accept, authorization string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, httpServer.URL+mcpPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if accept != "" {
+			req.Header.Set("Accept", accept)
+		}
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		return res
+	}
+
+	t.Run("browser Accept redirects to docs", func(t *testing.T) {
+		res := call(t, http.MethodGet, browserAccept, "")
+		if res.StatusCode != http.StatusFound {
+			t.Fatalf("status %d, want %d", res.StatusCode, http.StatusFound)
+		}
+		if loc := res.Header.Get("Location"); loc != mcpDocsPath {
+			t.Fatalf("Location %q, want %q", loc, mcpDocsPath)
+		}
+	})
+
+	t.Run("short HTML Accept redirects to docs", func(t *testing.T) {
+		res := call(t, http.MethodGet, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "")
+		if res.StatusCode != http.StatusFound || res.Header.Get("Location") != mcpDocsPath {
+			t.Fatalf("status %d Location %q", res.StatusCode, res.Header.Get("Location"))
+		}
+	})
+
+	assertUnauthorized := func(t *testing.T, res *http.Response) {
+		t.Helper()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("status %d, want %d", res.StatusCode, http.StatusUnauthorized)
+		}
+		if got := res.Header.Get("WWW-Authenticate"); got != challenge {
+			t.Fatalf("WWW-Authenticate %q, want %q", got, challenge)
+		}
+	}
+
+	for _, accept := range []string{"text/event-stream", "application/json", "application/json, text/event-stream", "*/*", ""} {
+		t.Run("GET Accept "+accept, func(t *testing.T) {
+			assertUnauthorized(t, call(t, http.MethodGet, accept, ""))
+		})
+	}
+
+	t.Run("POST with HTML Accept stays unauthorized", func(t *testing.T) {
+		assertUnauthorized(t, call(t, http.MethodPost, browserAccept, ""))
+	})
+
+	t.Run("authenticated GET does not redirect", func(t *testing.T) {
+		res := call(t, http.MethodGet, browserAccept, "Bearer "+key.Token)
+		if res.StatusCode == http.StatusFound || res.Header.Get("Location") == mcpDocsPath {
+			t.Fatalf("redirected authenticated GET to %q", res.Header.Get("Location"))
+		}
+	})
+}
