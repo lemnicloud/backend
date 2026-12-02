@@ -53,6 +53,7 @@ func TestChargeCredits(t *testing.T) {
 	}
 
 	now := time.Date(2026, 11, 4, 18, 0, 0, 0, time.UTC)
+	setConfig(t, app, monthlyAllowanceKey, 1)
 	if err := chargeCredits(app, now); err != nil {
 		t.Fatal(err)
 	}
@@ -63,14 +64,14 @@ func TestChargeCredits(t *testing.T) {
 	later, _ = app.FindRecordById("namespaces", later.Id)
 	// 0.5 cells times 4 credits per hour. The unknown tier adds nothing.
 	// The namespace due at :15 is left alone.
-	if ns.GetFloat("credits") != 8 || ns.GetString("credits_hour") != "2026-11-04T18" || later.GetFloat("credits") != 10 {
+	if ns.GetFloat("credits") != 9 || ns.GetFloat("allowance_credit") != 0 || ns.GetString("credits_hour") != "2026-11-04T18" || later.GetFloat("credits") != 10 || later.GetFloat("allowance_credit") != 1 {
 		t.Fatalf("credits=%v hour=%s later=%v", ns.GetFloat("credits"), ns.GetString("credits_hour"), later.GetFloat("credits"))
 	}
 	if err := chargeCredits(app, now); err != nil {
 		t.Fatal(err)
 	}
 	ns, _ = app.FindRecordById("namespaces", ns.Id)
-	if ns.GetFloat("credits") != 8 || calls != 1 {
+	if ns.GetFloat("credits") != 9 || ns.GetFloat("allowance_credit") != 0 || calls != 1 {
 		t.Fatalf("charged twice: credits=%v calls=%d", ns.GetFloat("credits"), calls)
 	}
 
@@ -87,7 +88,7 @@ func TestChargeCredits(t *testing.T) {
 	}
 	later, _ = app.FindRecordById("namespaces", later.Id)
 	ns, _ = app.FindRecordById("namespaces", ns.Id)
-	if later.GetFloat("credits") != 8 || later.GetString("credits_hour") != "2026-11-04T18" || ns.GetFloat("credits") != 8 {
+	if later.GetFloat("credits") != 9 || later.GetString("credits_hour") != "2026-11-04T18" || ns.GetFloat("credits") != 9 {
 		t.Fatalf("later=%v hour=%s first=%v", later.GetFloat("credits"), later.GetString("credits_hour"), ns.GetFloat("credits"))
 	}
 	if gotQuery != creditUsageQueryFor([]string{later.Id}) {
@@ -97,15 +98,12 @@ func TestChargeCredits(t *testing.T) {
 
 func TestServiceCreditForecast(t *testing.T) {
 	app := newApp(t)
+	setConfig(t, app, monthlyAllowanceKey, 50000)
 	user, err := newUser(t, app, "erin")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", user.Id)
-	ns.Set("credits", 50000) // 5 credits
-	if err := app.Save(ns); err != nil {
-		t.Fatal(err)
-	}
 	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
 	tier := mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "credits_per_hour": 50000})
 	same := mustCreate(t, app, "tiers", map[string]any{"name": "ax1b", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "credits_per_hour": 50000})
@@ -118,6 +116,7 @@ func TestServiceCreditForecast(t *testing.T) {
 	if _, err := create(t, app, "services", fields("two", tier.Id, 1)); err == nil || !strings.Contains(err.Error(), "at least $0.0001 in your balance") {
 		t.Fatalf("second service: %v", err)
 	}
+	ns.Set("allowance_credit", 0)
 	ns.Set("credits", 1)
 	if err := app.Save(ns); err != nil {
 		t.Fatal(err)
@@ -201,8 +200,11 @@ func TestCreditsStopPaidCells(t *testing.T) {
 		t.Fatal("sweep left a paid cell running")
 	}
 	ns, _ = app.FindRecordById("namespaces", ns.Id)
-	ns.Set("credits", 0)
+	ns.Set("monthly_allowance_credit", 1)
 	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	if err := chargeCredits(app, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if running() != 1 {

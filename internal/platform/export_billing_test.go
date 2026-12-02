@@ -79,15 +79,25 @@ func TestExportChargesFurthestAttemptOnce(t *testing.T) {
 func TestFailedExportPaysForWhatItArchived(t *testing.T) {
 	f := newScheduleFixture(t)
 	setExportPrice(t, f.app, 1000)
+	f.ns.Set("credits", 0)
+	f.ns.Set("monthly_allowance_credit", 3000)
+	if err := f.app.Save(f.ns); err != nil {
+		t.Fatal(err)
+	}
+	if err := chargeCredits(f.app, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	_, _, b, snapshot := startExportFixture(t, f)
-	before := f.ns.GetFloat("credits")
+	if b == nil {
+		t.Fatal("allowance alone should qualify the namespace for export")
+	}
 	if err := applyVolumeSnapshotStatuses(f.app, f.volume, []api.VolumeSnapshotStatus{{ID: snapshot.Id, Status: "ready", Backup: &api.VolumeBackupStatus{Status: "failed", Archived: 2 * mebibyte}}}); err != nil {
 		t.Fatal(err)
 	}
 	b, _ = f.app.FindRecordById("volume_backups", b.Id)
 	ns, _ := f.app.FindRecordById("namespaces", f.ns.Id)
-	if b.GetString("status") != "failed" || before-ns.GetFloat("credits") != 2000 {
-		t.Fatalf("status %s charged %v", b.GetString("status"), before-ns.GetFloat("credits"))
+	if b.GetString("status") != "failed" || ns.GetFloat("allowance_credit") != 1000 || ns.GetFloat("credits") != 0 {
+		t.Fatalf("status %s, allowance %v, credits %v", b.GetString("status"), ns.GetFloat("allowance_credit"), ns.GetFloat("credits"))
 	}
 }
 
@@ -102,4 +112,3 @@ func TestExportNeedsPositiveBalance(t *testing.T) {
 		t.Fatalf("run = %s %q", run.GetString("status"), run.GetString("message"))
 	}
 }
-

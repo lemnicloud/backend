@@ -2,6 +2,7 @@ package platform
 
 import (
 	"encoding/json"
+	"math"
 	"net/url"
 	"regexp"
 	"slices"
@@ -36,6 +37,14 @@ func (p *Platform) bindPlatformConfig() {
 		case limitCPUKey, limitMemoryKey, limitStorageKey, limitNetworksKey, limitRepoKey, limitBuildSecKey, limitBuildMBKey:
 			if err := validateLimitConfig(e.Record.GetString("key"), e.Record.GetString("value")); err != nil {
 				return err
+			}
+		case monthlyAllowanceKey:
+			if e.Record.GetString("scope") != "global" {
+				return validation.Errors{"scope": validation.NewError("validation_global", "The monthly allowance is global.")}
+			}
+			var value *float64
+			if err := json.Unmarshal([]byte(e.Record.GetString("value")), &value); err != nil || value == nil || *value < 0 || *value != math.Trunc(*value) {
+				return validation.Errors{"value": validation.NewError("validation_credits", "Must be a whole number of billionths of a dollar, 0 or more.")}
 			}
 		case storageDiskPriceKey, storageS3PriceKey:
 			var v float64
@@ -179,7 +188,7 @@ func validateVictoriaLogsURL(raw string) error {
 
 // Backend credentials stay out of general runner config.
 func runnerConfigKey(key string) bool {
-	return key != "" && key != cloudflareAPITokenKey && !strings.HasPrefix(key, "monitoring.") && !strings.HasPrefix(key, "storage.export.") && !strings.HasPrefix(key, "auth.") && !strings.HasPrefix(key, demoKeyPrefix)
+	return key != "" && key != cloudflareAPITokenKey && key != monthlyAllowanceKey && !strings.HasPrefix(key, "monitoring.") && !strings.HasPrefix(key, "storage.export.") && !strings.HasPrefix(key, "auth.") && !strings.HasPrefix(key, demoKeyPrefix)
 }
 
 // validateAgainstSchema checks a JSON value against a JSON Schema; an empty schema accepts anything.

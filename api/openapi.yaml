@@ -2268,7 +2268,9 @@ components:
             avatar: { type: string, description: Shared namespace picture filename or an empty string. }
             avatar_url: { type: string, description: Personal namespace picture URL path or an empty string. }
             personal_for: { type: string, description: Owner user ID for a personal namespace. }
-            credits: { type: number, description: Balance in billionths of a US dollar. }
+            credits: { type: number, description: Non-expiring balance in billionths of a US dollar. Add allowance_credit for the total available balance. }
+            allowance_credit: { type: number, description: Remaining monthly allowance in billionths of a US dollar. Charges spend this first. }
+            monthly_allowance_credit: { type: integer, description: Operator override in billionths of a US dollar. Zero inherits the platform default and -1 disables the grant. }
             readers: { type: array, items: { type: string }, description: User IDs with read access. }
             writers: { type: array, items: { type: string }, description: User IDs with write access. }
             admins: { type: array, items: { type: string }, description: User IDs with admin access. }

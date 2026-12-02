@@ -199,7 +199,7 @@ func checkExportCredits(app core.App, namespaceID string) error {
 	if err != nil {
 		return err
 	}
-	if ns.GetString("kind") == "system" || ns.GetFloat("credits") > 0 {
+	if ns.GetString("kind") == "system" || availableCredits(ns) > 0 {
 		return nil
 	}
 	return apis.NewApiError(http.StatusPaymentRequired, "Not enough credits to run this export.", nil)
@@ -224,6 +224,6 @@ func chargeExport(app core.App, b *core.Record) error {
 	if cost <= 0 {
 		return nil
 	}
-	ns.Set("credits", ns.GetFloat("credits")-cost)
+	debitNamespaceCredits(app, ns, cost, time.Now())
 	return app.Save(ns)
 }

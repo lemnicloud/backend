@@ -623,7 +623,7 @@ func reconcileCells(app core.App, serviceID string) error {
 		// A paid tier stops while the namespace is below zero. The cell count stays, so a
 		// later balance brings the same cells back. A free tier and a system namespace keep running.
 		if tier.GetFloat("credits_per_hour") > 0 {
-			if ns, err := tx.FindRecordById("namespaces", svc.GetString("namespace")); err == nil && ns.GetString("kind") != "system" && ns.GetFloat("credits") < 0 {
+			if ns, err := tx.FindRecordById("namespaces", svc.GetString("namespace")); err == nil && namespaceOverdrawn(ns) {
 				count = 0
 			}
 		}

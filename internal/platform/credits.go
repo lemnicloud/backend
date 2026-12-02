@@ -96,7 +96,7 @@ func (p *Platform) bindCredits() {
 		if e.Record.GetString("kind") == "system" {
 			return e.Next()
 		}
-		credits, was := e.Record.GetFloat("credits"), e.Record.Original().GetFloat("credits")
+		credits, was := availableCredits(e.Record), availableCredits(e.Record.Original())
 		if credits == was || (credits >= 0 && was >= 0) {
 			return e.Next()
 		}
@@ -115,10 +115,30 @@ func (p *Platform) bindCredits() {
 		if e.Record.GetString("kind") == "system" {
 			return e.Next()
 		}
-		if err := applyNamespaceCharge(e.App, e.Record, time.Now()); err != nil {
+		now := time.Now().UTC()
+		app := e.App
+		cost, err := namespaceChargeCost(app, e.Record.Id, now)
+		if err != nil {
 			return err
 		}
-		return e.Next()
+		return app.RunInTransaction(func(tx core.App) error {
+			fresh, err := tx.FindRecordById("namespaces", e.Record.Id)
+			if err != nil {
+				return err
+			}
+			orig := e.Record.Original()
+			for _, field := range []string{"credits", "allowance_credit", "allowance_month", "credits_hour"} {
+				if fresh.GetRaw(field) != orig.GetRaw(field) {
+					return errors.New("the namespace balance changed while measuring usage; retry the charge")
+				}
+			}
+			debitNamespaceCredits(tx, e.Record, cost, now)
+			e.Record.Set("credits_hour", now.Format("2006-01-02T15"))
+			e.Record.IgnoreUnchangedFields(true)
+			e.App = tx
+			defer func() { e.App = app }()
+			return e.Next()
+		})
 	})
 }
 
@@ -126,11 +146,9 @@ func (p *Platform) bindCredits() {
 // priced by each tier's credits_per_hour. A namespace is charged at most once per UTC hour.
 // Afterwards, every namespace already below zero has its paid cells stopped.
 func chargeCredits(app core.App, now time.Time) error {
+	allowanceErr := refreshMonthlyAllowances(app, now)
 	billErr := billDueNamespaces(app, now)
-	if err := stopOverdrawnNamespaces(app); err != nil && billErr == nil {
-		return err
-	}
-	return billErr
+	return errors.Join(allowanceErr, billErr, stopOverdrawnNamespaces(app))
 }
 
 func billDueNamespaces(app core.App, now time.Time) error {
@@ -189,7 +207,7 @@ func billDueNamespaces(app core.App, now time.Time) error {
 			if err != nil {
 				return err
 			}
-			fresh.Set("credits", fresh.GetFloat("credits")-cost)
+			debitNamespaceCredits(tx, fresh, cost, now)
 			fresh.Set("credits_hour", hour)
 			return tx.Save(fresh)
 		})
@@ -200,22 +218,19 @@ func billDueNamespaces(app core.App, now time.Time) error {
 	return nil
 }
 
-// applyNamespaceCharge subtracts this namespace's past hour from the record.
-// It ignores the namespace's minute and whether this UTC hour was already charged.
-// The caller saves the record.
-func applyNamespaceCharge(app core.App, ns *core.Record, now time.Time) error {
+// namespaceChargeCost measures the past hour for an operator-requested charge.
+func namespaceChargeCost(app core.App, id string, now time.Time) (float64, error) {
 	base := strings.TrimRight(configString(app, "monitoring.datasource_url"), "/")
 	if base == "" {
-		return fmt.Errorf("monitoring.datasource_url is not set")
+		return 0, fmt.Errorf("monitoring.datasource_url is not set")
 	}
-	now = now.UTC()
-	samples, err := creditSamples(base, now, creditUsageQueryFor([]string{ns.Id}))
+	samples, err := creditSamples(base, now, creditUsageQueryFor([]string{id}))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	tiers, err := app.FindAllRecords("tiers")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	rate := map[string]float64{}
 	for _, t := range tiers {
@@ -223,19 +238,16 @@ func applyNamespaceCharge(app core.App, ns *core.Record, now time.Time) error {
 	}
 	var cost float64
 	for _, s := range samples {
-		if s.namespaceID != ns.Id || s.cells == 0 || rate[s.tier] == 0 {
+		if s.namespaceID != id || s.cells == 0 || rate[s.tier] == 0 {
 			continue
 		}
 		cost += s.cells * rate[s.tier]
 	}
-	storage, err := storageCredits(app, base, now, []string{ns.Id})
+	storage, err := storageCredits(app, base, now, []string{id})
 	if err != nil {
-		return err
+		return 0, err
 	}
-	cost += storage[ns.Id]
-	ns.Set("credits", ns.GetFloat("credits")-cost)
-	ns.Set("credits_hour", now.Format("2006-01-02T15"))
-	return nil
+	return cost + storage[id], nil
 }
 
 // checkServiceCredits refuses a new service, or a higher tier or cell count, unless the
@@ -274,7 +286,7 @@ func checkServiceCredits(app core.App, svc *core.Record) error {
 		return err
 	}
 	projected := used.CreditsPerHour + newCost
-	if ns.GetFloat("credits")+1e-9 >= projected {
+	if availableCredits(ns)+1e-9 >= projected {
 		return nil
 	}
 	field := "tier"
@@ -307,7 +319,7 @@ const namespaceOverdrawnMessage = "This namespace is out of credits."
 // namespaceOverdrawn is the debt rule for HTTP volume access. A balance of exactly
 // zero is not overdrawn. A system namespace is never overdrawn.
 func namespaceOverdrawn(ns *core.Record) bool {
-	return ns != nil && ns.GetString("kind") != "system" && ns.GetFloat("credits") < 0
+	return ns != nil && ns.GetString("kind") != "system" && availableCredits(ns) < 0
 }
 
 // allowedWhileOverdrawn reports whether a volume operation still runs in an overdrawn namespace.
@@ -344,6 +356,9 @@ func stopOverdrawnNamespaces(app core.App) error {
 		return err
 	}
 	for _, ns := range namespaces {
+		if !namespaceOverdrawn(ns) {
+			continue
+		}
 		if err := reconcileNamespace(app, ns.Id); err != nil {
 			return err
 		}

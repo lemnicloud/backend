@@ -150,7 +150,7 @@ func refuseVolumeOnEmptyBalance(app core.App, namespaceID string) error {
 	if err != nil || ns.GetString("kind") == "system" {
 		return nil
 	}
-	if ns.GetFloat("credits") > 0 {
+	if availableCredits(ns) > 0 {
 		return nil
 	}
 	return apis.NewBadRequestError("Add credits before creating a volume.", nil)
