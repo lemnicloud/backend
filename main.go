@@ -24,9 +24,11 @@ import (
 func main() {
 	app := pocketbase.New()
 
-	var consoleDir, grpcListen, grpcCert, grpcKey string
+	var consoleDir, docsDir, grpcListen, grpcCert, grpcKey string
 	app.RootCmd.PersistentFlags().StringVar(&consoleDir, "consoleDir", "",
 		"directory with the built frontend, served at /app (empty disables it)")
+	app.RootCmd.PersistentFlags().StringVar(&docsDir, "docsDir", "",
+		"directory with the built user docs, for llms.txt and Markdown pages (default: docs beside consoleDir)")
 	app.RootCmd.PersistentFlags().StringVar(&grpcListen, "grpcListen", platform.DefaultGRPCListen,
 		"runner gRPC listen address (default "+platform.DefaultGRPCListen+"). Empty disables it. TLS is optional with grpcCert and grpcKey")
 	app.RootCmd.PersistentFlags().StringVar(&grpcCert, "grpcCert", "", "TLS certificate for the runner gRPC listener")
@@ -44,6 +46,10 @@ func main() {
 
 	p := platform.Register(app)
 	p.SetGRPC(platform.GRPCConfig{Listen: grpcListen, CertFile: grpcCert, KeyFile: grpcKey})
+
+	if docsDir == "" {
+		docsDir = defaultDocsDir(consoleDir)
+	}
 
 	if consoleDir != "" {
 		app.OnServe().BindFunc(func(se *core.ServeEvent) error {
@@ -63,8 +69,9 @@ func main() {
 				return e.Redirect(http.StatusMovedPermanently, "/app/")
 			})
 			se.Router.GET("/{$}", func(e *core.RequestEvent) error {
-				return serveLanding(e, consoleDir)
+				return serveRoot(e, consoleDir, docsDir)
 			})
+			bindAgentDocs(se.Router, consoleDir, docsDir)
 			// Served from the console build at the site root, not under /app, so crawlers and
 			// social previews can fetch them without following the disallowed /app/ tree.
 			for _, name := range []string{"social-card.png", "favicon.svg", "favicon.ico", "apple-touch-icon.png"} {

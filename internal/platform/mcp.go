@@ -258,3 +258,9 @@ func acceptTypeQuality(header, typ string) float64 {
 	}
 	return 0
 }
+
+// AcceptQuality is the q value an Accept header gives a media type it names exactly, or 0.
+// Wildcards such as */* do not count.
+func AcceptQuality(header, typ string) float64 {
+	return acceptTypeQuality(header, typ)
+}
