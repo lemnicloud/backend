@@ -26,6 +26,9 @@ func rateLimited(e *core.RequestEvent, wait time.Duration) error {
 func cleanupOAuth(app core.App) error {
 	now := time.Now().UTC()
 	return app.RunInTransaction(func(tx core.App) error {
+		if err := cleanupRegisteredClients(tx, now); err != nil {
+			return err
+		}
 		for _, batch := range []struct {
 			collection string
 			filter     string

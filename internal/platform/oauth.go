@@ -254,6 +254,20 @@ func oauthCIMDHosts(app core.App) []string {
 	return hosts
 }
 
+// oauthDCRClients reads oauth.dcr_clients: who may register as an OAuth client by itself, and
+// for which callbacks.
+func oauthDCRClients(app core.App) []pbauth.DCREntry {
+	record, err := app.FindFirstRecordByFilter("platform_config", "scope = 'global' && key = 'oauth.dcr_clients'")
+	if err != nil {
+		return nil
+	}
+	var entries []pbauth.DCREntry
+	if err := record.UnmarshalJSONField("value", &entries); err != nil {
+		return nil
+	}
+	return entries
+}
+
 func oauthIdentityEnabled(app core.App) bool {
 	record, err := app.FindFirstRecordByFilter("platform_config", "scope = 'global' && key = 'oauth.oidc_enabled'")
 	if err != nil {

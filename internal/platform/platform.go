@@ -78,6 +78,8 @@ func Register(app core.App) *Platform {
 		webhookLimits: newTokenBuckets(5, 12*time.Second), webhookFailures: newTokenBuckets(20, 3*time.Second),
 		probeLimits: newTokenBuckets(10, 6*time.Second)}
 	oauthIPLimits, oauthClientLimits := newTokenBuckets(200, time.Second), newTokenBuckets(75, time.Second)
+	// Registrations: Gemini registers from Google's shared addresses, so allow bursts.
+	registerLimits := newTokenBuckets(60, time.Second)
 	p.oauthIssuer = configuredOAuthIssuer()
 	p.oauth = pbauth.Register(app, pbauth.Config{
 		Issuer: p.oauthIssuer, Users: "users", ConsentURL: "/app/consent/{handle}",
@@ -88,6 +90,8 @@ func Register(app core.App) *Platform {
 		Choices:         oauthNamespaceChoices,
 		Claims:          p.oauthIdentityClaims,
 		CIMDHosts:       oauthCIMDHosts,
+		DCRClients:      oauthDCRClients,
+		RegisterLimit:   registerLimits.take,
 		IdentityEnabled: oauthIdentityEnabled,
 		Limit: func(address, client string) time.Duration {
 			if wait := oauthIPLimits.take(address); wait != 0 {
@@ -178,6 +182,7 @@ func Register(app core.App) *Platform {
 		r.POST("/oauth/userinfo", p.oauth.UserInfo, publicAccess()).Bind(apis.BodyLimit(4096)).Unbind(apis.DefaultActivityLoggerMiddlewareId, apis.DefaultLoadAuthTokenMiddlewareId, apis.DefaultRejectUnknownTokenMiddlewareId)
 		r.GET("/oauth/authorize", p.oauth.Authorize, publicAccess()).Unbind(apis.DefaultActivityLoggerMiddlewareId)
 		r.POST("/oauth/authorize", p.oauth.Authorize, publicAccess()).Bind(apis.BodyLimit(16 << 10)).Unbind(apis.DefaultActivityLoggerMiddlewareId)
+		r.POST("/oauth/register", p.oauth.RegisterClient, publicAccess()).Bind(apis.BodyLimit(16<<10)).Unbind(apis.DefaultActivityLoggerMiddlewareId, apis.DefaultLoadAuthTokenMiddlewareId, apis.DefaultRejectUnknownTokenMiddlewareId)
 		r.POST("/oauth/token", p.oauth.Token, publicAccess()).Bind(apis.BodyLimit(16<<10)).Unbind(apis.DefaultActivityLoggerMiddlewareId, apis.DefaultLoadAuthTokenMiddlewareId, apis.DefaultRejectUnknownTokenMiddlewareId)
 		r.POST("/oauth/revoke", p.oauth.Revoke, publicAccess()).Bind(apis.BodyLimit(16<<10)).Unbind(apis.DefaultActivityLoggerMiddlewareId, apis.DefaultLoadAuthTokenMiddlewareId, apis.DefaultRejectUnknownTokenMiddlewareId)
 		r.GET("/api/oauth/consent/{handle}", p.oauth.Consent, publicAccess()).Unbind(apis.DefaultActivityLoggerMiddlewareId)
