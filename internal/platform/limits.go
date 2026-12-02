@@ -255,7 +255,7 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 	}
 	err := app.DB().NewQuery(`
 		SELECT COALESCE(SUM(t.cpu * s.cell_count), 0) AS cpu, COALESCE(SUM(t.memory_mb * s.cell_count), 0) AS memory,
-			COALESCE(SUM(t.credits_per_hour * s.cell_count), 0) AS credits
+			COALESCE(SUM(CASE WHEN s.ondemand THEN 0 ELSE t.credits_per_hour * s.cell_count END), 0) AS credits
 		FROM services s JOIN tiers t ON t.id = s.tier
 		WHERE s.namespace = {:ns} AND s.desired_state = 'running' AND s.id != {:svc}`).
 		Bind(dbx.Params{"ns": namespaceID, "svc": exceptService}).One(&compute)
@@ -387,6 +387,9 @@ func checkServiceLimits(app core.App, svc *core.Record) error {
 		oldCPU, oldMem = serviceAllocation(app, svc.Original())
 	}
 	growsCPU, growsMem := cpu > oldCPU+cpuEpsilon, mem > oldMem
+	if svc.GetBool("ondemand") && (svc.IsNew() || !svc.Original().GetBool("ondemand")) {
+		growsCPU, growsMem = cpu > 0, mem > 0
+	}
 	if !growsCPU && !growsMem {
 		return nil
 	}

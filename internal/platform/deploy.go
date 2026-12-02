@@ -616,6 +616,15 @@ func reconcileCells(app core.App, serviceID string) error {
 		}
 
 		count := svc.GetInt("cell_count")
+		if svc.GetBool("ondemand") && svc.GetDateTime("waking_since").IsZero() {
+			count = 0
+			for _, c := range cells {
+				if c.GetString("desired_state") == "running" {
+					count = 1
+					break
+				}
+			}
+		}
 		// A stopped service takes nothing from its namespace's limits, so it runs nothing.
 		if svc.GetString("desired_state") != "running" {
 			count = 0
@@ -625,6 +634,11 @@ func reconcileCells(app core.App, serviceID string) error {
 		if tier.GetFloat("credits_per_hour") > 0 {
 			if ns, err := tx.FindRecordById("namespaces", svc.GetString("namespace")); err == nil && namespaceOverdrawn(ns) {
 				count = 0
+				if !svc.GetDateTime("waking_since").IsZero() {
+					if err := setWakeTime(tx, svc.Id, ""); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		// A volume being filled with another volume's files isn't ready to mount: the service
@@ -664,7 +678,7 @@ func reconcileCells(app core.App, serviceID string) error {
 					return err
 				}
 			}
-			if _, err := newRecord(tx, "cells", map[string]any{
+			allocated, err := newRecord(tx, "cells", map[string]any{
 				"mounts":           mountsJSON(mounts),
 				"network":          svc.GetString("network"),
 				"network_address":  address,
@@ -677,8 +691,15 @@ func reconcileCells(app core.App, serviceID string) error {
 				"placed_resources": string(placed),
 				"desired_state":    "running",
 				"actual_state":     "pending",
-			}); err != nil {
+			})
+			if err != nil {
 				return err
+			}
+			if svc.GetBool("ondemand") {
+				_, err = tx.DB().Insert("ondemand_cell_minimums", dbx.Params{"cell": allocated.Id, "namespace": svc.GetString("namespace"), "service": svc.Id, "tier": tier.Id, "name": svc.GetString("name"), "tier_name": tier.GetString("name"), "until_ms": time.Now().Add(onDemandMinBillWindow).UnixMilli()}).Execute()
+				if err != nil {
+					return err
+				}
 			}
 		}
 
@@ -698,6 +719,12 @@ func reconcileCells(app core.App, serviceID string) error {
 				}
 			}
 			if retire {
+				// Keep an exclusive-volume rollout awake across the gap between jails.
+				if exclusive && count > 0 && svc.GetBool("ondemand") && svc.GetDateTime("waking_since").IsZero() {
+					if err := setWakeTime(tx, svc.Id, types.NowDateTime().String()); err != nil {
+						return err
+					}
+				}
 				c.Set("desired_state", "stopped")
 				if err := tx.Save(c); err != nil {
 					return err
@@ -767,6 +794,12 @@ func rollout(app core.App, svc, rel *core.Record) (string, string) {
 	cells, err := app.FindAllRecords("cells", dbx.HashExp{"service": svc.Id, "release": rel.Id, "desired_state": "running"})
 	if err != nil {
 		return "", ""
+	}
+	if svc.GetBool("ondemand") && svc.GetDateTime("waking_since").IsZero() && len(cells) == 0 {
+		n, err := app.CountRecords("cells", dbx.HashExp{"service": svc.Id, "desired_state": "running"})
+		if err == nil && n == 0 {
+			return "succeeded", "The service is sleeping, so no cells were started"
+		}
 	}
 	ready := 0
 	for _, c := range cells {

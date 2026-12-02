@@ -73,8 +73,8 @@ func writeActivity(app core.App, event activityEvent) error {
 	})
 }
 
-var activityFields = strings.Fields("credits monthly_allowance_credit limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb limit_build_seconds limit_build_mb mount_path name level avatar run_as kind type tier cell_count desired_state network service path size_mb s3 public runtime stay_current repo_url ref root_dir build_script entrypoint port additional_ports target_port edge_configs compiled target_binary source_filename source_code git_secret role user enabled expression timezone config verification_method redirect_url certificate")
-var activityValueFields = strings.Fields("credits monthly_allowance_credit limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb limit_build_seconds limit_build_mb mount_path level tier cell_count desired_state network service path size_mb s3 public runtime stay_current type compiled role user run_as enabled expression timezone")
+var activityFields = strings.Fields("credits monthly_allowance_credit limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb limit_build_seconds limit_build_mb mount_path name level avatar run_as kind type tier cell_count ondemand desired_state network service path size_mb s3 public runtime stay_current repo_url ref root_dir build_script entrypoint port additional_ports target_port edge_configs compiled target_binary source_filename source_code git_secret role user enabled expression timezone config verification_method redirect_url certificate")
+var activityValueFields = strings.Fields("credits monthly_allowance_credit limit_cpu limit_memory_mb limit_storage_mb limit_networks limit_repo_mb limit_build_seconds limit_build_mb mount_path level tier cell_count ondemand desired_state network service path size_mb s3 public runtime stay_current type compiled role user run_as enabled expression timezone")
 
 func activityState(r *core.Record) map[string]any {
 	out := map[string]any{}

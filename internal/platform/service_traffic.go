@@ -86,7 +86,7 @@ func validateNativeTraffic(app core.App, r *core.Record) error {
 	return nil
 }
 func trafficAvailability(app core.App) (map[string]bool, error) {
-	available := map[string]bool{"crowdsec_ip": true, "appsec": true, "anubis": true}
+	available := map[string]bool{"crowdsec_ip": true, "appsec": true, "anubis": true, "ondemand_wake": true}
 	edges, err := app.FindAllRecords("edges")
 	if err != nil {
 		return nil, err
@@ -102,6 +102,9 @@ func trafficAvailability(app core.App) (map[string]bool, error) {
 		for kind := range available {
 			available[kind] = available[kind] && slices.Contains(caps, kind)
 		}
+	}
+	if count != 1 {
+		available["ondemand_wake"] = false
 	}
 	if count == 0 {
 		for kind := range available {

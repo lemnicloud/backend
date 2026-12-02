@@ -141,6 +141,8 @@ func (p *Platform) openShellTicket(ctx context.Context, app core.App, userID, se
 	if err != nil || !hasNamespaceAccess(app, ns, userID, "writers") {
 		return "", apis.NewNotFoundError("Service not found.", nil)
 	}
+	done := p.beginInteractive(serviceID)
+	defer done()
 	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
 	shell := ""
 	if err == nil {
@@ -149,7 +151,7 @@ func (p *Platform) openShellTicket(ctx context.Context, app core.App, userID, se
 	if !shellPath(shell) {
 		return "", apis.NewBadRequestError("This runtime has no shell.", nil)
 	}
-	cells, err := serviceInteractiveCells(app, svc)
+	cells, err := interactiveCells(ctx, app, svc)
 	if err != nil {
 		return "", err
 	}

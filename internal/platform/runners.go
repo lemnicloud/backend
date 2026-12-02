@@ -158,6 +158,15 @@ func applyCellStatus(ctx context.Context, app core.App, cell *core.Record, s api
 	if !slices.Contains(cellStates, s.ActualState) {
 		return apis.NewBadRequestError("Invalid status.", nil)
 	}
+	return app.RunInTransaction(func(tx core.App) error {
+		current, err := tx.FindRecordById("cells", cell.Id)
+		if err != nil {
+			return err
+		}
+		return applyCurrentCellStatus(tx, current, s)
+	})
+}
+func applyCurrentCellStatus(app core.App, cell *core.Record, s api.CellStatus) error {
 	cell.Set("actual_state", s.ActualState)
 	cell.Set("ip", s.IP)
 	cell.Set("restarts", s.Restarts)
@@ -171,6 +180,21 @@ func applyCellStatus(ctx context.Context, app core.App, cell *core.Record, s api
 		return err
 	}
 	serviceID := cell.GetString("service")
+	if cell.GetString("desired_state") == "running" && (s.Ready || s.ActualState == "failed") {
+		svc, err := app.FindRecordById("services", serviceID)
+		if err != nil {
+			return err
+		}
+		if svc.GetString("release") == cell.GetString("release") && !svc.GetDateTime("waking_since").IsZero() {
+			if s.ActualState == "failed" {
+				if err := retireOnDemand(app, serviceID); err != nil {
+					return err
+				}
+			} else if err := setWakeTime(app, serviceID, ""); err != nil {
+				return err
+			}
+		}
+	}
 	// A stopped cell the service no longer wants is removed once its runner says so.
 	if cell.GetString("desired_state") == "stopped" && s.ActualState == "stopped" {
 		if err := app.Delete(cell); err != nil {

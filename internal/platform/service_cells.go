@@ -16,6 +16,7 @@ import (
 // How long a series stays at 0 after its cells are gone. avg_over_time ignores
 // gaps, so a series that disappears is still billed at its last value.
 const serviceCellZeroFor = time.Hour
+const onDemandMinBillWindow = time.Minute
 
 // serviceCellSeries is one angelcloud_service_cells line.
 type serviceCellSeries struct {
@@ -35,7 +36,7 @@ func (p *Platform) platformMetrics(e *core.RequestEvent) error {
 	}
 	counts = p.retainServiceCells(counts, time.Now())
 	var body bytes.Buffer
-	fmt.Fprintf(&body, "# HELP angelcloud_service_cells Cells wanted running, by service and tier.\n")
+	fmt.Fprintf(&body, "# HELP angelcloud_service_cells Allocated cells, by service and tier.\n")
 	fmt.Fprintf(&body, "# TYPE angelcloud_service_cells gauge\n")
 	keys := slices.Collect(maps.Keys(counts))
 	slices.SortFunc(keys, func(a, b serviceCellSeries) int {
@@ -87,6 +88,33 @@ func serviceCellCounts(app core.App) (map[serviceCellSeries]int, error) {
 			continue
 		}
 		counts[serviceCellSeries{svc.GetString("namespace"), svc.Id, svc.GetString("name"), tier}]++
+	}
+	var held []struct {
+		Cell      string
+		Service   string
+		Namespace string
+		Name      string
+		Tier      string
+		TierName  string `db:"tier_name"`
+	}
+	if err := app.DB().NewQuery("SELECT cell, service, namespace, name, tier, tier_name FROM ondemand_cell_minimums WHERE until_ms > {:now}").Bind(dbx.Params{"now": time.Now().UnixMilli()}).All(&held); err != nil {
+		return nil, err
+	}
+	active := map[string]bool{}
+	for _, c := range cells {
+		active[c.Id] = true
+	}
+	for _, h := range held {
+		if !active[h.Cell] {
+			name, tier := h.Name, h.TierName
+			if s := byID[h.Service]; s != nil {
+				name = s.GetString("name")
+			}
+			if t := tierName[h.Tier]; t != "" {
+				tier = t
+			}
+			counts[serviceCellSeries{h.Namespace, h.Service, name, tier}]++
+		}
 	}
 	return counts, nil
 }

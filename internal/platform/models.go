@@ -65,6 +65,7 @@ type ModelRuntime struct {
 	Application bool   `json:"application"`
 	Entrypoint  string `json:"entrypoint,omitempty"`
 	DefaultPort int    `json:"default_port,omitempty"`
+	OnDemand    bool   `json:"ondemand"`
 	Private     bool   `json:"private"`
 	// Variables a service on this runtime must set. A secret one can't be stored in the clear.
 	// Default is the starting value shown when a service is created.
@@ -104,6 +105,7 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	if required, err := parseRequiredEnvs(r.GetString("required_envs")); err == nil && len(required) > 0 {
 		mr.RequiredEnvs = required
 	}
+	mr.OnDemand = r.GetBool("ondemand")
 	mr.MinCPU = r.GetFloat("min_cpu")
 	mr.MinMemoryMB = r.GetInt("min_memory_mb")
 	if requirements, err := parseRuntimeRequirements(r.GetString("requirements")); err == nil && requirementActive(requirements) {

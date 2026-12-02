@@ -19,6 +19,8 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
+	Edge_Wake_FullMethodName               = "/angelcloud.edge.v1.Edge/Wake"
+	Edge_ReportIdle_FullMethodName         = "/angelcloud.edge.v1.Edge/ReportIdle"
 	Edge_Watch_FullMethodName              = "/angelcloud.edge.v1.Edge/Watch"
 	Edge_Report_FullMethodName             = "/angelcloud.edge.v1.Edge/Report"
 	Edge_GetACMEChallenge_FullMethodName   = "/angelcloud.edge.v1.Edge/GetACMEChallenge"
@@ -30,6 +32,8 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type EdgeClient interface {
+	Wake(ctx context.Context, in *WakeRequest, opts ...grpc.CallOption) (*WakeResponse, error)
+	ReportIdle(ctx context.Context, in *IdleRequest, opts ...grpc.CallOption) (*IdleResponse, error)
 	Watch(ctx context.Context, in *WatchRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Snapshot], error)
 	Report(ctx context.Context, in *ReportRequest, opts ...grpc.CallOption) (*ReportResponse, error)
 	GetACMEChallenge(ctx context.Context, in *ACMEChallengeRequest, opts ...grpc.CallOption) (*ACMEChallengeResponse, error)
@@ -44,6 +48,26 @@ type edgeClient struct {
 
 func NewEdgeClient(cc grpc.ClientConnInterface) EdgeClient {
 	return &edgeClient{cc}
+}
+
+func (c *edgeClient) Wake(ctx context.Context, in *WakeRequest, opts ...grpc.CallOption) (*WakeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WakeResponse)
+	err := c.cc.Invoke(ctx, Edge_Wake_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *edgeClient) ReportIdle(ctx context.Context, in *IdleRequest, opts ...grpc.CallOption) (*IdleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(IdleResponse)
+	err := c.cc.Invoke(ctx, Edge_ReportIdle_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *edgeClient) Watch(ctx context.Context, in *WatchRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Snapshot], error) {
@@ -109,6 +133,8 @@ func (c *edgeClient) GetCertificates(ctx context.Context, in *CertificatesReques
 // All implementations must embed UnimplementedEdgeServer
 // for forward compatibility.
 type EdgeServer interface {
+	Wake(context.Context, *WakeRequest) (*WakeResponse, error)
+	ReportIdle(context.Context, *IdleRequest) (*IdleResponse, error)
 	Watch(*WatchRequest, grpc.ServerStreamingServer[Snapshot]) error
 	Report(context.Context, *ReportRequest) (*ReportResponse, error)
 	GetACMEChallenge(context.Context, *ACMEChallengeRequest) (*ACMEChallengeResponse, error)
@@ -125,6 +151,12 @@ type EdgeServer interface {
 // pointer dereference when methods are called.
 type UnimplementedEdgeServer struct{}
 
+func (UnimplementedEdgeServer) Wake(context.Context, *WakeRequest) (*WakeResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Wake not implemented")
+}
+func (UnimplementedEdgeServer) ReportIdle(context.Context, *IdleRequest) (*IdleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReportIdle not implemented")
+}
 func (UnimplementedEdgeServer) Watch(*WatchRequest, grpc.ServerStreamingServer[Snapshot]) error {
 	return status.Errorf(codes.Unimplemented, "method Watch not implemented")
 }
@@ -159,6 +191,42 @@ func RegisterEdgeServer(s grpc.ServiceRegistrar, srv EdgeServer) {
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&Edge_ServiceDesc, srv)
+}
+
+func _Edge_Wake_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WakeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EdgeServer).Wake(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Edge_Wake_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EdgeServer).Wake(ctx, req.(*WakeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Edge_ReportIdle_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(IdleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EdgeServer).ReportIdle(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Edge_ReportIdle_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EdgeServer).ReportIdle(ctx, req.(*IdleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _Edge_Watch_Handler(srv interface{}, stream grpc.ServerStream) error {
@@ -251,6 +319,14 @@ var Edge_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "angelcloud.edge.v1.Edge",
 	HandlerType: (*EdgeServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Wake",
+			Handler:    _Edge_Wake_Handler,
+		},
+		{
+			MethodName: "ReportIdle",
+			Handler:    _Edge_ReportIdle_Handler,
+		},
 		{
 			MethodName: "Report",
 			Handler:    _Edge_Report_Handler,

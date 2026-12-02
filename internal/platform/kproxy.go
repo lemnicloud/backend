@@ -56,7 +56,7 @@ func (s *edgeServer) Watch(req *edgev1.WatchRequest, stream grpc.ServerStreaming
 		return err
 	}
 	caps := []string{}
-	for _, kind := range []string{"crowdsec_ip", "appsec", "anubis"} {
+	for _, kind := range []string{"crowdsec_ip", "appsec", "anubis", "ondemand_wake"} {
 		if slices.Contains(req.TrafficCapabilities, kind) {
 			caps = append(caps, kind)
 		}
@@ -194,7 +194,10 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 	if domain == "" {
 		return nil, fmt.Errorf("services.domain is not configured")
 	}
-	snap := &edgev1.Snapshot{ProtocolVersion: 1}
+	snap := &edgev1.Snapshot{ProtocolVersion: 1, OndemandIdleTimeoutSec: onDemandSeconds(app, onDemandIdleTimeoutKey, 300), OndemandWakeTimeoutSec: onDemandSeconds(app, onDemandWakeTimeoutKey, 60)}
+	var capabilities []string
+	_ = edge.UnmarshalJSONField("traffic_capabilities", &capabilities)
+	supportsWake := slices.Contains(capabilities, "ondemand_wake")
 	_ = edge.UnmarshalJSONField("trusted_proxy_cidrs", &snap.TrustedProxyCidrs)
 	_ = edge.UnmarshalJSONField("client_ip_headers", &snap.ClientIpHeaders)
 	for _, cidr := range snap.TrustedProxyCidrs {
@@ -216,7 +219,11 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 		return nil, err
 	}
 	byID := map[string]*core.Record{}
+	wakeable := map[string]bool{}
 	for _, svc := range services {
+		if supportsWake && configuredOnDemand(svc) {
+			wakeable[svc.Id] = onDemandEligible(app, svc)
+		}
 		byID[svc.Id] = svc
 	}
 	cells, err := app.FindAllRecords("cells", dbx.HashExp{"desired_state": "running", "actual_state": "running"})
@@ -235,6 +242,16 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 	releases := make(map[string]*core.Record, len(releaseRecords))
 	for _, r := range releaseRecords {
 		releases[r.Id] = r
+	}
+	allocations := map[string][]string{}
+	for _, c := range cells {
+		if wakeable[c.GetString("service")] && !c.GetDateTime("ready_at").IsZero() {
+			id := c.GetString("service")
+			allocations[id] = append(allocations[id], c.Id)
+		}
+	}
+	for _, ids := range allocations {
+		sort.Strings(ids)
 	}
 	upstreams := func(svc *core.Record, slot int) []string {
 		var out []string
@@ -341,9 +358,9 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 			if target == nil || target.GetString("namespace") != ns.Id || (target.Id != svc.Id && slot != 0) || configuredPort(target, slot) == 0 {
 				continue
 			}
-			snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: hosts, Path: r.GetString("path"), Exact: r.GetBool("exact"), StripPath: r.GetBool("strip_path"), Upstreams: upstreams(target, slot), Identity: identity(target)})
+			snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: hosts, Path: r.GetString("path"), Exact: r.GetBool("exact"), StripPath: r.GetBool("strip_path"), Wakeable: wakeable[target.Id], Allocation: strings.Join(allocations[target.Id], ","), Upstreams: upstreams(target, slot), Identity: identity(target)})
 		}
-		snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: hosts, Identity: identity(svc), Upstreams: upstreams(svc, 0)})
+		snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: hosts, Identity: identity(svc), Wakeable: wakeable[svc.Id], Allocation: strings.Join(allocations[svc.Id], ","), Upstreams: upstreams(svc, 0)})
 		deferPolicy()
 	}
 	if err = appendStorageRoutes(app, edge, snap); err != nil {
@@ -471,4 +488,33 @@ func (s *edgeServer) GetCertificates(ctx context.Context, req *edgev1.Certificat
 		}
 	}
 	return out, nil
+}
+
+func (s *edgeServer) Wake(ctx context.Context, r *edgev1.WakeRequest) (*edgev1.WakeResponse, error) {
+	if _, err := s.authenticate(ctx, r.EdgeId); err != nil {
+		return nil, err
+	}
+	result, err := wakeService(s.p.app, r.ServiceId)
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, "wake unavailable")
+	}
+	response := &edgev1.WakeResponse{Status: result}
+	if result == "rejected" {
+		response.Reason = "Service cannot wake."
+		response.RetryAfterMs = 5000
+	}
+	return response, nil
+}
+func (s *edgeServer) ReportIdle(ctx context.Context, r *edgev1.IdleRequest) (*edgev1.IdleResponse, error) {
+	if _, err := s.authenticate(ctx, r.EdgeId); err != nil {
+		return nil, err
+	}
+	slept, err := s.p.sleepIdleService(r.ServiceId, r.Allocation)
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, "idle report unavailable")
+	}
+	if slept {
+		return &edgev1.IdleResponse{Status: "accepted"}, nil
+	}
+	return &edgev1.IdleResponse{Status: "ignored"}, nil
 }

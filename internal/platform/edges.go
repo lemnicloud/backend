@@ -17,11 +17,11 @@ var (
 )
 
 var (
-	edgePlatformConfigKeys = []string{"services.domain", "storage.domain", "storage.direct_namespaces", "edge.acme_ca"}
+	edgePlatformConfigKeys = []string{"services.domain", "storage.domain", "storage.direct_namespaces", "edge.acme_ca", onDemandIdleTimeoutKey, onDemandWakeTimeoutKey}
 	edgeConfigFields       = map[string][]string{
 		"edges":          {"certificate_file", "private_key_file", "dns_provider", "dns_token_env", "acme_email", "token_hash", "trusted_proxy_cidrs", "client_ip_headers"},
 		"domains":        {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
-		"services":       {"namespace", "name", "type", "port", "additional_ports", "edge_configs"},
+		"services":       {"namespace", "name", "type", "port", "additional_ports", "edge_configs", "tier", "ondemand", "desired_state", "cell_count", "release"},
 		"edge_configs":   {"name", "config", "kind", "hidden"},
 		"cells":          {"service", "desired_state", "actual_state", "ip", "ready_at", "release"},
 		"namespaces":     {"slug", "logs_account_id"},
@@ -137,6 +137,9 @@ func edgePlatformConfigRecord(r *core.Record) bool {
 }
 
 func edgeConfigChanged(r *core.Record) bool {
+	if r.Collection().Name == "namespaces" && namespaceOverdrawn(r) != namespaceOverdrawn(r.Original()) {
+		return true
+	}
 	if r.Collection().Name == "platform_config" {
 		return fieldsChanged(r, "key", "scope", "value")
 	}
@@ -158,7 +161,12 @@ func fieldsChanged(r *core.Record, fields ...string) bool {
 
 // info gives the console what it needs to show service URLs.
 func (p *Platform) info(e *core.RequestEvent) error {
+	supported, err := trafficAvailability(e.App)
+	if err != nil {
+		return err
+	}
 	return e.JSON(200, map[string]any{
+		"ondemand_available":    supported["ondemand_wake"],
 		"services_domain":       configString(e.App, "services.domain"),
 		"storage_domain":        configString(e.App, "storage.domain"),
 		"namespace_creation":    isUser(e.Auth) && userMayCreateNamespaces(e.App, e.Auth),

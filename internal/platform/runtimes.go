@@ -292,6 +292,9 @@ func baseExtraField(r *core.Record) string {
 			return f
 		}
 	}
+	if r.GetBool("ondemand") {
+		return "ondemand"
+	}
 	if r.GetBool("compiled_default") {
 		return "compiled_default"
 	}

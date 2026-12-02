@@ -90,7 +90,31 @@ func TestCatalogWordPressPassesBackendValidation(t *testing.T) {
 	child := catalogRuntimePayload(t, "wordpress")
 	child["parent"] = base.Id
 	child["pools"] = []string{pool.Id}
-	if _, err := create(t, app, "runtimes", child); err != nil {
+	wordpress, err := create(t, app, "runtimes", child)
+	if err != nil {
 		t.Fatalf("WordPress catalog rejected: %v", err)
+	}
+	if !modelRuntime(wordpress).OnDemand {
+		t.Fatal("expected WordPress to advertise on-demand support")
+	}
+	versions, err := app.CountRecords("runtime_versions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := wordpress.GetString("definition_hash")
+	wordpress.Set("ondemand", false)
+	if err := app.Save(wordpress); err != nil {
+		t.Fatal(err)
+	}
+	if modelRuntime(wordpress).OnDemand || wordpress.GetString("definition_hash") != hash {
+		t.Fatal("changing on-demand support must update the catalog and preserve the template hash")
+	}
+	after, err := app.CountRecords("runtime_versions")
+	if err != nil || after != versions {
+		t.Fatalf("catalog-only change queued a runtime build: before=%d after=%d err=%v", versions, after, err)
+	}
+	base.Set("ondemand", true)
+	if err := app.Save(base); err == nil {
+		t.Fatal("base runtime accepted on-demand support")
 	}
 }

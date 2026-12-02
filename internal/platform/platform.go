@@ -36,6 +36,8 @@ type Platform struct {
 	files    *fileHub
 
 	// Series that recently had cells, kept at 0 for serviceCellZeroFor after they drop off.
+	interactiveMu  sync.Mutex
+	interactive    map[string]int
 	cellSeriesMu   sync.Mutex
 	cellSeriesSeen map[serviceCellSeries]time.Time
 
@@ -122,6 +124,7 @@ func Register(app core.App) *Platform {
 	p.bindCredits()
 	p.bindCreditCodes()
 	p.bindServices()
+	p.bindOnDemand()
 	p.bindBranches()
 	p.bindNetworks()
 	p.bindVolumes()

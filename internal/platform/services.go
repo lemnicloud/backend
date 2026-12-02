@@ -41,6 +41,15 @@ func (p *Platform) bindServices() {
 		if err := requireServicePortAdmin(e); err != nil {
 			return err
 		}
+		if e.Record.GetBool("ondemand") && e.Record.GetInt("cell_count") == 0 {
+			info, err := e.RequestInfo()
+			if err != nil {
+				return err
+			}
+			if _, explicit := info.Body["cell_count"]; explicit {
+				return validation.Errors{"cell_count": validation.NewError("validation_cells", "On-demand requires one configured cell.")}
+			}
+		}
 		for _, f := range backendFields {
 			e.Record.Set(f, nil)
 		}
@@ -170,6 +179,17 @@ func (p *Platform) bindServices() {
 		if err != nil || !runtime.GetBool("enabled") || runtime.GetBool("base") {
 			return validation.Errors{"runtime": validation.NewError("validation_unavailable", "This runtime isn't available.")}
 		}
+		if r.GetBool("ondemand") {
+			if r.GetString("type") != "web" || ((r.IsNew() || !r.Original().GetBool("ondemand")) && !runtime.GetBool("ondemand")) {
+				return validation.Errors{"ondemand": validation.NewError("validation_ondemand", "On-demand requires an eligible public web service.")}
+			}
+			if r.GetInt("cell_count") != 1 {
+				return validation.Errors{"cell_count": validation.NewError("validation_cells", "On-demand requires one configured cell.")}
+			}
+		}
+		if !r.GetBool("ondemand") || r.GetString("desired_state") != "running" {
+			r.Set("waking_since", nil)
+		}
 		// The runtime must be built for the pool the tier runs on.
 		if !slices.Contains(runtime.GetStringSlice("pools"), tierPool(e.App, tier)) {
 			return validation.Errors{"runtime": validation.NewError("validation_pool_mismatch", "This runtime isn't available in the tier's runner pool.")}
@@ -287,7 +307,7 @@ func hasPort(serviceType string) bool {
 // Fields on services that only the backend writes.
 // parent is set only by POST /api/services/{id}/branches, and ref_missing_since by checkouts
 // and webhooks.
-var backendFields = []string{"release", "env_version", "repo_url_sealed", "source_code_sealed", "parent", "ref_missing_since", "build_cache_generation", "git_generation", "git_cloned_generation", "git_runner_generations", "git_reset_error", "runtime_update_attempt"}
+var backendFields = []string{"release", "waking_since", "env_version", "repo_url_sealed", "source_code_sealed", "parent", "ref_missing_since", "build_cache_generation", "git_generation", "git_cloned_generation", "git_runner_generations", "git_reset_error", "runtime_update_attempt"}
 
 func setDefault(r *core.Record, field, value string) {
 	if r.GetString(field) == "" {

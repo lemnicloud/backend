@@ -38,6 +38,17 @@ func (p *Platform) bindPlatformConfig() {
 			if err := validateLimitConfig(e.Record.GetString("key"), e.Record.GetString("value")); err != nil {
 				return err
 			}
+		case onDemandIdleTimeoutKey, onDemandWakeTimeoutKey:
+			if e.Record.GetString("scope") != "global" {
+				return validation.Errors{"scope": validation.NewError("validation_global", "On-demand timeouts are global.")}
+			}
+			var seconds float64
+			if err := json.Unmarshal([]byte(e.Record.GetString("value")), &seconds); err != nil || seconds < 1 || seconds != math.Trunc(seconds) || seconds > math.MaxUint32 {
+				return validation.Errors{"value": validation.NewError("validation_seconds", "Enter a whole number from 1 to 4294967295 seconds.")}
+			}
+			if e.Record.GetString("key") == onDemandWakeTimeoutKey && seconds >= 100 {
+				return validation.Errors{"value": validation.NewError("validation_seconds", "Wake timeout must be under 100 seconds.")}
+			}
 		case monthlyAllowanceKey:
 			if e.Record.GetString("scope") != "global" {
 				return validation.Errors{"scope": validation.NewError("validation_global", "The monthly allowance is global.")}
@@ -108,6 +119,8 @@ func (p *Platform) bindPlatformConfig() {
 
 }
 
+const onDemandIdleTimeoutKey = "ondemand.idle_timeout_sec"
+const onDemandWakeTimeoutKey = "ondemand.wake_timeout_sec"
 const logsVictoriaURLKey = "logs.victorialogs_url"
 const buildCacheEnvsKey = "runner.build_cache_envs"
 
@@ -188,7 +201,7 @@ func validateVictoriaLogsURL(raw string) error {
 
 // Backend credentials stay out of general runner config.
 func runnerConfigKey(key string) bool {
-	return key != "" && key != cloudflareAPITokenKey && key != monthlyAllowanceKey && !strings.HasPrefix(key, "monitoring.") && !strings.HasPrefix(key, "storage.export.") && !strings.HasPrefix(key, "auth.") && !strings.HasPrefix(key, demoKeyPrefix)
+	return key != "" && key != cloudflareAPITokenKey && key != monthlyAllowanceKey && !strings.HasPrefix(key, "ondemand.") && !strings.HasPrefix(key, "monitoring.") && !strings.HasPrefix(key, "storage.export.") && !strings.HasPrefix(key, "auth.") && !strings.HasPrefix(key, demoKeyPrefix)
 }
 
 // validateAgainstSchema checks a JSON value against a JSON Schema; an empty schema accepts anything.

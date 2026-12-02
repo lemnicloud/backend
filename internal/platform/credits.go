@@ -265,7 +265,7 @@ func checkServiceCredits(app core.App, svc *core.Record) error {
 		cells = 1
 	}
 	if !svc.IsNew() && svc.GetString("tier") == svc.Original().GetString("tier") && svc.GetInt("cell_count") == svc.Original().GetInt("cell_count") &&
-		svc.GetString("desired_state") == svc.Original().GetString("desired_state") {
+		svc.GetString("desired_state") == svc.Original().GetString("desired_state") && svc.GetBool("ondemand") == svc.Original().GetBool("ondemand") {
 		return nil
 	}
 	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))
@@ -282,7 +282,11 @@ func checkServiceCredits(app core.App, svc *core.Record) error {
 		orig := svc.Original()
 		oldCost = serviceHourlyCredits(app, orig.GetString("tier"), orig.GetInt("cell_count"), orig.GetString("desired_state"))
 	}
-	if newCost+1e-9 < oldCost || newCost <= 0 {
+	enabling := svc.GetBool("ondemand") && (svc.IsNew() || !svc.Original().GetBool("ondemand"))
+	if enabling {
+		newCost = serviceHourlyCredits(app, svc.GetString("tier"), cells, "running")
+	}
+	if !enabling && newCost+1e-9 < oldCost || newCost <= 0 {
 		return nil
 	}
 	used, err := namespaceUsage(app, ns.Id, svc.Id, "")
@@ -290,6 +294,14 @@ func checkServiceCredits(app core.App, svc *core.Record) error {
 		return err
 	}
 	projected := used.CreditsPerHour + newCost
+	if enabling {
+		var allocated float64
+		err := app.DB().NewQuery(`SELECT COALESCE(SUM(t.credits_per_hour),0) FROM cells c JOIN services s ON s.id=c.service JOIN tiers t ON t.id=c.tier WHERE s.namespace={:ns} AND s.id!={:id} AND s.ondemand AND c.desired_state='running'`).Bind(dbx.Params{"ns": ns.Id, "id": svc.Id}).Row(&allocated)
+		if err != nil {
+			return err
+		}
+		projected += allocated
+	}
 	if availableCredits(ns)+1e-9 >= projected {
 		return nil
 	}

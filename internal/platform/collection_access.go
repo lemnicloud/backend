@@ -30,7 +30,7 @@ type collectionAccess struct {
 	expand map[string]string
 }
 
-var serviceUpdateFields = []string{"type", "tier", "entrypoint", "repo_url", "git_secret", "ref", "root_dir", "build_script", "compiled", "target_binary", "source_filename", "source_code", "port", "additional_ports", "edge_configs", "network", "cell_count", "desired_state", "stay_current"}
+var serviceUpdateFields = []string{"type", "tier", "entrypoint", "repo_url", "git_secret", "ref", "root_dir", "build_script", "compiled", "target_binary", "source_filename", "source_code", "port", "additional_ports", "edge_configs", "network", "cell_count", "ondemand", "desired_state", "stay_current"}
 
 var volumeUpdateFields = []string{"size_mb", "service", "mount_path", "s3", "public"}
 

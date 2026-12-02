@@ -73,11 +73,11 @@ func (p *Platform) bindServiceOperationRoutes(se *core.ServeEvent) error {
 	// Table pages and internal row resolution are read-only activity exclusions.
 	// Operations read and change the app's own data, which only writers reach.
 	r, svc := newRoutes(se), servicePath("id")
-	r.POST("/api/services/{id}/operation-tables/{table}/read", p.readServiceOperationTable, writeAccess(svc)).Bind(apis.BodyLimit(api.RPCMaxBytes))
-	r.GET("/api/services/{id}/operations", p.serviceOperations, writeAccess(svc))
-	r.POST("/api/services/{id}/operations/inspect", p.inspectServiceOperation, writeAccess(svc))
-	r.POST("/api/services/{id}/operations/{operation}/read", p.readServiceOperation, writeAccess(svc)).Bind(apis.BodyLimit(api.RPCMaxBytes))
-	r.POST("/api/services/{id}/operations/{operation}/invoke", requireApproved(p.invokeServiceOperation), writeAccess(svc).logs("service.operation_requested")).Bind(apis.BodyLimit(api.RPCMaxBytes))
+	r.POST("/api/services/{id}/operation-tables/{table}/read", p.interactiveOperation(p.readServiceOperationTable), writeAccess(svc)).Bind(apis.BodyLimit(api.RPCMaxBytes))
+	r.GET("/api/services/{id}/operations", p.interactiveOperation(p.serviceOperations), writeAccess(svc))
+	r.POST("/api/services/{id}/operations/inspect", p.interactiveOperation(p.inspectServiceOperation), writeAccess(svc))
+	r.POST("/api/services/{id}/operations/{operation}/read", p.interactiveOperation(p.readServiceOperation), writeAccess(svc)).Bind(apis.BodyLimit(api.RPCMaxBytes))
+	r.POST("/api/services/{id}/operations/{operation}/invoke", p.interactiveOperation(requireApproved(p.invokeServiceOperation)), writeAccess(svc).logs("service.operation_requested")).Bind(apis.BodyLimit(api.RPCMaxBytes))
 	r.GET("/api/services/{id}/operation-runs", p.listServiceOperationRuns, writeAccess(svc))
 	r.GET("/api/services/{id}/operation-runs/{run}", p.getServiceOperationRun, writeAccess(svc))
 	p.app.Cron().MustAdd("pruneServiceOperationRuns", "31 3 * * *", func() {
@@ -106,7 +106,7 @@ func (p *Platform) operationTarget(e *core.RequestEvent) (*rpcTarget, error) {
 	}
 	// A runtime may need its setup action before opening its listening port.
 	// Keep release/version/generation pinning, but allow the current starting jail.
-	cells, err := serviceInteractiveCells(e.App, s)
+	cells, err := interactiveCells(e.Request.Context(), e.App, s)
 	if err != nil {
 		return nil, err
 	}

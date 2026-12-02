@@ -20,7 +20,9 @@ user wants it live, start it first:
 ["services", "update", "<service>", "--desired-state", "running"]
 ```
 
-Starting a service that already has a `release` runs that release right away,
+A running On-demand service can deploy while sleeping. Its first HTTP request, including a probe, wakes the new release. Keep the saved scale setting when deploying.
+
+Starting an always-on service that already has a `release` runs that release right away,
 without a deployment record: check it with the probe in step 4. If the user
 asked for new code, or the service has no release yet, deploy as below.
 

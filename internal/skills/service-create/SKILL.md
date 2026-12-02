@@ -34,6 +34,7 @@ the user when the code doesn't make the choice obvious.
 | `compiled_default`, `target_binary_example` | The build produces one binary. Set `compiled` to true and `target_binary` to its path |
 | `required_envs` | Variables the service must have. Set them in step 4; store secret ones as secret |
 | `requirements` | `private_network` means the service needs a `network`. `services` names runtimes that should already run on that network, such as a database. `networks list` shows the namespace's networks, and `namespaces service-options --network <network>` the services already on one |
+| `ondemand` | For a public web service requested on demand, set `--ondemand --cell-count 1`. Use `--ondemand=false --cell-count 1` to run continuously or `--ondemand=false --cell-count 0` to scale to zero |
 | `env_reference` | The runtime's own documentation of its variables |
 | `models` | The tiers this runtime can use, per model, smallest first |
 
