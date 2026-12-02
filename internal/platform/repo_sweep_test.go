@@ -2,6 +2,7 @@ package platform
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -278,5 +279,76 @@ func TestRepoSweepDeletedNamespaceRoot(t *testing.T) {
 	}
 	if len(s.NamespaceDrops) != 0 {
 		t.Fatalf("drops = %+v", s.NamespaceDrops)
+	}
+}
+
+// A namespace that still exists but has nothing on a runner leaves an empty root there that
+// no snapshot sends a key for, so after a reboot it stays locked for good.
+func TestRepoSweepIdleNamespaceRoot(t *testing.T) {
+	svc, runner, report, app := sweepFixture(t)
+	idle := mustCreate(t, app, "namespaces", map[string]any{"slug": "idle", "kind": "shared"})
+	start := time.Now()
+	sweep := func(at time.Time) *api.WatchResponse {
+		t.Helper()
+		report(map[string][]string{idle.Id: nil, svc.GetString("namespace"): {svc.Id}}, at)
+		if err := sweepRepoDatasets(app, at); err != nil {
+			t.Fatal(err)
+		}
+		r, _ := app.FindRecordById("runners", runner.Id)
+		s, err := snapshot(app, r.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if s := sweep(start); !slices.Equal(s.NamespaceDrops, []string{idle.Id}) {
+		t.Fatalf("idle: %+v", s.NamespaceDrops)
+	}
+
+	// A volume on this runner keeps them, and its key with them, until it's deleted.
+	vol := mustCreate(t, app, "volumes", map[string]any{"namespace": idle.Id, "name": "data", "pool": firstPool(t, app), "size_mb": 1, "runner": runner.Id})
+	if s := sweep(start.Add(time.Hour)); len(s.NamespaceDrops) != 0 {
+		t.Fatalf("with a volume: %+v", s.NamespaceDrops)
+	}
+	vol, err := app.FindRecordById("volumes", vol.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vol.Set("status", "ready")
+	vol.Set("desired_state", "deleted")
+	if err := app.Save(vol); err != nil {
+		t.Fatal(err)
+	}
+	// Until the runner has destroyed it, the volume is still in the snapshot.
+	if s := sweep(start.Add(2 * time.Hour)); len(s.NamespaceDrops) != 0 {
+		t.Fatalf("volume being destroyed: %+v", s.NamespaceDrops)
+	}
+	if err := app.Delete(vol); err != nil {
+		t.Fatal(err)
+	}
+	if s := sweep(start.Add(3 * time.Hour)); !slices.Equal(s.NamespaceDrops, []string{idle.Id}) {
+		t.Fatalf("volume destroyed: %+v", s.NamespaceDrops)
+	}
+
+	// A service, even one with nothing on this runner, keeps them too.
+	var ok bool
+	ok, err = namespaceIdleOnRunner(app, svc.GetString("namespace"), runner.Id)
+	if err != nil || ok {
+		t.Fatalf("a namespace with a service is idle: %v %v", ok, err)
+	}
+
+	// A key in the snapshot keeps a stored drop from going out.
+	r, _ := app.FindRecordById("runners", runner.Id)
+	ns := svc.GetString("namespace")
+	r.Set("repo_drops", []string{ns})
+	if err := app.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	s := &api.WatchResponse{NamespaceKeys: []api.NamespaceKey{{NamespaceID: ns}}}
+	if err := fillServiceDrops(app, s, r); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.NamespaceDrops) != 0 {
+		t.Fatalf("with a key: %+v", s.NamespaceDrops)
 	}
 }

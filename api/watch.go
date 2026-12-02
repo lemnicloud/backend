@@ -69,7 +69,8 @@ type WatchResponse struct {
 	NamespaceKeys []NamespaceKey `json:"-"`
 	// ServiceDrops are service datasets to destroy, because their services no longer exist.
 	ServiceDrops []ServiceDrop `json:"service_drops,omitempty"`
-	// NamespaceDrops are namespaces that no longer exist, whose empty roots to destroy.
+	// NamespaceDrops are namespaces whose empty roots to destroy: they no longer exist, or
+	// have nothing left on this runner.
 	NamespaceDrops []string `json:"namespace_drops,omitempty"`
 }
 
