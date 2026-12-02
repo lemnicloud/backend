@@ -67,7 +67,11 @@ func authenticateClient(app core.App, r *http.Request, form url.Values) (*core.R
 }
 
 type issuance struct {
-	session                             *core.Record
+	session *core.Record
+	// kept is a confidential client's refresh token, returned again instead of a new one, and
+	// keptValue its value.
+	kept                                *core.Record
+	keptValue                           string
 	scopes                              []string
 	resources                           []string
 	deadline                            time.Time
@@ -220,6 +224,13 @@ func (p *Provider) refresh(app core.App, key digester, client *core.Record, form
 		}
 		issue.resources = resources
 	}
+	// A confidential client keeps its refresh token: it must authenticate to use it, so OAuth
+	// 2.1 doesn't require rotation, and Google's clients such as Gemini expect the same token
+	// back. issueTokens extends it. A public client's token is spent and replaced.
+	if client.GetString("preset") == "web" {
+		issue.kept, issue.keptValue = token, form.Get("refresh_token")
+		return issue, nil
+	}
 	token.Set("spent", true)
 	return issue, app.Save(token)
 }
@@ -314,6 +325,10 @@ func (p *Provider) issueTokens(app core.App, key digester, issue *issuance, now 
 	var refresh, idToken string
 	if issue.identityRequest != nil {
 		idToken, err = p.idToken(app, issue.client, issue.identityRequest, issue.connection, access, now)
+	} else if issue.kept != nil {
+		refresh = issue.keptValue
+		issue.kept.Set("expires", now.Add(min(refreshIdle, issue.deadline.Sub(now))))
+		err = app.Save(issue.kept)
 	} else {
 		refresh, err = save("refresh", "ac_ort_", now.Add(min(refreshIdle, issue.deadline.Sub(now))))
 	}

@@ -25,7 +25,7 @@ func (p *Provider) Authorize(e *core.RequestEvent) error {
 	if e.Request.Method == http.MethodPost {
 		q, err = tokenForm(e.Request)
 	}
-	if err != nil || !validParams(q) || len(q.Get("state")) > 1024 {
+	if err != nil || !validParams(q) || len(q.Get("state")) > maxState {
 		return oauthError(e, invalidRequest)
 	}
 	if wait := p.wait(e, q.Get("client_id")); wait != 0 {

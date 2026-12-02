@@ -101,15 +101,22 @@ func TestOAuthTokenCore(t *testing.T) {
 		t.Fatalf("unexpected protected resource metadata: %v", resourceMeta)
 	}
 	verifier := oauth2.GenerateVerifier()
+	// Gemini sends a state of over 1 KB. It comes back unchanged.
+	clientState := strings.Repeat("Gemini-state_", 100)
 	authParams := url.Values{"client_id": {clientID}, "redirect_uri": {callback}, "response_type": {"code"},
 		"code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "code_challenge_method": {"S256"},
-		"scope": {"namespaces:read namespaces:write"}, "state": {"client-state"}, "resource": {resource}}
+		"scope": {"namespaces:read namespaces:write"}, "state": {clientState}, "resource": {resource}}
 	bad := authParams.Get("redirect_uri") + "&other=1"
 	authParams.Set("redirect_uri", bad)
 	if rec := call("GET", "/oauth/authorize?"+authParams.Encode(), "", "", "", nil); rec.Code != 400 || rec.Header().Get("Location") != "" {
 		t.Fatal("unregistered callback was accepted")
 	}
 	authParams.Set("redirect_uri", callback)
+	authParams.Set("state", strings.Repeat("s", 4097))
+	if rec := call("GET", "/oauth/authorize?"+authParams.Encode(), "", "", "", nil); rec.Code != 400 || rec.Header().Get("Location") != "" {
+		t.Fatal("an overlong state was accepted")
+	}
+	authParams.Set("state", clientState)
 
 	authorize := func() string {
 		t.Helper()
@@ -131,7 +138,7 @@ func TestOAuthTokenCore(t *testing.T) {
 		}
 		query := redirect.Query()
 		if redirect.Host != "status.example.test" || query.Get("source") != "angelbase" ||
-			query.Get("state") != "client-state" || query.Get("iss") != meta["issuer"] || query.Get("code") == "" {
+			query.Get("state") != clientState || query.Get("iss") != meta["issuer"] || query.Get("code") == "" {
 			t.Fatal("callback did not carry the validated authorization")
 		}
 		return query.Get("code")
@@ -166,13 +173,12 @@ func TestOAuthTokenCore(t *testing.T) {
 		t.Fatal(failure)
 	}
 	refresh.Del("scope")
+	// A confidential client keeps its refresh token, as Gemini expects.
 	second := tokenCall(refresh, 200)
-	if second["refresh_token"] == first["refresh_token"] {
-		t.Fatal("refresh did not rotate")
+	if second["refresh_token"] != first["refresh_token"] || second["access_token"] == first["access_token"] {
+		t.Fatal("a confidential client's refresh token was rotated")
 	}
-	tokenCall(refresh, 400)
-	refresh.Set("refresh_token", second["refresh_token"])
-	tokenCall(refresh, 400)
+	tokenCall(refresh, 200)
 
 	exchange.Set("code", authorize())
 	another := tokenCall(exchange, 200)
@@ -244,7 +250,16 @@ func TestOAuthTokenCore(t *testing.T) {
 	}
 	publicExchange := url.Values{"grant_type": {"authorization_code"}, "client_id": {native["client_id"]},
 		"code": {nativeRedirect.Query().Get("code")}, "redirect_uri": {nativeCallback}, "code_verifier": {verifier}, "resource": {resource}}
-	response(call("POST", "/oauth/token", "application/x-www-form-urlencoded", "", publicExchange.Encode(), nil), 200)
+	publicTokens := response(call("POST", "/oauth/token", "application/x-www-form-urlencoded", "", publicExchange.Encode(), nil), 200)
+	// A public client's refresh token rotates, and reusing a spent one revokes its family.
+	publicRefresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {native["client_id"]}, "refresh_token": {publicTokens["refresh_token"]}}
+	renewed := response(call("POST", "/oauth/token", "application/x-www-form-urlencoded", "", publicRefresh.Encode(), nil), 200)
+	if renewed["refresh_token"] == publicTokens["refresh_token"] || !strings.HasPrefix(renewed["refresh_token"], "ac_ort_") {
+		t.Fatal("a public client's refresh did not rotate")
+	}
+	response(call("POST", "/oauth/token", "application/x-www-form-urlencoded", "", publicRefresh.Encode(), nil), 400)
+	publicRefresh.Set("refresh_token", renewed["refresh_token"])
+	response(call("POST", "/oauth/token", "application/x-www-form-urlencoded", "", publicRefresh.Encode(), nil), 400)
 
 	exchange.Set("code", authorize())
 	user.Set("approved", false)

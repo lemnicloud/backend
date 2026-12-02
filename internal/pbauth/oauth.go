@@ -32,6 +32,9 @@ const (
 	accessLifetime  = time.Hour
 	refreshIdle     = 30 * 24 * time.Hour
 	refreshMax      = 365 * 24 * time.Hour
+
+	// maxState bounds the state parameter. OAuth sets no limit, and Gemini sends over 1 KB.
+	maxState = 4096
 )
 
 type Config struct {
