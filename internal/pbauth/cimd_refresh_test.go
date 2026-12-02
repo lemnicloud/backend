@@ -85,3 +85,46 @@ func TestCIMDClientRefresh(t *testing.T) {
 		t.Fatalf("disabled client: %v, %d fetches", err, fetches)
 	}
 }
+
+// A CIMD document's loopback callbacks match on any port, localhost included, because a CLI
+// such as Claude Code registers http://localhost/callback and listens on a free port.
+func TestCIMDLoopbackCallback(t *testing.T) {
+	app, err := tests.NewTestApp(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Cleanup)
+	const id = "https://claude.example/oauth/claude-code-client-metadata"
+	p := Register(app, Config{Scopes: []string{"namespaces:read"},
+		CIMDHosts: func(core.App) []string { return []string{"claude.example"} }})
+	p.fetch = func(context.Context, *url.URL) (clientDocument, error) {
+		return clientDocument{ID: id, Name: "Claude Code", AuthMethod: "none",
+			Callbacks: []string{"http://localhost/callback", "http://127.0.0.1/callback"}}, nil
+	}
+	authorize := func(callback string) (*core.Record, error) {
+		e := &core.RequestEvent{App: app}
+		e.Request = httptest.NewRequest("GET", "/oauth/authorize", nil)
+		return p.authorizeClient(e, id, callback)
+	}
+	client, err := authorize("http://localhost:49168/callback")
+	if err != nil {
+		t.Fatalf("first authorization: %v", err)
+	}
+	for callback, want := range map[string]bool{
+		"http://localhost:49168/callback": true,
+		"http://localhost:1234/callback":  true,
+		"http://127.0.0.1:5555/callback":  true,
+		"http://localhost:49168/other":    false,
+		"http://127.0.0.2:5555/callback":  false,
+		"https://localhost:443/callback":  false,
+	} {
+		if got := matchingCallback(client, callback); got != want {
+			t.Errorf("matchingCallback(%q) = %v, want %v", callback, got, want)
+		}
+	}
+	// A path the document doesn't list stays refused, on any port.
+	p.refreshed.Clear()
+	if client, err := authorize("http://localhost:9/elsewhere"); err != nil || matchingCallback(client, "http://localhost:9/elsewhere") {
+		t.Fatalf("unlisted loopback path: %v", err)
+	}
+}

@@ -98,7 +98,7 @@ func (p *Provider) document(e *core.RequestEvent, u *url.URL, id, callback strin
 	if err != nil || document.ID != id || strings.TrimSpace(document.Name) == "" || len(document.Name) > 100 ||
 		!document.supportsPublicAuth() || len(document.Callbacks) == 0 ||
 		(len(document.GrantTypes) > 0 && !slices.Contains(document.GrantTypes, "authorization_code")) ||
-		!slices.Contains(document.Callbacks, callback) {
+		!validCallback("mcp", callback) || !callbackListed("mcp", document.Callbacks, callback) {
 		return clientDocument{}, invalidClient
 	}
 	return document, nil

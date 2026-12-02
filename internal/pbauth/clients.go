@@ -251,23 +251,27 @@ func validCallback(preset, raw string) bool {
 	case "native":
 		return loopbackCallback(u)
 	case "mcp":
-		return u.Scheme == "https" && u.Hostname() != "" || loopbackCallback(u) ||
-			u.Scheme == "http" && u.Hostname() == "localhost" && u.Port() != ""
+		return u.Scheme == "https" && u.Hostname() != "" || loopbackCallback(u)
 	default:
 		return false
 	}
 }
 
+// loopbackCallback reports a native app's loopback redirect. localhost counts too: RFC 8252
+// discourages it, but MCP clients such as Claude Code register it.
 func loopbackCallback(u *url.URL) bool {
-	return u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
+	return u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost")
 }
 
 func matchingCallback(client *core.Record, raw string) bool {
 	preset := client.GetString("preset")
-	if !validCallback(preset, raw) {
-		return false
-	}
-	callbacks := strings.Fields(client.GetString("redirect_uris"))
+	return validCallback(preset, raw) && callbackListed(preset, strings.Fields(client.GetString("redirect_uris")), raw)
+}
+
+// callbackListed reports whether raw is one of callbacks. A native or MCP client's loopback
+// callback matches on any port, as RFC 8252 section 7.3 requires: the app picks a free port
+// when it starts listening.
+func callbackListed(preset string, callbacks []string, raw string) bool {
 	if slices.Contains(callbacks, raw) {
 		return true
 	}

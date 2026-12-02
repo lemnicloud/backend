@@ -142,11 +142,12 @@ func TestOAuthMCPClient(t *testing.T) {
 			if !slices.Equal(scopes, want) {
 				t.Fatalf("MCP discovery requested scopes %v, want %v", scopes, want)
 			}
-			wrongPort := *request
-			params := wrongPort.Query()
-			params.Set("redirect_uri", "http://localhost:8788/callback")
-			wrongPort.RawQuery = params.Encode()
-			f.call(t, "GET", wrongPort.RequestURI(), "", nil, 400, nil)
+			// A loopback callback matches on any port, but only on its registered path.
+			wrongPath := *request
+			params := wrongPath.Query()
+			params.Set("redirect_uri", "http://localhost:8788/elsewhere")
+			wrongPath.RawQuery = params.Encode()
+			f.call(t, "GET", wrongPath.RequestURI(), "", nil, 400, nil)
 			headers := f.call(t, "GET", request.RequestURI(), "", nil, 302, nil)
 			path := "/api/oauth/consent/" + strings.TrimPrefix(headers.Get("Location"), "/app/consent/")
 			var decision struct {
