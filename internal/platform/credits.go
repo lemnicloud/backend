@@ -84,6 +84,11 @@ func randomCreditMinute() (int, error) {
 }
 
 func (p *Platform) bindCredits() {
+	p.app.Cron().MustAdd("resetMonthlyAllowances", "0 0 1 * *", func() {
+		if err := resetMonthlyAllowances(p.app); err != nil {
+			p.app.Logger().Error("resetting monthly allowances", "error", err)
+		}
+	})
 	// Every five minutes, charge the namespaces whose fixed minute is now.
 	// The query looks back one hour from that minute.
 	p.app.Cron().MustAdd("chargeCredits", "*/5 * * * *", func() {
@@ -127,12 +132,12 @@ func (p *Platform) bindCredits() {
 				return err
 			}
 			orig := e.Record.Original()
-			for _, field := range []string{"credits", "allowance_credit", "allowance_month", "credits_hour"} {
+			for _, field := range []string{"credits", "allowance_credit", "credits_hour"} {
 				if fresh.GetRaw(field) != orig.GetRaw(field) {
 					return errors.New("the namespace balance changed while measuring usage; retry the charge")
 				}
 			}
-			debitNamespaceCredits(tx, e.Record, cost, now)
+			debitNamespaceCredits(e.Record, cost)
 			e.Record.Set("credits_hour", now.Format("2006-01-02T15"))
 			e.Record.IgnoreUnchangedFields(true)
 			e.App = tx
@@ -146,9 +151,8 @@ func (p *Platform) bindCredits() {
 // priced by each tier's credits_per_hour. A namespace is charged at most once per UTC hour.
 // Afterwards, every namespace already below zero has its paid cells stopped.
 func chargeCredits(app core.App, now time.Time) error {
-	allowanceErr := refreshMonthlyAllowances(app, now)
 	billErr := billDueNamespaces(app, now)
-	return errors.Join(allowanceErr, billErr, stopOverdrawnNamespaces(app))
+	return errors.Join(billErr, stopOverdrawnNamespaces(app))
 }
 
 func billDueNamespaces(app core.App, now time.Time) error {
@@ -207,7 +211,7 @@ func billDueNamespaces(app core.App, now time.Time) error {
 			if err != nil {
 				return err
 			}
-			debitNamespaceCredits(tx, fresh, cost, now)
+			debitNamespaceCredits(fresh, cost)
 			fresh.Set("credits_hour", hour)
 			return tx.Save(fresh)
 		})

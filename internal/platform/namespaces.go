@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -24,7 +23,7 @@ var namespaceRoles = []string{"owner", "admin", "developer", "viewer"}
 var roleFields = []string{"readers", "writers", "admins"}
 
 // Set by the backend, never by an API client.
-var backendNamespaceFields = []string{"grafana_org_id", "logs_account_id", "credits_hour", "credits_minute", "encryption_key", "allowance_credit", "allowance_month"}
+var backendNamespaceFields = []string{"grafana_org_id", "logs_account_id", "credits_hour", "credits_minute", "encryption_key", "allowance_credit"}
 
 func (p *Platform) bindNamespaces() {
 	// Personal namespace pictures belong to personal_for, which may be another user
@@ -180,8 +179,6 @@ func (p *Platform) bindNamespaces() {
 		e.Record.Set("logs_account_id", account)
 		e.Record.Set("credits_minute", minute)
 		e.Record.Set("charge_credits", false)
-		allowance, _ := configNumber(e.App, monthlyAllowanceKey)
-		refreshMonthlyAllowance(e.Record, time.Now().UTC().Format("2006-01"), allowance)
 		// The key is bound to the namespace's id, so the id has to be settled first.
 		if e.Record.Id == "" {
 			e.Record.Set("id", core.GenerateDefaultRandomId())

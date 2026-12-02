@@ -9,58 +9,96 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
-func TestMonthlyAllowanceRollover(t *testing.T) {
+func TestMonthlyAllowanceReset(t *testing.T) {
 	app := newApp(t)
 	ns := mustCreate(t, app, "namespaces", map[string]any{"slug": "existing", "kind": "shared", "credits": -30})
 	setConfig(t, app, monthlyAllowanceKey, 100)
-	currentMonth := time.Now().UTC().Format("2006-01")
 	newNamespace := mustCreate(t, app, "namespaces", map[string]any{"slug": "new-project", "kind": "shared", "credits": 10})
-	if newNamespace.GetString("allowance_month") != currentMonth || availableCredits(newNamespace) != 110 {
-		t.Fatalf("new namespace allowance = %v, month = %q", newNamespace.GetFloat("allowance_credit"), newNamespace.GetString("allowance_month"))
+	if availableCredits(newNamespace) != 10 {
+		t.Fatalf("new namespace allowance = %v", newNamespace.GetFloat("allowance_credit"))
 	}
 	override := mustCreate(t, app, "namespaces", map[string]any{"slug": "override", "kind": "shared", "monthly_allowance_credit": 200})
 	disabled := mustCreate(t, app, "namespaces", map[string]any{"slug": "disabled", "kind": "shared", "monthly_allowance_credit": -1})
 	system := mustCreate(t, app, "namespaces", map[string]any{"slug": "infra", "kind": "system"})
-	if availableCredits(override) != 200 || availableCredits(disabled) != 0 || availableCredits(system) != 0 {
-		t.Fatal("namespace override, opt-out, or system exemption was ignored")
-	}
-	start := time.Date(2026, time.November, 15, 0, 0, 0, 0, time.UTC)
-	nextMonth := time.Date(2026, time.December, 1, 7, 0, 0, 0, time.FixedZone("Jakarta", 7*60*60))
-	tick := func(now time.Time) {
+	reset := func() {
 		t.Helper()
-		if err := chargeCredits(app, now); err != nil {
+		if err := resetMonthlyAllowances(app); err != nil {
 			t.Fatal(err)
 		}
 	}
-	check := func(credits, allowance float64, month string) *core.Record {
+	check := func(credits, allowance float64) *core.Record {
 		t.Helper()
 		fresh, err := app.FindRecordById("namespaces", ns.Id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if fresh.GetFloat("credits") != credits || fresh.GetFloat("allowance_credit") != allowance || fresh.GetString("allowance_month") != month {
-			t.Fatalf("balance = %v + %v, month = %q; want %v + %v, %q", fresh.GetFloat("credits"), fresh.GetFloat("allowance_credit"), fresh.GetString("allowance_month"), credits, allowance, month)
+		if fresh.GetFloat("credits") != credits || fresh.GetFloat("allowance_credit") != allowance {
+			t.Fatalf("balance = %v + %v, want %v + %v", fresh.GetFloat("credits"), fresh.GetFloat("allowance_credit"), credits, allowance)
 		}
 		return fresh
 	}
-	tick(start)
-	fresh := check(0, 70, "2026-11")
-	debitNamespaceCredits(app, fresh, 60, start)
+	reset()
+	for id, want := range map[string]float64{newNamespace.Id: 110, override.Id: 200, disabled.Id: 0, system.Id: 0} {
+		fresh, err := app.FindRecordById("namespaces", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := availableCredits(fresh); got != want {
+			t.Errorf("%s balance = %v, want %v", fresh.GetString("slug"), got, want)
+		}
+	}
+	fresh := check(0, 70)
+	debitNamespaceCredits(fresh, 60)
 	if err := app.Save(fresh); err != nil {
 		t.Fatal(err)
 	}
 	setConfig(t, app, monthlyAllowanceKey, 150)
-	tick(nextMonth.Add(-5 * time.Minute))
-	check(0, 10, "2026-11")
-	tick(nextMonth)
-	tick(nextMonth.Add(5 * time.Minute))
-	fresh = check(0, 150, "2026-12")
+	check(0, 10)
+	reset()
+	fresh = check(0, 150)
 	fresh.Set("monthly_allowance_credit", -1)
 	if err := app.Save(fresh); err != nil {
 		t.Fatal(err)
 	}
-	tick(nextMonth.AddDate(0, 1, 0))
-	check(0, 0, "2026-12")
+	reset()
+	check(0, 0)
+}
+
+func TestMonthlyAllowanceCron(t *testing.T) {
+	app := newApp(t)
+	setConfig(t, app, monthlyAllowanceKey, 100)
+	ns := mustCreate(t, app, "namespaces", map[string]any{"slug": "project", "kind": "shared"})
+	if err := chargeCredits(app, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := app.FindRecordById("namespaces", ns.Id)
+	if err != nil || fresh.GetFloat("allowance_credit") != 0 {
+		t.Fatalf("billing should leave the allowance alone: %v", err)
+	}
+	for _, job := range app.Cron().Jobs() {
+		if job.Id() != "resetMonthlyAllowances" {
+			continue
+		}
+		if job.Expression() != "0 0 1 * *" {
+			t.Fatalf("reset schedule = %q", job.Expression())
+		}
+		job.Run()
+		fresh, err = app.FindRecordById("namespaces", ns.Id)
+		if err != nil || fresh.GetFloat("allowance_credit") != 100 {
+			t.Fatalf("monthly cron should grant the allowance: %v", err)
+		}
+		debitNamespaceCredits(fresh, 100)
+		if err := app.Save(fresh); err != nil {
+			t.Fatal(err)
+		}
+		job.Run()
+		fresh, err = app.FindRecordById("namespaces", ns.Id)
+		if err != nil || fresh.GetFloat("allowance_credit") != 100 {
+			t.Fatalf("running the job again should reset the allowance: %v", err)
+		}
+		return
+	}
+	t.Fatal("monthly allowance cron is missing")
 }
 
 func TestMonthlyAllowanceFieldsAreProtected(t *testing.T) {
@@ -70,7 +108,7 @@ func TestMonthlyAllowanceFieldsAreProtected(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := userToken(t, app, "alice")
-	body := `{"slug":"project","kind":"shared","monthly_allowance_credit":500,"allowance_credit":999,"allowance_month":"2099-01"}`
+	body := `{"slug":"project","kind":"shared","monthly_allowance_credit":500,"allowance_credit":999}`
 	base := "/api/collections/namespaces/records"
 	activityCall(t, app, token, http.MethodPost, base, body, 200)
 	ns, err := app.FindFirstRecordByData("namespaces", "slug", "project")
@@ -83,12 +121,12 @@ func TestMonthlyAllowanceFieldsAreProtected(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if fresh.GetFloat("monthly_allowance_credit") != override || fresh.GetFloat("allowance_credit") != 100 || fresh.GetString("allowance_month") != time.Now().UTC().Format("2006-01") {
-			t.Fatalf("override = %v, allowance = %v, month = %q", fresh.GetFloat("monthly_allowance_credit"), fresh.GetFloat("allowance_credit"), fresh.GetString("allowance_month"))
+		if fresh.GetFloat("monthly_allowance_credit") != override || fresh.GetFloat("allowance_credit") != 0 {
+			t.Fatalf("override = %v, allowance = %v", fresh.GetFloat("monthly_allowance_credit"), fresh.GetFloat("allowance_credit"))
 		}
 	}
 	assertFields(0)
-	patch := `{"monthly_allowance_credit":500,"allowance_credit":999,"allowance_month":"2099-01"}`
+	patch := `{"monthly_allowance_credit":500,"allowance_credit":999}`
 	activityCall(t, app, token, http.MethodPatch, base+"/"+ns.Id, patch, 200)
 	assertFields(0)
 	activityCall(t, app, superuserToken(t, app), http.MethodPatch, base+"/"+ns.Id, patch, 200)

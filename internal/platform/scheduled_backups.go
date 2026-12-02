@@ -224,6 +224,6 @@ func chargeExport(app core.App, b *core.Record) error {
 	if cost <= 0 {
 		return nil
 	}
-	debitNamespaceCredits(app, ns, cost, time.Now())
+	debitNamespaceCredits(ns, cost)
 	return app.Save(ns)
 }

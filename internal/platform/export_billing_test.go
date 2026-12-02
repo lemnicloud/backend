@@ -84,7 +84,7 @@ func TestFailedExportPaysForWhatItArchived(t *testing.T) {
 	if err := f.app.Save(f.ns); err != nil {
 		t.Fatal(err)
 	}
-	if err := chargeCredits(f.app, time.Now()); err != nil {
+	if err := resetMonthlyAllowances(f.app); err != nil {
 		t.Fatal(err)
 	}
 	_, _, b, snapshot := startExportFixture(t, f)

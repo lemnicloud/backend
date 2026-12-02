@@ -54,6 +54,9 @@ func TestChargeCredits(t *testing.T) {
 
 	now := time.Date(2026, 11, 4, 18, 0, 0, 0, time.UTC)
 	setConfig(t, app, monthlyAllowanceKey, 1)
+	if err := resetMonthlyAllowances(app); err != nil {
+		t.Fatal(err)
+	}
 	if err := chargeCredits(app, now); err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +107,10 @@ func TestServiceCreditForecast(t *testing.T) {
 		t.Fatal(err)
 	}
 	ns, _ := app.FindFirstRecordByData("namespaces", "personal_for", user.Id)
+	if err := resetMonthlyAllowances(app); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ = app.FindRecordById("namespaces", ns.Id)
 	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
 	tier := mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "credits_per_hour": 50000})
 	same := mustCreate(t, app, "tiers", map[string]any{"name": "ax1b", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true, "credits_per_hour": 50000})
@@ -204,7 +211,7 @@ func TestCreditsStopPaidCells(t *testing.T) {
 	if err := app.Save(ns); err != nil {
 		t.Fatal(err)
 	}
-	if err := chargeCredits(app, time.Now()); err != nil {
+	if err := resetMonthlyAllowances(app); err != nil {
 		t.Fatal(err)
 	}
 	if running() != 1 {
