@@ -17,7 +17,7 @@ func TestSkills(t *testing.T) {
 			t.Errorf("%s: say when to use the skill in its description", skill.Name)
 		}
 	}
-	if strings.Join(names, ",") != "service-create,service-deploy,service-source-edit" {
+	if strings.Join(names, ",") != "service-create,service-deploy,service-investigate,service-source-edit" {
 		t.Fatalf("skills %v", names)
 	}
 	if _, err := Load("service-deploy"); err != nil {

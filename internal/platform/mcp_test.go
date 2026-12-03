@@ -172,7 +172,10 @@ func TestHostedMCP(t *testing.T) {
 		t.Fatal("empty resource catalog")
 	}
 	var matches struct {
-		Commands []struct{ Command, Tool, Access string }
+		Commands []struct {
+			Command, Tool, Access string
+			StartArgs             []string `json:"start_args"`
+		}
 	}
 	discover("services", &matches)
 	if len(matches.Commands) == 0 || !strings.HasPrefix(matches.Commands[0].Command, "services ") {
@@ -181,6 +184,28 @@ func TestHostedMCP(t *testing.T) {
 	discover("show deployment logs", &matches)
 	if len(matches.Commands) == 0 || len(matches.Commands) > 5 || matches.Commands[0].Command != "services build-log" || matches.Commands[0].Tool != readTool {
 		t.Fatalf("unexpected search results: %+v", matches)
+	}
+	for _, query := range []string{"why is checkout slow", "check the 502s", "investigate unhealthy service", "did the last deploy break it"} {
+		discover(query, &matches)
+		if len(matches.Commands) == 0 || matches.Commands[0].Command != "services observe" || matches.Commands[0].Tool != readTool || strings.Join(matches.Commands[0].StartArgs, " ") != "services observe <service>" {
+			t.Fatalf("expected observation first for %q, got %+v", query, matches)
+		}
+	}
+	for _, command := range []string{"observe", "logs", "metrics"} {
+		var detail struct {
+			Command, Tool, Access, Method, Syntax string
+			ExampleArgs                           []string `json:"example_args"`
+		}
+		discover("services "+command, &detail)
+		if detail.Command != "services "+command || detail.Tool != readTool || detail.Access != "read" || detail.Method != http.MethodGet || !strings.Contains(detail.Syntax, "<service>") {
+			t.Fatalf("bad telemetry discovery for %s: %+v", command, detail)
+		}
+	}
+	call(reader, readTool, false, "not_configured", "services", "observe", service.GetString("name"))
+	call(outsider, readTool, true, "404", "services", "observe", service.Id)
+	call(reader, readTool, true, "503", "services", "metrics", service.Id)
+	if text := invoke(reader, skillTool, map[string]any{"name": "service-investigate"}, false); !strings.Contains(text, "services observe") {
+		t.Fatalf("investigation skill not loaded: %s", text)
 	}
 	discover("zzzznomatch", &matches)
 	if len(matches.Commands) != 0 {

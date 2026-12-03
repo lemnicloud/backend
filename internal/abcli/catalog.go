@@ -49,6 +49,7 @@ type display struct {
 
 type operation struct {
 	Name                 string   `json:"x-cli"`
+	Intents              []string `json:"x-cli-intents"`
 	Level                string   `json:"x-access-level"`
 	Display              *display `json:"x-display"`
 	Summary, Description string

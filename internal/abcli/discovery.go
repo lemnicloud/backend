@@ -22,11 +22,12 @@ const (
 )
 
 type commandMatch struct {
-	Command      string `json:"command"`
-	Summary      string `json:"summary"`
-	Access       string `json:"access"`
-	Tool         string `json:"tool,omitempty"`
-	TerminalOnly bool   `json:"terminal_only,omitempty"`
+	Command      string   `json:"command"`
+	Summary      string   `json:"summary"`
+	Access       string   `json:"access"`
+	Tool         string   `json:"tool,omitempty"`
+	TerminalOnly bool     `json:"terminal_only,omitempty"`
+	StartArgs    []string `json:"start_args,omitempty"`
 	// Fields are the body fields the query matched, such as desired_state for "stop a
 	// service". Set them with the command's flags or --data.
 	Fields []string `json:"fields,omitempty"`
@@ -38,6 +39,8 @@ type searchEntry struct {
 	// resource and action hold the search terms of the command's two name parts, such as
 	// [service] and [list] for "services list".
 	resource, action []string
+	intents          [][]string
+	startArgs        []string
 	// fields maps each body field to its search terms: its name's words and its allowed
 	// values, such as desired_state to [desired state running stopped].
 	fields      map[string][]string
@@ -98,8 +101,23 @@ var loadDiscovery = sync.OnceValues(func() (discoveryIndex, error) {
 			}
 		}
 		resourceName, action, _ := strings.Cut(name, " ")
+		var intents [][]string
+		for _, hint := range cmd.Intents {
+			if ts := searchTerms(hint); len(ts) > 0 {
+				intents = append(intents, ts)
+			}
+		}
+		var startArgs []string
+		if cmd.readOnly() && len(intents) > 0 {
+			startArgs = strings.Fields(name)
+			for _, param := range cmd.PathArgs {
+				if param.Ref != "NamespaceId" {
+					startArgs = append(startArgs, "<"+param.Name+">")
+				}
+			}
+		}
 		index.entries = append(index.entries, searchEntry{match: match, terms: weights,
-			resource: searchTerms(resourceName), action: searchTerms(action), fields: fields, destructive: cmd.Level == "delete"})
+			resource: searchTerms(resourceName), action: searchTerms(action), fields: fields, destructive: cmd.Level == "delete", intents: intents, startArgs: startArgs})
 	}
 	return index, nil
 })
@@ -158,10 +176,10 @@ func (index discoveryIndex) search(query string) commandMatches {
 		}
 	}
 	type rankedMatch struct {
-		match           commandMatch
-		resource        string
-		named, pair     bool
-		matched, weight int
+		match               commandMatch
+		resource            string
+		named, pair, intent bool
+		matched, weight     int
 	}
 	all := func(words []string) bool {
 		return len(words) != 0 && !slices.ContainsFunc(words, func(word string) bool { return !terms[word] })
@@ -181,13 +199,21 @@ func (index discoveryIndex) search(query string) commandMatches {
 		// A query that names both a command's resource and its action, such as "list
 		// services", asks for that command, however many other words it has.
 		match.pair = match.named && all(entry.action)
+		// Exact resource/action requests still win. Otherwise explicit intent hints
+		// favor the command designed for this task over generic words like "check".
+		match.intent = slices.ContainsFunc(entry.intents, func(hint []string) bool {
+			return !slices.ContainsFunc(hint, func(term string) bool { return !said[term] })
+		})
 		for term, weight := range entry.terms {
 			if terms[term] {
 				match.matched++
 				match.weight += weight
 			}
 		}
-		if match.matched != 0 {
+		if match.intent {
+			match.match.StartArgs = entry.startArgs
+		}
+		if match.matched != 0 || match.intent {
 			ranked = append(ranked, match)
 		}
 	}
@@ -196,6 +222,11 @@ func (index discoveryIndex) search(query string) commandMatches {
 		switch {
 		case a.pair != b.pair:
 			if a.pair {
+				return -1
+			}
+			return 1
+		case a.intent != b.intent:
+			if a.intent {
 				return -1
 			}
 			return 1
@@ -228,6 +259,9 @@ func (index discoveryIndex) search(query string) commandMatches {
 	}
 	if len(commands) == 0 {
 		return commandMatches{commands, "No matching commands. Use an empty query to browse resources."}
+	}
+	if len(commands[0].StartArgs) != 0 {
+		return commandMatches{commands, "Use start_args with the listed read tool after replacing placeholders. Look up the exact command only if you need optional flags."}
 	}
 	return commandMatches{commands, "Use an exact command name as query for syntax and examples."}
 }

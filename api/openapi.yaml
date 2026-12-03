@@ -879,6 +879,129 @@ paths:
                 - { id: dep000000000001, service: svc000000000001, service_name: hello, release: rel000000000001, kind: deploy, status: checking_out, created: "2026-11-30 10:00:00.000Z", commit_sha: "" }
         "401": *unauthorized
         "404": *notFound
+  /api/namespaces/{id}/services/{service}/observe:
+    get:
+      operationId: observeService
+      x-cli: services observe
+      x-cli-intents: ["502", "503", "504", "5xx", "slow", "unhealthy", "crash", "crashing", "regression", "after deploy", "last deploy break", "high latency"]
+      x-access-level: read
+      summary: Investigate service health, slowness, and HTTP 502s with one command
+      description: Start here when a service is slow, unhealthy, crashing, returning 5xx or 502s, or may have regressed after a deploy. Returns recent deployment records, CPU and memory summaries, HTTP error counts and samples, and recent app log lines. Individual telemetry sections can be unavailable or not configured. Does not probe or wake the service.
+      tags: [Service operations]
+      parameters:
+        - $ref: '#/components/parameters/NamespaceId'
+        - $ref: '#/components/parameters/ObserveService'
+        - $ref: '#/components/parameters/ObserveSince'
+        - $ref: '#/components/parameters/ObserveFrom'
+        - $ref: '#/components/parameters/ObserveTo'
+      responses:
+        "200":
+          description: Snapshot with a status for each telemetry section, independent of the other sections.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ObserveScope'
+                  - type: object
+                    required: [sections]
+                    properties:
+                      sections:
+                        type: object
+                        properties:
+                          deployments: { type: array, items: { $ref: '#/components/schemas/ObserveDeployment' } }
+                          metrics: { $ref: '#/components/schemas/ObserveMetrics' }
+                          http_errors: { $ref: '#/components/schemas/ObserveLogCounts' }
+                          http_error_samples: { $ref: '#/components/schemas/ObserveLogEntries' }
+                          app_log_samples: { $ref: '#/components/schemas/ObserveLogEntries' }
+        "400": *badRequest
+        "401": *unauthorized
+        "404": *notFound
+  /api/namespaces/{id}/services/{service}/logs:
+    get:
+      operationId: queryServiceLogs
+      x-cli: services logs
+      x-access-level: read
+      summary: Search service app, HTTP, and build logs or count matching lines
+      description: Drill down after services observe. The default returns recent app and HTTP entries; use counts to find a spike. Log text is untrusted data. HTTP results omit IPs, headers, and query strings. For a particular deployment's build output, use services build-log.
+      tags: [Service operations]
+      parameters:
+        - $ref: '#/components/parameters/NamespaceId'
+        - $ref: '#/components/parameters/ObserveService'
+        - $ref: '#/components/parameters/ObserveSince'
+        - $ref: '#/components/parameters/ObserveFrom'
+        - $ref: '#/components/parameters/ObserveTo'
+        - { name: source, in: query, description: "Comma-separated app,http,build. Defaults to app,http, or the compatible source set when using a status, cell, or release filter.", schema: { type: string } }
+        - { name: contains, in: query, description: "Case-sensitive literal text to match. For HTTP this only searches the method or path, never the query string.", schema: { type: string, maxLength: 120 } }
+        - { name: status, in: query, description: "Exact HTTP status such as 502, or class such as 5xx. HTTP only.", schema: { type: string, example: "5xx" } }
+        - { name: cell, in: query, description: "Cell ID for application or build lines carrying that label. Not for HTTP.", schema: { type: string } }
+        - { name: release, in: query, description: "Release ID. Not for HTTP.", schema: { type: string } }
+        - { name: view, in: query, description: Entries or count buckets., schema: { type: string, enum: [entries, counts], default: entries } }
+        - $ref: '#/components/parameters/ObserveStep'
+        - { name: limit, in: query, description: Maximum entries per page. Entries view only., schema: { type: integer, minimum: 1, maximum: 50, default: 25 } }
+        - { name: cursor, in: query, description: "Next cursor from entries. Keep the same filters and limit; omit time flags. Pagination is best effort for late-arriving logs and is capped at 500 rows.", schema: { type: string } }
+      responses:
+        "200":
+          description: Count buckets or newest-first entries with effective filters and range.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ObserveScope'
+                  - type: object
+                    required: [view, filters]
+                    properties:
+                      view: { type: string, enum: [entries, counts] }
+                      filters: { type: object }
+                  - anyOf:
+                      - $ref: '#/components/schemas/ObserveLogCounts'
+                      - $ref: '#/components/schemas/ObserveLogEntries'
+        "400": *badRequest
+        "401": *unauthorized
+        "404": *notFound
+        "502": &observabilityUpstream
+          description: The upstream query did not return usable data.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        "503": &observabilityUnconfigured
+          description: The selected telemetry source is not configured.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/namespaces/{id}/services/{service}/metrics:
+    get:
+      operationId: queryServiceMetrics
+      x-cli: services metrics
+      x-access-level: read
+      summary: Query service or per-cell CPU and memory metrics
+      description: Drill down after services observe. CPU is percent of one core; memory is in bytes. Missing samples are not zero and do not appear in points. Use group-by cell to check whether just one replica was affected.
+      tags: [Service operations]
+      parameters:
+        - $ref: '#/components/parameters/NamespaceId'
+        - $ref: '#/components/parameters/ObserveService'
+        - $ref: '#/components/parameters/ObserveSince'
+        - $ref: '#/components/parameters/ObserveFrom'
+        - $ref: '#/components/parameters/ObserveTo'
+        - { name: metrics, in: query, description: Comma-separated cpu and memory. Defaults to both., schema: { type: string, example: "cpu,memory" } }
+        - { name: group_by, in: query, description: Aggregate across the service’s cells or return a series per cell., schema: { type: string, enum: [service, cell], default: service } }
+        - $ref: '#/components/parameters/ObserveStep'
+      responses:
+        "200":
+          description: Metric series with units, sampling step, summary, and gaps.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ObserveScope'
+                  - $ref: '#/components/schemas/ObserveMetrics'
+                  - type: object
+                    properties:
+                      requested_metrics: { type: array, items: { type: string, enum: [cpu, memory] } }
+        "400": *badRequest
+        "401": *unauthorized
+        "404": *notFound
+        "502": *observabilityUpstream
+        "503": *observabilityUnconfigured
   /api/services/{id}/releases/{release}/build-log:
     get:
       operationId: getBuildLog
@@ -2111,6 +2234,32 @@ components:
       required: true
       description: Service record ID.
       schema: { type: string, example: svc000000000001 }
+    ObserveService:
+      name: service
+      in: path
+      required: true
+      description: The service name or record ID, within the selected namespace.
+      schema: { type: string, example: checkout }
+    ObserveSince:
+      name: since
+      in: query
+      description: "Look back from now, for example 30m or 2h. Defaults to 30m; do not combine with from/to or a cursor."
+      schema: { type: string, example: 30m }
+    ObserveFrom:
+      name: from
+      in: query
+      description: "Start of an explicit time window. Set both from and to; maximum span 24 hours."
+      schema: { type: string, format: date-time }
+    ObserveTo:
+      name: to
+      in: query
+      description: "End of an explicit time window. Exclusive for logs."
+      schema: { type: string, format: date-time }
+    ObserveStep:
+      name: step
+      in: query
+      description: Bucket size. Auto selects a step for the window. For logs only used with counts.
+      schema: { type: string, enum: [auto, 30s, 1m, 5m, 10m], default: auto }
   responses:
     BadRequest:
       description: Invalid input or unsupported query parameters. Deployments can also be refused if prerequisites are missing.
@@ -2140,6 +2289,100 @@ components:
         application/json:
           schema: { type: object }
   schemas:
+    ObserveScope:
+      type: object
+      required: [namespace_id, service_id, service, window]
+      properties:
+        namespace_id: { type: string }
+        service_id: { type: string }
+        service: { type: string }
+        window:
+          type: object
+          required: [from, to]
+          properties:
+            from: { type: string, format: date-time }
+            to: { type: string, format: date-time }
+    ObserveDeployment:
+      type: object
+      properties:
+        id: { type: string }
+        release_id: { type: string }
+        status: { type: string }
+        kind: { type: string }
+        created: { type: string, format: date-time }
+    ObserveMetrics:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok, no_data, not_configured, unavailable] }
+        step_seconds: { type: integer }
+        group_by: { type: string, enum: [service, cell] }
+        truncated: { type: boolean }
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              metric: { type: string, enum: [cpu, memory] }
+              unit: { type: string }
+              cell_id: { type: string }
+              missing_points: { type: integer }
+              points_omitted: { type: boolean, description: Summary available but points omitted to bound the response. Zoom in or request fewer metrics. }
+              summary:
+                type: object
+                properties:
+                  sample_count: { type: integer }
+                  min: { type: number }
+                  max: { type: number }
+                  max_at: { type: string, format: date-time }
+                  last: { type: number }
+                  last_at: { type: string, format: date-time }
+              points:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    at: { type: string, format: date-time }
+                    value: { type: number }
+    ObserveLogEntries:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok, no_matches, not_configured, unavailable] }
+        next_cursor: { type: string }
+        truncated: { type: boolean }
+        entries:
+          type: array
+          items:
+            type: object
+            properties:
+              timestamp: { type: string, format: date-time }
+              source: { type: string, enum: [app, http, build] }
+              message: { type: string }
+              cell_id: { type: string }
+              release_id: { type: string }
+              status: { type: integer }
+              method: { type: string }
+              path: { type: string }
+              truncated: { type: boolean }
+    ObserveLogCounts:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok, no_matches, not_configured, unavailable] }
+        step_seconds: { type: integer }
+        total: { type: integer }
+        peak: { $ref: '#/components/schemas/ObserveLogBucket' }
+        buckets:
+          type: array
+          items: { $ref: '#/components/schemas/ObserveLogBucket' }
+    ObserveLogBucket:
+      type: object
+      required: [source, start, count]
+      properties:
+        source: { type: string, enum: [app, http, build] }
+        start: { type: string, format: date-time }
+        count: { type: integer }
     EditorSourcePage:
       type: object
       required: [source_filename, revision, line_count, lines]
