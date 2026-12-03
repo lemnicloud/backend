@@ -37,6 +37,12 @@ func TestDiscoverySearchRanksNamedCommands(t *testing.T) {
 		{"scale service to 3 cells", []string{"services update"}, "services update"},
 		{"change service tier", []string{"services update"}, "services update"},
 		{"delete a service", []string{"services delete"}, ""},
+		{"post setup", []string{"operations list"}, "operations list"},
+		{"post install", []string{"operations list"}, "operations list"},
+		{"set up postgres password", []string{"operations invoke"}, "operations invoke"},
+		{"create database user", []string{"operations invoke"}, "operations invoke"},
+		{"configure wordpress", []string{"operations invoke"}, "operations invoke"},
+		{"create pocketbase superuser", []string{"operations invoke"}, "operations invoke"},
 	} {
 		got := searchCommands(t, test.query)
 		if len(got) > searchLimit {

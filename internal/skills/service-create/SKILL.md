@@ -120,6 +120,13 @@ A `web` service's code must listen on the port in the `PORT` environment
 variable, on `0.0.0.0`. The platform sets `PORT` from the service's `port`. The
 runtime's example code already does this; keep it when you adapt the code.
 
+A runtime with `application: true` often needs post-creation setup once that
+deploy succeeds, such as setting a database administrator password or
+creating the first application account. After deploy finishes, load the
+`service-operations` skill if it isn't already in this conversation, and
+follow its post-creation setup. `operations list <service>` returns
+`post_install_operations` when those steps exist.
+
 ## Don't
 
 - Don't delete or recreate a service, unless it runs the wrong runtime.

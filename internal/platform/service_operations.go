@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -235,7 +237,26 @@ func (p *Platform) serviceOperations(e *core.RequestEvent) error {
 		return err
 	}
 	e.Response.Header().Set("Cache-Control", "no-store")
-	return e.JSON(200, map[string]any{"descriptor": d, "descriptor_hash": d.Hash(), "runtime_version": t.version.Id})
+	return e.JSON(200, map[string]any{"descriptor": d, "descriptor_hash": d.Hash(), "runtime_version": t.version.Id, "post_install_operations": postInstallOperations(d)})
+}
+
+// postInstallOperations lists visible first-setup operations in descriptor order, the
+// same sequence the console walks after creating a service whose runtime has them.
+func postInstallOperations(d *api.RPCDescriptor) []string {
+	if d == nil {
+		return []string{}
+	}
+	keys := d.OperationOrder
+	if len(keys) == 0 {
+		keys = slices.Sorted(maps.Keys(d.Operations))
+	}
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if op := d.Operations[key]; op != nil && op.PostInstall && !op.Hidden {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 func (p *Platform) inspectServiceOperation(e *core.RequestEvent) error {
 	t, err := p.operationTarget(e)

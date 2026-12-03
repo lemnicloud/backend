@@ -30,17 +30,41 @@ func TestServiceOptionsEligibilityConfigurationAndActivity(t *testing.T) {
 	if validateRPCServices(app, source, fields, map[string]any{"database": endpoint}) != nil {
 		t.Fatal("valid RPC endpoint rejected")
 	}
+	optional := map[string]*api.RPCField{"database": {Type: "service", Runtime: "mariadb"}}
+	if validateRPCServices(app, source, optional, map[string]any{}) != nil {
+		t.Fatal("optional empty service field rejected")
+	}
+	if validateRPCServices(app, source, fields, map[string]any{}) == nil {
+		t.Fatal("missing required service field accepted")
+	}
+	if validateRPCServices(app, source, fields, map[string]any{"database": "not-an-endpoint"}) == nil {
+		t.Fatal("invalid endpoint accepted")
+	}
+	if validateRPCServices(app, source, fields, map[string]any{"database": endpoint}) != nil {
+		t.Fatal("valid RPC endpoint rejected on retry")
+	}
+	if validateRPCServices(app, source, map[string]*api.RPCField{"database": {Type: "service", Runtime: "postgresql", Required: true}}, map[string]any{"database": endpoint}) == nil {
+		t.Fatal("wrong-runtime endpoint accepted")
+	}
 	target, _ = app.FindRecordById("services", target.Id)
 	target.Set("port", 3307)
 	if err := app.Save(target); err != nil {
 		t.Fatal(err)
 	}
-	if validateRPCServices(app, source, fields, map[string]any{"database": endpoint}) != nil {
-		t.Fatal("custom endpoint rejected")
+	if validateRPCServices(app, source, fields, map[string]any{"database": endpoint}) == nil {
+		t.Fatal("stale listener endpoint accepted")
 	}
 	target.Set("port", 3306)
 	if err := app.Save(target); err != nil {
 		t.Fatal(err)
+	}
+	if validateRPCServices(app, source, fields, map[string]any{"database": endpoint}) != nil {
+		t.Fatal("restored listener endpoint rejected")
+	}
+	otherNS := source.Clone()
+	otherNS.Set("namespace", "not-the-namespace")
+	if validateRPCServices(app, otherNS, fields, map[string]any{"database": endpoint}) == nil {
+		t.Fatal("cross-namespace endpoint accepted")
 	}
 	required := map[string]RequiredEnv{"DB_HOST": {Type: "service", Runtime: "mariadb"}}
 	for _, secret := range []bool{false, true} {

@@ -139,6 +139,9 @@ func validateRPCServices(app core.App, source *core.Record, fields map[string]*a
 		if !ok || !api.RPCServiceEndpointValid(endpoint) {
 			return apis.NewBadRequestError("Choose a service or enter a valid host:port endpoint for "+key+".", nil)
 		}
+		if !serviceEndpointEligible(app, source, f.Runtime, endpoint) {
+			return apis.NewBadRequestError("The service chosen for "+key+" is no longer valid. Reopen the form and pick a service on this private network.", nil)
+		}
 	}
 	return nil
 }

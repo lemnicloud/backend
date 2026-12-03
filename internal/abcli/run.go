@@ -3,6 +3,8 @@ package abcli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -283,6 +285,13 @@ func (cmd command) body(ctx context.Context, client *Client, flags *pflag.FlagSe
 			}
 			fields["namespace"], _ = json.Marshal(namespace)
 		}
+		if cmd.Name == "operations invoke" && emptyJSONField(fields["request_key"]) {
+			key, err := newOperationRequestKey()
+			if err != nil {
+				return nil, "", usage("could not generate a request_key")
+			}
+			fields["request_key"], _ = json.Marshal(key)
+		}
 		raw, _ = json.Marshal(fields)
 	}
 	return bytes.NewReader(raw), "application/json", nil
@@ -436,4 +445,19 @@ func (catalog catalog) help(args []string, options Options) (Result, error) {
 		}
 	}
 	return Result{Body: io.NopCloser(strings.NewReader(out.String())), ContentType: "text/plain; charset=utf-8"}, nil
+}
+
+// newOperationRequestKey returns an idempotency key the operations invoke API accepts.
+// The API requires a key matching RPCKey, which must start with a letter.
+func newOperationRequestKey() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "k" + hex.EncodeToString(b[:]), nil
+}
+
+func emptyJSONField(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s == "" || s == "null" || s == `""`
 }

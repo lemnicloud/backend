@@ -2067,118 +2067,260 @@ paths:
     get:
       operationId: listServiceOperations
       x-cli: operations list
+      x-cli-intents: ["post setup", "post install", "actions", "app operations", "rpc", "first install", "after create"]
       x-access-level: write
-      summary: List app operations
-      description: "Operations the running app offers. Every operation route needs Read + Write, because operations expose the app's own data."
+      summary: List a service's management operations and post-creation setup
+      description: |
+        Returns the running app's management operations descriptor, its hash,
+        the deployed runtime version, and `post_install_operations`: visible
+        first-setup operations in the order they should be run after the
+        first deploy of a ready-made application, such as setting a database
+        administrator password or creating the first app account. Those
+        operations also stay in the descriptor for later use.
+
+        Every operations command needs a Read + Write key, because they
+        expose the app's own data and can wake a sleeping service. Start
+        here, then `operations inspect` to see which operations are
+        available. Message operations are instructions with a link; they
+        cannot be invoked. Hidden operations are table actions, not
+        standalone forms.
+
+        Services must have a single cell and a runtime that offers
+        operations. If the runtime has none, the API returns an error.
       tags: [Service operations]
       responses:
-        "200": *json
+        "200":
+          description: Descriptor, hash, runtime version, and post-creation operation keys.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceOperationsList'
+        "400": *badRequest
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
+        "409":
+          $ref: '#/components/responses/OperationConflict'
+        "503":
+          $ref: '#/components/responses/OperationUnavailable'
   /api/services/{id}/operations/inspect:
     parameters:
       - $ref: '#/components/parameters/ServiceId'
     post:
       operationId: inspectServiceOperation
       x-cli: operations inspect
+      x-cli-intents: ["operation available", "setup ready"]
       x-access-level: write
-      summary: Inspect an app operation
+      summary: Inspect which operations and tables are available
+      description: |
+        Returns the app's current operations status, usually `ready` or
+        `starting`, and whether each operation and table is available, with
+        a reason when it is not. After a first deploy, poll this until
+        `status` is `ready` and the next `post_install_operations` key is
+        available before invoking it. Does not change app data.
       tags: [Service operations]
-      requestBody:
-        content:
-          application/json:
-            schema: { type: object }
       responses:
-        "200": *json
+        "200":
+          description: Availability of operations and tables.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceOperationInspection'
+        "400": *badRequest
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
+        "409":
+          $ref: '#/components/responses/OperationConflict'
+        "503":
+          $ref: '#/components/responses/OperationUnavailable'
   /api/services/{id}/operations/{operation}/read:
     parameters:
       - $ref: '#/components/parameters/ServiceId'
-      - { name: operation, in: path, required: true, description: Operation name., schema: { type: string } }
+      - $ref: '#/components/parameters/OperationKey'
     post:
       operationId: readServiceOperation
       x-cli: operations read
       x-access-level: write
-      summary: Run a read operation
-      description: "Runs an operation that only reads app data."
+      summary: Read current values for a form operation
+      description: |
+        Returns saved, non-secret field values for an operation that declares
+        `read: true`, such as WordPress site settings or a saved database
+        connection. Password fields are never returned; `fields` only says
+        whether a secret is already set (`is_set`). Message operations and
+        operations without `read` cannot be read. Does not change app data.
       tags: [Service operations]
-      requestBody:
-        content:
-          application/json:
-            schema: { type: object }
       responses:
-        "200": *json
+        "200":
+          description: Current non-secret values and secret presence flags.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceOperationRead'
+        "400": *badRequest
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
+        "409":
+          $ref: '#/components/responses/OperationConflict'
+        "503":
+          $ref: '#/components/responses/OperationUnavailable'
   /api/services/{id}/operations/{operation}/invoke:
     parameters:
       - $ref: '#/components/parameters/ServiceId'
-      - { name: operation, in: path, required: true, description: Operation name., schema: { type: string } }
+      - $ref: '#/components/parameters/OperationKey'
     post:
       operationId: invokeServiceOperation
       x-cli: operations invoke
+      x-cli-intents: ["set up postgres password", "create database user", "configure wordpress", "create pocketbase superuser", "change password", "install wordpress"]
       x-access-level: write
-      summary: Invoke an operation
-      description: "Queues an operation that can change app data and returns HTTP 202. Follow the returned run."
+      summary: Invoke an operation that can change app data
+      description: |
+        Queues a management operation and returns HTTP 202 with the run
+        record. Follow it with `operation-runs get` until `status` is
+        `succeeded`, `failed`, or `unknown`. Send `descriptor_hash` and
+        `runtime_version` from the latest `operations list`. If they no
+        longer match, the API returns 409; list again and retry with a new
+        `request_key`.
+
+        `request_key` is an idempotency key. Reusing the same key, operation,
+        and table context returns the original run. `abcli` generates one
+        when you omit `--request-key`; the returned run includes it. Generate
+        `password_random` values yourself, show them to the user once, and
+        send them in `values`. They cannot be read back. For a `service`
+        field, send the private `host:port` endpoint from
+        `namespaces service-options`. Replace `{url}` defaults with the
+        service's real public HTTPS origin. Hidden table actions need
+        `context` (`table`, `action`, and for a row also `row_key` and
+        `row_revision`); do not send bound row fields in `values`. Do not
+        invoke message operations.
       tags: [Service operations]
       requestBody:
+        required: true
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              $ref: '#/components/schemas/ServiceOperationInvokeRequest'
+            example:
+              runtime_version: ver000000000001
+              descriptor_hash: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              request_key: k7a1c2e3f4b5d678901234567890abcd
+              values:
+                password: example-only-password
       responses:
-        "202": *json
+        "202":
+          description: The operation was accepted. Poll the returned run for the outcome.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceOperationRun'
+        "400": *badRequest
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
+        "409":
+          $ref: '#/components/responses/OperationConflict'
+        "503":
+          $ref: '#/components/responses/OperationUnavailable'
   /api/services/{id}/operation-tables/{table}/read:
     parameters:
       - $ref: '#/components/parameters/ServiceId'
-      - { name: table, in: path, required: true, description: Table name., schema: { type: string } }
+      - name: table
+        in: path
+        required: true
+        description: Table key from the descriptor, such as users or databases.
+        schema: { type: string, example: users }
     post:
       operationId: readServiceOperationTable
       x-cli: operations read-table
+      x-cli-intents: ["list database users", "show users table"]
       x-access-level: write
-      summary: Read an operation table
+      summary: Read a page of an operation table
+      description: |
+        Returns a page of rows from a descriptor table, such as database or
+        application users. Send `descriptor_hash` and `runtime_version` from
+        `operations list`. `query.limit` defaults to 50 and is capped at 100.
+        Pass `query.cursor` from `next_cursor` for the next page, or
+        `query.row_key` to load one row (do not combine it with cursor or
+        limit). Tables never include credentials. Row actions needed later
+        for `operations invoke` are listed on each row with a `revision`.
+        Does not change app data.
       tags: [Service operations]
       requestBody:
+        required: true
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              $ref: '#/components/schemas/ServiceOperationTableReadRequest'
+            example:
+              runtime_version: ver000000000001
+              descriptor_hash: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              query: { limit: 50 }
       responses:
-        "200": *json
+        "200":
+          description: Table rows and an optional next cursor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceOperationTableRead'
+        "400": *badRequest
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
+        "409":
+          $ref: '#/components/responses/OperationConflict'
+        "503":
+          $ref: '#/components/responses/OperationUnavailable'
   /api/services/{id}/operation-runs:
     parameters:
       - $ref: '#/components/parameters/ServiceId'
     get:
       operationId: listServiceOperationRuns
       x-cli: operation-runs list
+      x-display:
+        columns: [operation, status, created, id, error_code]
       x-access-level: write
-      summary: List operation runs
+      summary: List recent operation runs
+      description: Returns the 20 most recent operation runs for the service, newest first. Use this to find a run ID, then `operation-runs get` to follow one.
       tags: [Service operations]
       responses:
-        "200": *json
+        "200":
+          description: Recent operation runs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceOperationRunPage'
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
   /api/services/{id}/operation-runs/{run}:
     parameters:
       - $ref: '#/components/parameters/ServiceId'
-      - { name: run, in: path, required: true, description: Operation run record ID., schema: { type: string } }
+      - name: run
+        in: path
+        required: true
+        description: Operation run record ID.
+        schema: { type: string, example: run000000000001 }
     get:
       operationId: getServiceOperationRun
       x-cli: operation-runs get
+      x-cli-intents: ["operation run", "action status"]
       x-access-level: write
       summary: Get an operation run
+      description: |
+        Returns one operation run, including `status` and progress `events`.
+        Poll until `status` is `succeeded`, `failed`, or `unknown`. `queued`
+        and `running` are still in progress. Events include progress
+        messages and a final result; submitted secrets are not stored on the
+        run and are redacted from event text.
       tags: [Service operations]
       responses:
-        "200": *json
+        "200":
+          description: The operation run, including status and events.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceOperationRun'
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
@@ -2234,6 +2376,12 @@ components:
       required: true
       description: Service record ID.
       schema: { type: string, example: svc000000000001 }
+    OperationKey:
+      name: operation
+      in: path
+      required: true
+      description: Operation key from the descriptor, such as admin.password or site.install.
+      schema: { type: string, example: admin.password }
     ObserveService:
       name: service
       in: path
@@ -2288,6 +2436,16 @@ components:
       content:
         application/json:
           schema: { type: object }
+    OperationConflict:
+      description: Operations changed, this request_key was already used with a different operation or context, or a table row changed. Run operations list again, or reuse the same request_key, operation, and context to return the original run.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    OperationUnavailable:
+      description: The runner or service jail could not run operations right now. Retry once the service is running.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
   schemas:
     ObserveScope:
       type: object
@@ -2715,3 +2873,256 @@ components:
         status: { $ref: '#/components/schemas/DeploymentStatus' }
         created: { type: string, description: UTC deployment creation timestamp. }
         commit_sha: { type: string, description: Resolved commit SHA or an empty string. }
+
+    ServiceOperationsList:
+      type: object
+      required: [descriptor, descriptor_hash, runtime_version, post_install_operations]
+      properties:
+        descriptor:
+          $ref: '#/components/schemas/ServiceOperationDescriptor'
+        descriptor_hash:
+          type: string
+          description: Hash of the current descriptor. Pass it back to invoke and table reads.
+        runtime_version:
+          type: string
+          description: Deployed runtime version ID. Pass it back to invoke and table reads.
+        post_install_operations:
+          type: array
+          description: Visible first-setup operation keys, in the order they should be run after the first deploy. Empty when the runtime has no post-creation setup.
+          items: { type: string }
+    ServiceOperationDescriptor:
+      type: object
+      required: [protocol, operations]
+      properties:
+        protocol: { type: integer, const: 1 }
+        operations:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ServiceOperation'
+        operation_order:
+          type: array
+          items: { type: string }
+        tables:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ServiceOperationTable'
+        table_order:
+          type: array
+          items: { type: string }
+    ServiceOperation:
+      type: object
+      required: [title]
+      properties:
+        type: { type: string, enum: [form, message], description: form is the default. message operations are instructions with a link and cannot be invoked. }
+        title: { type: string }
+        description: { type: string }
+        post_install: { type: boolean, description: "Included in first-setup after creating the service, and remains available later." }
+        hidden: { type: boolean, description: "Table action, not a standalone form. Invoke it with a table context." }
+        destructive: { type: boolean, description: Confirm with the user before invoking. Some operations also require a confirm field. }
+        read: { type: boolean, description: Current values can be loaded with operations read. }
+        submit_label: { type: string }
+        fields:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ServiceOperationField'
+        field_order:
+          type: array
+          items: { type: string }
+        link:
+          type: object
+          description: Service-relative path for a message operation. Open https://{public host}{path}. Do not invoke the operation.
+          properties:
+            label: { type: string }
+            path: { type: string, example: /setup }
+    ServiceOperationField:
+      type: object
+      required: [type, label]
+      properties:
+        type: { type: string, enum: [text, textarea, password, password_random, email, url, integer, number, boolean, select, multiselect, service] }
+        label: { type: string }
+        description: { type: string }
+        placeholder: { type: string }
+        required: { type: boolean }
+        default:
+          description: Non-secret default. `{url}` in text, textarea, or url fields must be replaced with the service's public HTTPS origin before invoke.
+        runtime: { type: string, description: "For service fields, optional runtime name filter such as mariadb." }
+        password_charset: { type: string, description: Alphabet for generating a password_random value. }
+        random_length: { type: integer, description: Length to generate for a password_random value. }
+        min_length: { type: integer }
+        max_length: { type: integer }
+        minimum: { type: number }
+        maximum: { type: number }
+        options:
+          type: object
+          additionalProperties: { type: string }
+    ServiceOperationTable:
+      type: object
+      required: [title, row_key, columns]
+      properties:
+        title: { type: string }
+        row_key: { type: string, const: id }
+        columns:
+          type: object
+          additionalProperties:
+            type: object
+            required: [label, type]
+            properties:
+              label: { type: string }
+              type: { type: string, enum: [text, integer, number, boolean] }
+        column_order:
+          type: array
+          items: { type: string }
+        actions:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ServiceOperationTableAction'
+        row_actions:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ServiceOperationTableAction'
+    ServiceOperationTableAction:
+      type: object
+      required: [label]
+      properties:
+        label: { type: string }
+        bind:
+          type: object
+          additionalProperties: { type: string }
+          description: Maps operation field names to column keys. Bound fields are filled from the row and must not be sent in values.
+    ServiceOperationInspection:
+      type: object
+      properties:
+        protocol: { type: integer, const: 1 }
+        status: { type: string, description: Usually ready or starting. Wait for ready before invoking. }
+        operations:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ServiceOperationAvailability'
+        tables:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ServiceOperationAvailability'
+    ServiceOperationAvailability:
+      type: object
+      properties:
+        available: { type: boolean }
+        reason: { type: string, description: "Why the operation or table is unavailable, when it is not." }
+    ServiceOperationRead:
+      type: object
+      required: [values]
+      properties:
+        values:
+          type: object
+          additionalProperties: true
+          description: Current non-secret field values. Omitted fields have no saved value.
+        fields:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              is_set: { type: boolean }
+          description: For password fields, whether a secret is already set. The value is never returned.
+    ServiceOperationInvokeRequest:
+      type: object
+      required: [runtime_version, descriptor_hash]
+      properties:
+        runtime_version:
+          type: string
+          description: From the latest operations list.
+        descriptor_hash:
+          type: string
+          description: From the latest operations list.
+        request_key:
+          type: string
+          description: Idempotency key starting with a letter. If omitted, abcli generates one and the returned run includes it. Reuse it only to retry the same operation and context.
+        values:
+          type: object
+          additionalProperties: true
+          description: Submitted field values. Omit bound table fields. Generate password_random values and show them to the user once.
+        context:
+          $ref: '#/components/schemas/ServiceOperationContext'
+    ServiceOperationContext:
+      type: object
+      required: [table, action]
+      properties:
+        table: { type: string }
+        action: { type: string, description: Operation key being invoked. }
+        row_key: { type: string, description: Required for row actions. }
+        row_revision: { type: string, description: Required for row actions. From the table row. }
+    ServiceOperationTableReadRequest:
+      type: object
+      required: [runtime_version, descriptor_hash]
+      properties:
+        runtime_version: { type: string, description: From the latest operations list. }
+        descriptor_hash: { type: string, description: From the latest operations list. }
+        query:
+          $ref: '#/components/schemas/ServiceOperationTableQuery'
+    ServiceOperationTableQuery:
+      type: object
+      properties:
+        limit: { type: integer, minimum: 1, maximum: 100, description: Page size. Defaults to 50. Do not set with row_key. }
+        cursor: { type: string, description: Next page cursor from a previous response. Do not set with row_key. }
+        row_key: { type: string, description: Load a single row by id. Do not set with limit or cursor. }
+    ServiceOperationTableRead:
+      type: object
+      required: [protocol, rows]
+      properties:
+        protocol: { type: integer, const: 1 }
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceOperationTableRow'
+        next_cursor: { type: string, description: Pass as query.cursor for the next page. }
+    ServiceOperationTableRow:
+      type: object
+      required: [id, revision, values]
+      properties:
+        id: { type: string }
+        revision: { type: string, description: Send as context.row_revision when invoking a row action. }
+        values:
+          type: object
+          additionalProperties: true
+        actions:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ServiceOperationAvailability'
+    ServiceOperationRunPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceOperationRun'
+    ServiceOperationRun:
+      type: object
+      properties:
+        id: { type: string, description: Run record ID. }
+        collectionId: { type: string }
+        collectionName: { type: string, const: service_operation_runs }
+        namespace: { type: string }
+        service: { type: string }
+        actor: { type: string }
+        operation: { type: string }
+        request_key: { type: string }
+        runtime_version: { type: string }
+        cell: { type: string }
+        descriptor_hash: { type: string }
+        status: { type: string, enum: [queued, running, succeeded, failed, unknown] }
+        error_code: { type: string }
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceOperationEvent'
+        created: { type: string }
+        updated: { type: string }
+    ServiceOperationEvent:
+      type: object
+      properties:
+        type: { type: string, enum: [progress, result, error] }
+        success: { type: boolean }
+        message: { type: string }
+        code: { type: string }
+        fields:
+          type: object
+          additionalProperties: { type: string }

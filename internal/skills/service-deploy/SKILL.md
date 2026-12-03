@@ -87,3 +87,14 @@ Don't delete or recreate the service to fix a deployment.
 
 Tell the user the outcome, the release version, and for a `web` service its
 URL, the probe's `url` without the path, and what the probe returned.
+
+## 7. Post-creation setup
+
+If this service uses a ready-made application runtime (`application: true`
+on the runtime from `platform runtimes`), load the `service-operations` skill
+if it isn't already in this conversation, and follow its post-creation setup
+before telling the user the app is ready to use. Some applications do
+nothing useful until those operations run, such as setting the first
+administrator password. `operations list <service>` returns
+`post_install_operations` when the runtime has those steps; if the command
+says the runtime has no management operations, you are done.

@@ -199,3 +199,47 @@ func TestRunFields(t *testing.T) {
 		t.Fatalf("got %v, want %v", asked, want)
 	}
 }
+
+func TestOperationsInvokeGeneratesRequestKey(t *testing.T) {
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method+" "+r.URL.Path != "POST /api/services/svc000000000001/operations/admin.password/invoke" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, body)
+		io.WriteString(w, `{"id":"run000000000001","request_key":"`+body["request_key"].(string)+`","status":"queued"}`)
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "test-key", "ns0000000000001", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"operations", "invoke", "svc000000000001", "admin.password", "--data", `{"descriptor_hash":"abc","runtime_version":"ver000000000001","values":{"password":"example-only-password"}}`}
+	result, err := Run(context.Background(), base, client, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Body.Close()
+	if len(bodies) != 1 {
+		t.Fatalf("got %d requests", len(bodies))
+	}
+	key, _ := bodies[0]["request_key"].(string)
+	if len(key) < 2 || key[0] < 'a' || key[0] > 'z' {
+		t.Fatalf("generated request_key %q", key)
+	}
+	result, err = Run(context.Background(), append(base, "--request-key", "retry-key-1"), client, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Body.Close()
+	if bodies[1]["request_key"] != "retry-key-1" {
+		t.Fatalf("explicit request_key not preserved: %v", bodies[1])
+	}
+	if bodies[0]["descriptor_hash"] != "abc" || bodies[1]["values"].(map[string]any)["password"] != "example-only-password" {
+		t.Fatalf("invoke bodies: %#v", bodies)
+	}
+}

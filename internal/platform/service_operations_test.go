@@ -9,6 +9,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -115,7 +116,18 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 		t.Fatalf("untrusted diagnostic escaped: %s", diagnostic)
 	}
 	descriptorFailure.Store("")
-	call(token, "GET", "/operations", "", 200)
+	listed := call(token, "GET", "/operations", "", 200)
+	var listedBody struct {
+		DescriptorHash        string   `json:"descriptor_hash"`
+		RuntimeVersion        string   `json:"runtime_version"`
+		PostInstallOperations []string `json:"post_install_operations"`
+	}
+	if err := json.Unmarshal(listed, &listedBody); err != nil {
+		t.Fatal(err)
+	}
+	if listedBody.DescriptorHash != d.Hash() || listedBody.RuntimeVersion != v.Id || !slices.Equal(listedBody.PostInstallOperations, []string{"admin.upsert", "setup.open"}) {
+		t.Fatalf("operations list: %s", listed)
+	}
 	call(token, "POST", "/operations/setup.open/read", `{}`, 400)
 	call(token, "POST", "/operations/inspect", `{}`, 200)
 	call(token, "POST", "/operations/admin.upsert/read", `{}`, 200)
@@ -129,9 +141,20 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	if len(events) != 0 {
 		t.Fatal("read or unauthorized operation entered activity")
 	}
-	body := `{"request_key":"request-one","runtime_version":"` + v.Id + `","descriptor_hash":"` + d.Hash() + `","values":{"email":"owner@example.com","password":"secret_canary","database":"db.example.com:3306"}}`
-	invalidEndpoint := strings.Replace(body, `db.example.com:3306`, `https://database.example.com:3306`, 1)
+	network := mustCreate(t, app, "networks", map[string]any{"namespace": svc.GetString("namespace"), "name": "default", "ip_range": "10.188.0.0/24"})
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("network", network.Id)
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	databaseRuntime := mustCreate(t, app, "runtimes", map[string]any{"name": "mariadb", "application": true, "private": true, "entrypoint": "true", "default_port": 3306, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{mustPool(t, app, svc)}, "enabled": true})
+	mustCreate(t, app, "services", map[string]any{"namespace": svc.GetString("namespace"), "network": network.Id, "name": "database", "repo_url": "https://git.example.com/database.git", "type": "private", "port": 3306, "runtime": databaseRuntime.Id, "entrypoint": "true", "tier": svc.GetString("tier"), "cell_count": 1, "desired_state": "stopped"})
+	endpoint := "database." + network.GetString("name") + ".internal:3306"
+	body := `{"request_key":"request-one","runtime_version":"` + v.Id + `","descriptor_hash":"` + d.Hash() + `","values":{"email":"owner@example.com","password":"secret_canary","database":"` + endpoint + `"}}`
+	invalidEndpoint := strings.Replace(body, endpoint, `https://database.example.com:3306`, 1)
 	call(token, "POST", "/operations/admin.upsert/invoke", invalidEndpoint, 400)
+	foreignEndpoint := strings.Replace(body, endpoint, "db.example.com:3306", 1)
+	call(token, "POST", "/operations/admin.upsert/invoke", foreignEndpoint, 400)
 	raw := call(token, "POST", "/operations/admin.upsert/invoke", body, 202)
 	var run map[string]any
 	_ = json.Unmarshal(raw, &run)
@@ -158,7 +181,7 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 			rejected++
 		}
 	}
-	if len(accepted) != 1 || rejected != 1 || len(events) != 2 || accepted[0].GetString("action") != "service.operation_requested" {
+	if len(accepted) != 1 || rejected != 2 || len(events) != 3 || accepted[0].GetString("action") != "service.operation_requested" {
 		t.Fatal("wrong activity", events)
 	}
 	rawEvents, _ := json.Marshal(events)
