@@ -70,36 +70,31 @@ func Load(name string) (Skill, error) {
 }
 
 // RuntimeSkillPrefix is the hosted MCP name prefix for a runtime skill from the
-// runtimes collection. The skill is listed and loaded as use_runtime_<runtime name>,
-// with hyphens in the runtime slug written as underscores.
-const RuntimeSkillPrefix = "use_runtime_"
+// runtimes collection. The skill is listed and loaded as use-runtime-<runtime name>.
+const RuntimeSkillPrefix = "use-runtime-"
 
 // A runtime name is at most 63 characters, so the MCP skill name fits in 75.
 const runtimeSkillNameMax = 75
 
-// runtimeSkillNamePattern is use_runtime_ plus the runtime slug with hyphens as underscores.
-var runtimeSkillNamePattern = regexp.MustCompile(`^` + RuntimeSkillPrefix + `[a-z0-9]+(_[a-z0-9]+)*$`)
+// runtimeSkillNamePattern is use-runtime- plus the runtime slug.
+var runtimeSkillNamePattern = regexp.MustCompile(`^` + RuntimeSkillPrefix + `[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // RuntimeSkillName is the hosted MCP skill name for a runtime slug.
 func RuntimeSkillName(runtimeName string) string {
-	return RuntimeSkillPrefix + strings.ReplaceAll(runtimeName, "-", "_")
+	return RuntimeSkillPrefix + runtimeName
 }
 
-// RuntimeNameFromSkill reports the runtime slug encoded in a use_runtime_<name> skill.
+// RuntimeNameFromSkill reports the runtime slug encoded in a use-runtime-<name> skill.
 func RuntimeNameFromSkill(skillName string) (string, bool) {
 	name, ok := strings.CutPrefix(skillName, RuntimeSkillPrefix)
-	if !ok || name == "" || strings.Contains(name, "-") {
+	if !ok || name == "" || !namePattern.MatchString(name) {
 		return "", false
 	}
-	slug := strings.ReplaceAll(name, "_", "-")
-	if !namePattern.MatchString(slug) {
-		return "", false
-	}
-	return slug, true
+	return name, true
 }
 
 // ParseRuntimeSkill reads a runtime's skill field as SKILL.md. The front-matter
-// name must be use_runtime_<runtimeName> with hyphens in the slug written as underscores.
+// name must be use-runtime-<runtimeName>.
 func ParseRuntimeSkill(runtimeName, raw string) (Skill, error) {
 	want := RuntimeSkillName(runtimeName)
 	if len(want) > runtimeSkillNameMax || !namePattern.MatchString(runtimeName) {

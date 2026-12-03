@@ -513,28 +513,28 @@ func TestHostedMCPRuntimeSkills(t *testing.T) {
 			t.Fatalf("load_skill description omits static skill %s: %s", skill.Name, description)
 		}
 	}
-	if !strings.Contains(description, "- use_runtime_php_8: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
-		t.Fatalf("load_skill description omits use_runtime_php_8: %s", description)
+	if !strings.Contains(description, "- use-runtime-php-8: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
+		t.Fatalf("load_skill description omits use-runtime-php-8: %s", description)
 	}
-	if !strings.Contains(description, "- use_runtime_legacy_app: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
+	if !strings.Contains(description, "- use-runtime-legacy-app: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
 		t.Fatalf("load_skill description omits disabled runtime skill: %s", description)
 	}
-	for _, name := range []string{"use_runtime_none", "use_runtime_empty_skill"} {
+	for _, name := range []string{"use-runtime-none", "use-runtime-empty-skill"} {
 		if strings.Contains(description, name) {
 			t.Fatalf("load_skill listed empty skill %s: %s", name, description)
 		}
 	}
 
-	if text := invoke("use_runtime_php_8", false); !strings.HasPrefix(text, "---\nname: use_runtime_php_8\n") || !strings.Contains(text, "# Use this runtime") {
+	if text := invoke("use-runtime-php-8", false); !strings.HasPrefix(text, "---\nname: use-runtime-php-8\n") || !strings.Contains(text, "# Use this runtime") {
 		t.Fatalf("load_skill returned %q", text)
 	}
 	if text := invoke("service-deploy", false); !strings.Contains(text, "# Deploy a service") {
 		t.Fatalf("static load_skill returned %q", text)
 	}
-	if text := invoke("use_runtime_legacy_app", false); !strings.Contains(text, "# Legacy runtime") {
+	if text := invoke("use-runtime-legacy-app", false); !strings.Contains(text, "# Legacy runtime") {
 		t.Fatalf("disabled runtime skill returned %q", text)
 	}
-	for _, name := range []string{"missing", "use_runtime_missing", "use-runtime-php-8", "using-runtime-php-8", "use-runtime-missing", "use_runtime_php-8", "use_runtime_none", "use_runtime_empty_skill"} {
+	for _, name := range []string{"missing", "use_runtime_missing", "use_runtime_php_8", "using-runtime-php-8", "use-runtime-missing", "use_runtime_php-8", "use-runtime-none", "use-runtime-empty-skill"} {
 		if text := invoke(name, true); !strings.Contains(text, "unknown skill") {
 			t.Fatalf("rejected %s with %q", name, text)
 		}
@@ -546,10 +546,10 @@ func TestHostedMCPRuntimeSkills(t *testing.T) {
 		"enabled": true, "skill": nodeSkill,
 	})
 	description = listed()
-	if !strings.Contains(description, "- use_runtime_node_22: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
+	if !strings.Contains(description, "- use-runtime-node-22: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
 		t.Fatalf("load_skill did not pick up a newly added runtime skill: %s", description)
 	}
-	if text := invoke("use_runtime_node_22", false); !strings.Contains(text, "# Node runtime") {
+	if text := invoke("use-runtime-node-22", false); !strings.Contains(text, "# Node runtime") {
 		t.Fatalf("new runtime skill returned %q", text)
 	}
 
@@ -558,16 +558,16 @@ func TestHostedMCPRuntimeSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 	description = listed()
-	if strings.Contains(description, "use_runtime_php_8") {
+	if strings.Contains(description, "use-runtime-php-8") {
 		t.Fatalf("cleared skill still listed: %s", description)
 	}
-	invoke("use_runtime_php_8", true)
+	invoke("use-runtime-php-8", true)
 
 	if _, err := app.DB().Update("runtimes", dbx.Params{"skill": "not a skill"}, dbx.HashExp{"id": php.Id}).Execute(); err != nil {
 		t.Fatal(err)
 	}
 	description = listed()
-	if strings.Contains(description, "use_runtime_php_8") {
+	if strings.Contains(description, "use-runtime-php-8") {
 		t.Fatalf("invalid skill was listed: %s", description)
 	}
 	for _, skill := range allSkills {
@@ -575,5 +575,5 @@ func TestHostedMCPRuntimeSkills(t *testing.T) {
 			t.Fatalf("invalid runtime skill hid static skill %s: %s", skill.Name, description)
 		}
 	}
-	invoke("use_runtime_php_8", true)
+	invoke("use-runtime-php-8", true)
 }

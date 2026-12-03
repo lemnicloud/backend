@@ -83,7 +83,7 @@ type ModelRuntime struct {
 	EnvReference string `json:"env_reference,omitempty"`
 	// Advisory needs for the new-service form. Creation still succeeds without them.
 	Requirements *RuntimeRequirements `json:"requirements,omitempty"`
-	// Hosted MCP skill name (use_runtime_<slug>, hyphens in the slug written as underscores) when this runtime has one.
+	// Hosted MCP skill name (use-runtime-<slug>) when this runtime has one.
 	Skill string `json:"skill,omitempty"`
 }
 
