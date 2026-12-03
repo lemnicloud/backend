@@ -69,8 +69,50 @@ func Load(name string) (Skill, error) {
 	return Skill{}, fmt.Errorf("unknown skill %q. Available skills: %s", name, strings.Join(names, ", "))
 }
 
+// RuntimeSkillPrefix is the hosted MCP name prefix for a runtime skill from the
+// runtimes collection. The skill is listed and loaded as use-runtime-<runtime name>.
+const RuntimeSkillPrefix = "use-runtime-"
+
+// A runtime name is at most 63 characters, so the MCP skill name fits in 75.
+const runtimeSkillNameMax = 75
+
+// RuntimeSkillName is the hosted MCP skill name for a runtime slug.
+func RuntimeSkillName(runtimeName string) string {
+	return RuntimeSkillPrefix + runtimeName
+}
+
+// RuntimeNameFromSkill reports the runtime slug encoded in a use-runtime-<name> skill.
+func RuntimeNameFromSkill(skillName string) (string, bool) {
+	name, ok := strings.CutPrefix(skillName, RuntimeSkillPrefix)
+	if !ok || name == "" || !namePattern.MatchString(name) {
+		return "", false
+	}
+	return name, true
+}
+
+// ParseRuntimeSkill reads a runtime's skill field as SKILL.md. The front-matter
+// name must be use-runtime-<runtimeName>.
+func ParseRuntimeSkill(runtimeName, raw string) (Skill, error) {
+	want := RuntimeSkillName(runtimeName)
+	if len(want) > runtimeSkillNameMax || !namePattern.MatchString(want) {
+		return Skill{}, fmt.Errorf("runtime name %q cannot be used as a skill", runtimeName)
+	}
+	skill, err := parseSkill(raw, runtimeSkillNameMax)
+	if err != nil {
+		return Skill{}, err
+	}
+	if skill.Name != want {
+		return Skill{}, fmt.Errorf("skill name must be %q", want)
+	}
+	return skill, nil
+}
+
 // parse reads the front matter: a --- block of "key: value" lines with name and description.
 func parse(raw string) (Skill, error) {
+	return parseSkill(raw, 64)
+}
+
+func parseSkill(raw string, maxName int) (Skill, error) {
 	rest, ok := strings.CutPrefix(raw, "---\n")
 	if !ok {
 		return Skill{}, errors.New("SKILL.md must start with --- front matter")
@@ -93,8 +135,8 @@ func parse(raw string) (Skill, error) {
 		}
 	}
 	switch {
-	case len(skill.Name) > 64 || !namePattern.MatchString(skill.Name):
-		return Skill{}, errors.New("name must be lowercase letters, digits, and single hyphens, at most 64 characters")
+	case len(skill.Name) > maxName || !namePattern.MatchString(skill.Name):
+		return Skill{}, fmt.Errorf("name must be lowercase letters, digits, and single hyphens, at most %d characters", maxName)
 	case skill.Description == "" || len(skill.Description) > 1024:
 		return Skill{}, errors.New("description must be 1 to 1024 characters")
 	case strings.TrimSpace(body) == "":

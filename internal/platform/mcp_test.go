@@ -12,6 +12,7 @@ import (
 	"angelcloud/backend/internal/apiformat"
 	"angelcloud/backend/internal/skills"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -418,4 +419,161 @@ func TestMCPDocsRedirect(t *testing.T) {
 			t.Fatalf("redirected authenticated GET to %q", res.Header.Get("Location"))
 		}
 	})
+}
+
+func TestHostedMCPRuntimeSkills(t *testing.T) {
+	app := newApp(t)
+	service, _, _ := deployFixture(t, app, 1)
+	namespace := service.GetString("namespace")
+	session := userToken(t, app, "erin")
+	key := issueKey(t, app, session, namespace, levelRead)
+	rt, err := app.FindRecordById("runtimes", service.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pools := rt.GetStringSlice("pools")
+	if len(pools) == 0 {
+		t.Fatal("fixture runtime has no pool")
+	}
+	phpSkill := testRuntimeSkillMarkdown("php-8", "# Use this runtime\n\nWalk post_install_operations in order.")
+	php := mustCreate(t, app, "runtimes", map[string]any{
+		"name": "php-8", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": pools,
+		"enabled": true, "skill": phpSkill,
+	})
+	mustCreate(t, app, "runtimes", map[string]any{
+		"name": "empty-skill", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": pools,
+		"enabled": true, "skill": "   ",
+	})
+	legacySkill := testRuntimeSkillMarkdown("legacy-app", "# Legacy runtime\n\nStill used by existing services.")
+	mustCreate(t, app, "runtimes", map[string]any{
+		"name": "legacy-app", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": pools,
+		"enabled": false, "skill": legacySkill,
+	})
+
+	router, err := apis.NewRouter(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.OnServe().Trigger(&core.ServeEvent{App: app, Router: router}); err != nil {
+		t.Fatal(err)
+	}
+	mux, err := router.BuildMux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(mux)
+	t.Cleanup(httpServer.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	connection, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: httpServer.URL + mcpPath, HTTPClient: &http.Client{Transport: mcpTestTransport(key.Token)},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = connection.Close() })
+
+	invoke := func(name string, wantError bool) string {
+		t.Helper()
+		result, err := connection.CallTool(ctx, &mcp.CallToolParams{
+			Name: "load_skill", Arguments: map[string]any{"name": name},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.IsError != wantError || len(result.Content) != 1 {
+			t.Fatalf("unexpected tool result for %s: %+v", name, result)
+		}
+		text, ok := result.Content[0].(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("expected text, got %+v", result.Content[0])
+		}
+		return text.Text
+	}
+	listed := func() string {
+		t.Helper()
+		tools, err := connection.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tools.Tools) != 4 || tools.Tools[1].Name != "load_skill" {
+			t.Fatalf("unexpected tool catalog: %+v", tools.Tools)
+		}
+		return tools.Tools[1].Description
+	}
+
+	description := listed()
+	allSkills, err := skills.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, skill := range allSkills {
+		if !strings.Contains(description, "- "+skill.Name+": "+skill.Description) {
+			t.Fatalf("load_skill description omits static skill %s: %s", skill.Name, description)
+		}
+	}
+	if !strings.Contains(description, "- use-runtime-php-8: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
+		t.Fatalf("load_skill description omits use-runtime-php-8: %s", description)
+	}
+	if !strings.Contains(description, "- use-runtime-legacy-app: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
+		t.Fatalf("load_skill description omits disabled runtime skill: %s", description)
+	}
+	for _, name := range []string{"use-runtime-none", "use-runtime-empty-skill"} {
+		if strings.Contains(description, name) {
+			t.Fatalf("load_skill listed empty skill %s: %s", name, description)
+		}
+	}
+
+	if text := invoke("use-runtime-php-8", false); !strings.HasPrefix(text, "---\nname: use-runtime-php-8\n") || !strings.Contains(text, "# Use this runtime") {
+		t.Fatalf("load_skill returned %q", text)
+	}
+	if text := invoke("service-deploy", false); !strings.Contains(text, "# Deploy a service") {
+		t.Fatalf("static load_skill returned %q", text)
+	}
+	if text := invoke("use-runtime-legacy-app", false); !strings.Contains(text, "# Legacy runtime") {
+		t.Fatalf("disabled runtime skill returned %q", text)
+	}
+	for _, name := range []string{"missing", "use-runtime-missing", "using-runtime-php-8", "use-runtime-none", "use-runtime-empty-skill"} {
+		if text := invoke(name, true); !strings.Contains(text, "unknown skill") {
+			t.Fatalf("rejected %s with %q", name, text)
+		}
+	}
+
+	nodeSkill := testRuntimeSkillMarkdown("node-22", "# Node runtime\n\nUse this runtime.")
+	mustCreate(t, app, "runtimes", map[string]any{
+		"name": "node-22", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": pools,
+		"enabled": true, "skill": nodeSkill,
+	})
+	description = listed()
+	if !strings.Contains(description, "- use-runtime-node-22: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
+		t.Fatalf("load_skill did not pick up a newly added runtime skill: %s", description)
+	}
+	if text := invoke("use-runtime-node-22", false); !strings.Contains(text, "# Node runtime") {
+		t.Fatalf("new runtime skill returned %q", text)
+	}
+
+	php.Set("skill", "")
+	if err := app.Save(php); err != nil {
+		t.Fatal(err)
+	}
+	description = listed()
+	if strings.Contains(description, "use-runtime-php-8") {
+		t.Fatalf("cleared skill still listed: %s", description)
+	}
+	invoke("use-runtime-php-8", true)
+
+	if _, err := app.DB().Update("runtimes", dbx.Params{"skill": "not a skill"}, dbx.HashExp{"id": php.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	description = listed()
+	if strings.Contains(description, "use-runtime-php-8") {
+		t.Fatalf("invalid skill was listed: %s", description)
+	}
+	for _, skill := range allSkills {
+		if !strings.Contains(description, "- "+skill.Name+": "+skill.Description) {
+			t.Fatalf("invalid runtime skill hid static skill %s: %s", skill.Name, description)
+		}
+	}
+	invoke("use-runtime-php-8", true)
 }

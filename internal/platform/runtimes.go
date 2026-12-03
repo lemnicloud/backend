@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"angelcloud/backend/api"
+	"angelcloud/backend/internal/skills"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
@@ -197,6 +198,13 @@ func validateRuntime(app core.App, r *core.Record) error {
 		}
 		r.Set("required_mount_path", cleaned)
 	}
+	if raw := strings.TrimSpace(r.GetString("skill")); raw == "" {
+		if r.GetString("skill") != "" {
+			r.Set("skill", "")
+		}
+	} else if _, err := skills.ParseRuntimeSkill(r.GetString("name"), raw); err != nil {
+		return validation.Errors{"skill": validation.NewError("validation_invalid", "Must be a SKILL.md whose name is use-runtime-"+r.GetString("name")+".")}
+	}
 	return nil
 }
 
@@ -286,7 +294,7 @@ func baseExtraField(r *core.Record) string {
 		"display_name", "description", "icon", "example_entrypoint", "example_source_filename",
 		"example_source_code", "example_build_script", "example_entrypoint_editor", "shell",
 		"target_binary_example", "target_binary_example_editor",
-		"entrypoint", "required_mount_path", "env_reference",
+		"entrypoint", "required_mount_path", "env_reference", "skill",
 	} {
 		if strings.TrimSpace(r.GetString(f)) != "" {
 			return f

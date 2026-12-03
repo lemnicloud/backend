@@ -39,10 +39,11 @@ func TestDiscoverySearchRanksNamedCommands(t *testing.T) {
 		{"delete a service", []string{"services delete"}, ""},
 		{"post setup", []string{"operations list"}, "operations list"},
 		{"post install", []string{"operations list"}, "operations list"},
-		{"set up postgres password", []string{"operations invoke"}, "operations invoke"},
+		{"set administrator password", []string{"operations invoke"}, "operations invoke"},
 		{"create database user", []string{"operations invoke"}, "operations invoke"},
-		{"configure wordpress", []string{"operations invoke"}, "operations invoke"},
-		{"create pocketbase superuser", []string{"operations invoke"}, "operations invoke"},
+		{"configure application", []string{"operations invoke"}, "operations invoke"},
+		{"create administrator", []string{"operations invoke"}, "operations invoke"},
+		{"run first-time setup", []string{"operations invoke"}, "operations invoke"},
 	} {
 		got := searchCommands(t, test.query)
 		if len(got) > searchLimit {

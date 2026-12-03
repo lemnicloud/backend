@@ -97,4 +97,6 @@ before telling the user the app is ready to use. Some applications do
 nothing useful until those operations run, such as setting the first
 administrator password. `operations list <service>` returns
 `post_install_operations` when the runtime has those steps; if the command
-says the runtime has no management operations, you are done.
+says the runtime has no management operations, you are done. If `load_skill`
+lists a `use-runtime-<name>` skill for this service's runtime (the runtime
+slug), load that skill too and follow it for runtime-specific setup.

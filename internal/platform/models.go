@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 
+	"angelcloud/backend/internal/skills"
+
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
@@ -81,6 +83,8 @@ type ModelRuntime struct {
 	EnvReference string `json:"env_reference,omitempty"`
 	// Advisory needs for the new-service form. Creation still succeeds without them.
 	Requirements *RuntimeRequirements `json:"requirements,omitempty"`
+	// Hosted MCP skill name (use-runtime-<slug>) when this runtime has one.
+	Skill string `json:"skill,omitempty"`
 }
 
 // modelRuntime is a runtime as users see it: its display name (or name), description and icon.
@@ -116,6 +120,9 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	mr.EnvReference = r.GetString("env_reference")
 	if r.GetBool("application") {
 		mr.RequiredMountPath = strings.TrimSpace(r.GetString("required_mount_path"))
+	}
+	if strings.TrimSpace(r.GetString("skill")) != "" {
+		mr.Skill = skills.RuntimeSkillName(r.GetString("name"))
 	}
 	return mr
 }
@@ -210,6 +217,7 @@ type RuntimeSummary struct {
 	Application bool           `json:"application"`
 	MinCPU      float64        `json:"min_cpu,omitempty"`
 	MinMemoryMB int            `json:"min_memory_mb,omitempty"`
+	Skill       string         `json:"skill,omitempty"`
 	Models      []RuntimeModel `json:"models"`
 }
 
@@ -299,7 +307,7 @@ func (p *Platform) runtimes(e *core.RequestEvent) error {
 	for _, id := range order {
 		detail := byID[id]
 		summary := RuntimeSummary{ID: detail.ID, Slug: detail.Slug, Name: detail.Name, Description: detail.Description,
-			Application: detail.Application, MinCPU: detail.MinCPU, MinMemoryMB: detail.MinMemoryMB, Models: []RuntimeModel{}}
+			Application: detail.Application, MinCPU: detail.MinCPU, MinMemoryMB: detail.MinMemoryMB, Skill: detail.Skill, Models: []RuntimeModel{}}
 		for _, model := range detail.Models {
 			smallest := model.Tiers[0]
 			summary.Models = append(summary.Models, RuntimeModel{ID: model.ID, Name: model.Name, SmallestTier: &smallest})

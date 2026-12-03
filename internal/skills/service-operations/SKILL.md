@@ -1,6 +1,6 @@
 ---
 name: service-operations
-description: Run a service's management operations, including post-creation setup after deploying a ready-made application such as PostgreSQL, MariaDB, WordPress, PocketBase, or Pocket ID. Covers listing operations, inspecting availability, reading forms and tables, invoking actions, generating one-time passwords, and following a run to completion. Use when asked to set up a newly created application, set a database administrator password, create a database user, install or configure WordPress, create a PocketBase administrator, open Pocket ID setup, manage users or databases from Actions, or run any service operation.
+description: Run a service's management operations, including post-creation setup after deploying a ready-made application. Covers listing operations, inspecting availability, reading forms and tables, invoking actions, generating one-time passwords, and following a run to completion. Use when asked to set up a newly created application, walk first-time setup from post_install_operations, manage the service from Actions, or run any service operation.
 ---
 
 # Service operations
@@ -14,6 +14,11 @@ key reaches several namespaces. Look up any command you haven't used yet with
 
 If you just created or deployed the service, finish `service-deploy` first so
 the current release is running, then come back here.
+
+If `load_skill` lists a `use-runtime-<name>` skill for this service's runtime
+(the runtime slug from `platform runtimes` or `services get`), load it and
+follow it for runtime-specific setup and operations. That skill is the place
+for first-setup sequences and field values that apply only to one runtime.
 
 ## 1. List operations
 
@@ -58,20 +63,9 @@ first deploy (and whenever the user still needs first-time setup):
 4. Otherwise collect field values (see below) and invoke it, then poll the
    run before moving on.
 
-Typical sequences:
-
-- PostgreSQL and MariaDB: `admin.password` sets the administrator password.
-  User and database tables become available after that.
-- WordPress: `site.configure` chooses the MariaDB service and credentials,
-  then `site.install` creates the site and first administrator, then
-  `dashboard.open` is a link to `/wp-admin/`.
-- PocketBase: `superuser.create` creates the first administrator. An existing
-  email is rejected; its password is not changed.
-- Pocket ID: `setup.open` is a message with a link to `/setup`. The user
-  finishes setup in the application.
-
-After first-setup, keep helping with other Actions the user asked for, such
-as creating a database user.
+Follow any loaded `use-runtime-<name>` skill for the order of those steps
+and for values that are specific to the runtime. After first-setup, keep
+helping with other Actions the user asked for.
 
 ## 4. Read a form or table
 
@@ -99,17 +93,17 @@ a row action.
 - **`service`**: list choices with
   `namespaces service-options --network <network>`. The service's `network`
   is on `services get`. Send the choice's `endpoint`, a private `host:port`
-  such as `mariadb.default.internal:3306`, not a service ID. If the API
-  later says the choice is no longer valid, list options again and pick a
-  current endpoint on the same private network.
+  such as `app.default.internal:8080`, not a service ID. If the API later
+  says the choice is no longer valid, list options again and pick a current
+  endpoint on the same private network.
 - **`{url}`**: if a text, textarea, or url default or saved value contains
   `{url}`, replace it with the service's public HTTPS origin (no trailing
-  slash), such as `https://blog.example.com`. The API rejects an unresolved
+  slash), such as `https://app.example.com`. The API rejects an unresolved
   `{url}`.
 - **Select and boolean fields**: use a value from `options`, or the
-  documented default. WordPress `user.create` needs a `role`.
+  documented default.
 - **No fields**: an operation can have empty `fields` and only a submit
-  label, such as WordPress `database.upgrade`. Invoke it with `values: {}`.
+  label. Invoke it with `values: {}`.
 
 ## 6. Invoke and follow the run
 
@@ -128,7 +122,7 @@ the API fills them from the row.
 
 If the operation is `destructive`, or has a `confirm` field, get an explicit
 yes from the user first, then send any required `confirm` value. Deleting a
-database or user cannot be undone.
+row or other destructive action cannot be undone.
 
 The invoke response is HTTP 202 with a run. Poll until `status` is
 `succeeded`, `failed`, or `unknown`:
@@ -153,7 +147,7 @@ the `request_key` was reused with a different operation or context. Run
 - Don't use `run_abcli_ro_command` for these commands.
 - Don't skip `post_install_operations` after deploying a ready-made
   application, unless the user asked to defer setup or inspect already shows
-  that step is complete (for example, WordPress `site.install` is unavailable
-  because the site is already installed).
+  that step is complete (the operation is unavailable because it already
+  ran).
 - Don't invent operation keys, hashes, or endpoints. Take them from list,
   inspect, table reads, and `namespaces service-options`.

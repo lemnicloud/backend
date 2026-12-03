@@ -20,6 +20,11 @@ func TestSkills(t *testing.T) {
 	if strings.Join(names, ",") != "service-create,service-deploy,service-investigate,service-operations,service-source-edit" {
 		t.Fatalf("skills %v", names)
 	}
+	for _, skill := range all {
+		if _, ok := RuntimeNameFromSkill(skill.Name); ok {
+			t.Errorf("static skill %s must not use the %s prefix", skill.Name, RuntimeSkillPrefix)
+		}
+	}
 	if _, err := Load("service-deploy"); err != nil {
 		t.Fatal(err)
 	}
@@ -40,5 +45,42 @@ func TestParseRejectsMalformedSkills(t *testing.T) {
 		if _, err := parse(raw); err == nil {
 			t.Errorf("accepted %q", raw)
 		}
+	}
+}
+
+func TestParseRuntimeSkill(t *testing.T) {
+	const body = `---
+name: use-runtime-php-8
+description: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.
+---
+
+# Use this runtime
+
+Walk post_install_operations in order.
+`
+	skill, err := ParseRuntimeSkill("php-8", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skill.Name != "use-runtime-php-8" || skill.Content != body {
+		t.Fatalf("skill %+v", skill)
+	}
+	if got, ok := RuntimeNameFromSkill(skill.Name); !ok || got != "php-8" {
+		t.Fatalf("RuntimeNameFromSkill=%q ok=%v", got, ok)
+	}
+	if RuntimeSkillName("php-8") != "use-runtime-php-8" {
+		t.Fatal(RuntimeSkillName("php-8"))
+	}
+	if _, ok := RuntimeNameFromSkill("using-runtime-php-8"); ok {
+		t.Fatal("accepted the wrong prefix")
+	}
+	if _, err := ParseRuntimeSkill("php-8", strings.Replace(body, "use-runtime-php-8", "use-runtime-other", 1)); err == nil {
+		t.Fatal("accepted a skill named for a different runtime")
+	}
+	if _, err := ParseRuntimeSkill("php-8", "not a skill"); err == nil {
+		t.Fatal("accepted malformed markdown")
+	}
+	if _, err := ParseRuntimeSkill("", body); err == nil {
+		t.Fatal("accepted an empty runtime name")
 	}
 }

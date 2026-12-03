@@ -1093,7 +1093,9 @@ paths:
         smallest tier that meets that minimum in each model it runs on. Pass runtime to get
         one runtime in full, with its example entrypoint, build script, and source, its
         required variables, and every tier it can run on, smallest first. A runtime and a
-        tier must come from the same model.
+        tier must come from the same model. When the runtime has skill instructions, the
+        response includes skill set to use-runtime-<slug>. Load that skill with the hosted
+        MCP load_skill tool before operating on the runtime.
       tags: [Platform]
       parameters:
         - name: runtime
@@ -2145,7 +2147,7 @@ paths:
       summary: Read current values for a form operation
       description: |
         Returns saved, non-secret field values for an operation that declares
-        `read: true`, such as WordPress site settings or a saved database
+        `read: true`, such as saved site settings or a saved database
         connection. Password fields are never returned; `fields` only says
         whether a secret is already set (`is_set`). Message operations and
         operations without `read` cannot be read. Does not change app data.
@@ -2172,7 +2174,7 @@ paths:
     post:
       operationId: invokeServiceOperation
       x-cli: operations invoke
-      x-cli-intents: ["set up postgres password", "create database user", "configure wordpress", "create pocketbase superuser", "change password", "install wordpress"]
+      x-cli-intents: ["set administrator password", "create database user", "configure application", "create administrator", "change password", "run first-time setup"]
       x-access-level: write
       summary: Invoke an operation that can change app data
       description: |
@@ -2945,7 +2947,7 @@ components:
         required: { type: boolean }
         default:
           description: Non-secret default. `{url}` in text, textarea, or url fields must be replaced with the service's public HTTPS origin before invoke.
-        runtime: { type: string, description: "For service fields, optional runtime name filter such as mariadb." }
+        runtime: { type: string, description: "For service fields, optional runtime slug filter." }
         password_charset: { type: string, description: Alphabet for generating a password_random value. }
         random_length: { type: integer, description: Length to generate for a password_random value. }
         min_length: { type: integer }
