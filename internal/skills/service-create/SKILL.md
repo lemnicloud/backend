@@ -126,7 +126,8 @@ the first application account. After deploy finishes, load the
 `service-operations` skill if it isn't already in this conversation, and
 follow its post-creation setup. `operations list <service>` returns
 `post_install_operations` when those steps exist. If `load_skill` lists a
-`use-runtime-<name>` skill for the runtime you chose (the runtime slug),
+`use_runtime_<name>` skill for the runtime you chose (the runtime slug,
+with hyphens written as underscores),
 load that skill too and follow it for runtime-specific setup.
 
 ## Don't

@@ -19,7 +19,7 @@ func TestRuntimeSkillValidationAndHash(t *testing.T) {
 		"name": "php-8", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id},
 		"enabled": true, "skill": skill,
 	})
-	if modelRuntime(rt).Skill != "use-runtime-php-8" {
+	if modelRuntime(rt).Skill != "use_runtime_php_8" {
 		t.Fatalf("catalog skill %q", modelRuntime(rt).Skill)
 	}
 	hash := rt.GetString("definition_hash")

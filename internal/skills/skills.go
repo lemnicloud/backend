@@ -70,34 +70,42 @@ func Load(name string) (Skill, error) {
 }
 
 // RuntimeSkillPrefix is the hosted MCP name prefix for a runtime skill from the
-// runtimes collection. The skill is listed and loaded as use-runtime-<runtime name>.
-const RuntimeSkillPrefix = "use-runtime-"
+// runtimes collection. The skill is listed and loaded as use_runtime_<runtime name>,
+// with hyphens in the runtime slug written as underscores.
+const RuntimeSkillPrefix = "use_runtime_"
 
 // A runtime name is at most 63 characters, so the MCP skill name fits in 75.
 const runtimeSkillNameMax = 75
 
+// runtimeSkillNamePattern is use_runtime_ plus the runtime slug with hyphens as underscores.
+var runtimeSkillNamePattern = regexp.MustCompile(`^` + RuntimeSkillPrefix + `[a-z0-9]+(_[a-z0-9]+)*$`)
+
 // RuntimeSkillName is the hosted MCP skill name for a runtime slug.
 func RuntimeSkillName(runtimeName string) string {
-	return RuntimeSkillPrefix + runtimeName
+	return RuntimeSkillPrefix + strings.ReplaceAll(runtimeName, "-", "_")
 }
 
-// RuntimeNameFromSkill reports the runtime slug encoded in a use-runtime-<name> skill.
+// RuntimeNameFromSkill reports the runtime slug encoded in a use_runtime_<name> skill.
 func RuntimeNameFromSkill(skillName string) (string, bool) {
 	name, ok := strings.CutPrefix(skillName, RuntimeSkillPrefix)
-	if !ok || name == "" || !namePattern.MatchString(name) {
+	if !ok || name == "" || strings.Contains(name, "-") {
 		return "", false
 	}
-	return name, true
+	slug := strings.ReplaceAll(name, "_", "-")
+	if !namePattern.MatchString(slug) {
+		return "", false
+	}
+	return slug, true
 }
 
 // ParseRuntimeSkill reads a runtime's skill field as SKILL.md. The front-matter
-// name must be use-runtime-<runtimeName>.
+// name must be use_runtime_<runtimeName> with hyphens in the slug written as underscores.
 func ParseRuntimeSkill(runtimeName, raw string) (Skill, error) {
 	want := RuntimeSkillName(runtimeName)
-	if len(want) > runtimeSkillNameMax || !namePattern.MatchString(want) {
+	if len(want) > runtimeSkillNameMax || !namePattern.MatchString(runtimeName) {
 		return Skill{}, fmt.Errorf("runtime name %q cannot be used as a skill", runtimeName)
 	}
-	skill, err := parseSkill(raw, runtimeSkillNameMax)
+	skill, err := parseSkill(raw, runtimeSkillNameMax, runtimeSkillNamePattern)
 	if err != nil {
 		return Skill{}, err
 	}
@@ -109,10 +117,10 @@ func ParseRuntimeSkill(runtimeName, raw string) (Skill, error) {
 
 // parse reads the front matter: a --- block of "key: value" lines with name and description.
 func parse(raw string) (Skill, error) {
-	return parseSkill(raw, 64)
+	return parseSkill(raw, 64, namePattern)
 }
 
-func parseSkill(raw string, maxName int) (Skill, error) {
+func parseSkill(raw string, maxName int, pattern *regexp.Regexp) (Skill, error) {
 	rest, ok := strings.CutPrefix(raw, "---\n")
 	if !ok {
 		return Skill{}, errors.New("SKILL.md must start with --- front matter")
@@ -135,7 +143,7 @@ func parseSkill(raw string, maxName int) (Skill, error) {
 		}
 	}
 	switch {
-	case len(skill.Name) > maxName || !namePattern.MatchString(skill.Name):
+	case len(skill.Name) > maxName || !pattern.MatchString(skill.Name):
 		return Skill{}, fmt.Errorf("name must be lowercase letters, digits, and single hyphens, at most %d characters", maxName)
 	case skill.Description == "" || len(skill.Description) > 1024:
 		return Skill{}, errors.New("description must be 1 to 1024 characters")

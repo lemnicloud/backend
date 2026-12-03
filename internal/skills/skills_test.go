@@ -50,7 +50,7 @@ func TestParseRejectsMalformedSkills(t *testing.T) {
 
 func TestParseRuntimeSkill(t *testing.T) {
 	const body = `---
-name: use-runtime-php-8
+name: use_runtime_php_8
 description: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.
 ---
 
@@ -62,19 +62,31 @@ Walk post_install_operations in order.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if skill.Name != "use-runtime-php-8" || skill.Content != body {
+	if skill.Name != "use_runtime_php_8" || skill.Content != body {
 		t.Fatalf("skill %+v", skill)
 	}
 	if got, ok := RuntimeNameFromSkill(skill.Name); !ok || got != "php-8" {
 		t.Fatalf("RuntimeNameFromSkill=%q ok=%v", got, ok)
 	}
-	if RuntimeSkillName("php-8") != "use-runtime-php-8" {
+	if RuntimeSkillName("php-8") != "use_runtime_php_8" {
 		t.Fatal(RuntimeSkillName("php-8"))
 	}
-	if _, ok := RuntimeNameFromSkill("using-runtime-php-8"); ok {
-		t.Fatal("accepted the wrong prefix")
+	if RuntimeSkillName("pocket-id") != "use_runtime_pocket_id" {
+		t.Fatal(RuntimeSkillName("pocket-id"))
 	}
-	if _, err := ParseRuntimeSkill("php-8", strings.Replace(body, "use-runtime-php-8", "use-runtime-other", 1)); err == nil {
+	if got, ok := RuntimeNameFromSkill("use_runtime_pocket_id"); !ok || got != "pocket-id" {
+		t.Fatalf("RuntimeNameFromSkill(pocket-id)=%q ok=%v", got, ok)
+	}
+	for _, name := range []string{"use-runtime-php-8", "using-runtime-php-8", "use_runtime_php-8"} {
+		if _, ok := RuntimeNameFromSkill(name); ok {
+			t.Fatalf("accepted the wrong name %q", name)
+		}
+		wrong := strings.Replace(body, "use_runtime_php_8", name, 1)
+		if _, err := ParseRuntimeSkill("php-8", wrong); err == nil {
+			t.Fatalf("accepted front matter named %q", name)
+		}
+	}
+	if _, err := ParseRuntimeSkill("php-8", strings.Replace(body, "use_runtime_php_8", "use_runtime_other", 1)); err == nil {
 		t.Fatal("accepted a skill named for a different runtime")
 	}
 	if _, err := ParseRuntimeSkill("php-8", "not a skill"); err == nil {

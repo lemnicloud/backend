@@ -1094,7 +1094,8 @@ paths:
         one runtime in full, with its example entrypoint, build script, and source, its
         required variables, and every tier it can run on, smallest first. A runtime and a
         tier must come from the same model. When the runtime has skill instructions, the
-        response includes skill set to use-runtime-<slug>. Load that skill with the hosted
+        response includes skill set to use_runtime_<slug>, with hyphens in the slug written as
+        underscores. Load that skill with the hosted
         MCP load_skill tool before operating on the runtime.
       tags: [Platform]
       parameters:

@@ -15,8 +15,9 @@ key reaches several namespaces. Look up any command you haven't used yet with
 If you just created or deployed the service, finish `service-deploy` first so
 the current release is running, then come back here.
 
-If `load_skill` lists a `use-runtime-<name>` skill for this service's runtime
-(the runtime slug from `platform runtimes` or `services get`), load it and
+If `load_skill` lists a `use_runtime_<name>` skill for this service's runtime
+(the runtime slug from `platform runtimes` or `services get`, with hyphens
+written as underscores), load it and
 follow it for runtime-specific setup and operations. That skill is the place
 for first-setup sequences and field values that apply only to one runtime.
 
@@ -63,7 +64,7 @@ first deploy (and whenever the user still needs first-time setup):
 4. Otherwise collect field values (see below) and invoke it, then poll the
    run before moving on.
 
-Follow any loaded `use-runtime-<name>` skill for the order of those steps
+Follow any loaded `use_runtime_<name>` skill for the order of those steps
 and for values that are specific to the runtime. After first-setup, keep
 helping with other Actions the user asked for.
 

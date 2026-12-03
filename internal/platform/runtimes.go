@@ -203,7 +203,7 @@ func validateRuntime(app core.App, r *core.Record) error {
 			r.Set("skill", "")
 		}
 	} else if _, err := skills.ParseRuntimeSkill(r.GetString("name"), raw); err != nil {
-		return validation.Errors{"skill": validation.NewError("validation_invalid", "Must be a SKILL.md whose name is use-runtime-"+r.GetString("name")+".")}
+		return validation.Errors{"skill": validation.NewError("validation_invalid", "Must be a SKILL.md whose name is "+skills.RuntimeSkillName(r.GetString("name"))+".")}
 	}
 	return nil
 }
