@@ -463,6 +463,26 @@ func TestKproxyEndToEnd(t *testing.T) {
 	if res.Header.Get("Strict-Transport-Security") != "max-age=15768000; preload" || res.Header.Get("Alt-Svc") == "" {
 		t.Fatal("HTTPS defaults missing")
 	}
+	if res.TLS == nil || res.TLS.CurveID != tls.X25519MLKEM768 {
+		t.Fatalf("HTTPS must prefer post-quantum key exchange: %+v", res.TLS)
+	}
+	for _, classical := range []struct {
+		name    string
+		curve   tls.CurveID
+		version uint16
+	}{{"X25519", tls.X25519, tls.VersionTLS13}, {"P-256", tls.CurveP256, tls.VersionTLS13}, {"TLS 1.2", tls.CurveP256, tls.VersionTLS12}} {
+		client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: host, CurvePreferences: []tls.CurveID{classical.curve}, MinVersion: classical.version, MaxVersion: classical.version}}, Timeout: 5 * time.Second}
+		req, _ := http.NewRequest("GET", "https://"+tlsAddr+"/cookies", nil)
+		req.Host = host
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("classical %s fallback: %v", classical.name, err)
+		}
+		res.Body.Close()
+		if res.TLS.CurveID != classical.curve {
+			t.Fatalf("classical %s fallback negotiated %v", classical.name, res.TLS.CurveID)
+		}
+	}
 	cookieBody := "fields=1 session=DO_NOT_LOG_THIS test=WP-Cookie-check"
 	for _, tc := range []struct {
 		name, address string
@@ -492,6 +512,13 @@ func TestKproxyEndToEnd(t *testing.T) {
 		output, err := exec.Command(h3, tlsAddr, host, "/", ca).CombinedOutput()
 		if err != nil || !strings.Contains(string(output), "real=127.0.0.1") {
 			t.Fatalf("HTTP/3: %s %v", output, err)
+		}
+		// Offering a single group proves the handshake negotiated it.
+		for _, group := range []string{"X25519MLKEM768", "X25519", "secp256r1"} {
+			output, err = exec.Command(h3, tlsAddr, host, "/", ca, "--kx", group).CombinedOutput()
+			if err != nil || !strings.Contains(string(output), "real=127.0.0.1") {
+				t.Fatalf("HTTP/3 with only %s: %s %v", group, output, err)
+			}
 		}
 		output, err = exec.Command(h3, tlsAddr, challengeHost, "/.well-known/acme-challenge/test-acme-token", ca).CombinedOutput()
 		if err != nil || string(output) != "test-acme-token.thumbprint" {
@@ -754,6 +781,9 @@ func TestKproxyEndToEnd(t *testing.T) {
 			if request, ok := record["request"].(map[string]any); ok && request["proto"] == "HTTP/2.0" {
 				if request["uri"] == "/h2-check?key=value" {
 					foundHTTP2 = true
+					if tlsRecord, _ := request["tls"].(map[string]any); tlsRecord["key_exchange_group"] != "X25519MLKEM768" {
+						t.Fatalf("HTTP/2 log must record the key exchange group: %v", request["tls"])
+					}
 				} else if request["uri"] != "/cookies" && !strings.HasPrefix(fmt.Sprint(request["uri"]), "/security-") {
 					t.Fatalf("HTTP/2 log must use path and query: %v", request["uri"])
 				}
