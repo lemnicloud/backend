@@ -48,10 +48,12 @@ type display struct {
 }
 
 type operation struct {
-	Name                 string   `json:"x-cli"`
-	Intents              []string `json:"x-cli-intents"`
-	Level                string   `json:"x-access-level"`
-	Display              *display `json:"x-display"`
+	Name    string   `json:"x-cli"`
+	Intents []string `json:"x-cli-intents"`
+	Level   string   `json:"x-access-level"`
+	Display *display `json:"x-display"`
+	// Wait adds --wait and --timeout: follow the deployment the command returns.
+	Wait                 bool `json:"x-cli-wait"`
 	Summary, Description string
 	Parameters           []parameter
 	RequestBody          struct {

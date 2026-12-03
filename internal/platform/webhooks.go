@@ -685,7 +685,7 @@ func commitDeployed(app core.App, svc *core.Record, commit string) bool {
 		return true
 	}
 	deps, err := app.FindRecordsByFilter("deployments",
-		"service = {:s} && (status = 'checking_out' || status = 'rolling_out')", "", 0, 0, dbx.Params{"s": svc.Id})
+		"service = {:s} && (status = 'checking_out' || status = 'building' || status = 'rolling_out')", "", 0, 0, dbx.Params{"s": svc.Id})
 	if err != nil {
 		return false
 	}

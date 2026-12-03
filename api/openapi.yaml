@@ -1039,9 +1039,10 @@ paths:
     post:
       operationId: requestDeploy
       x-cli: services deploy
+      x-cli-wait: true
       x-access-level: write
       summary: Request a deployment
-      description: Follow the returned deployment record to track progress.
+      description: Follow the returned deployment record to track progress. In abcli, --wait follows it for you and returns the finished deployment, and --timeout sets the most seconds to wait.
       tags: [Service operations]
       parameters:
         - $ref: '#/components/parameters/ServiceId'
@@ -2703,6 +2704,7 @@ components:
             ref_missing_since: { type: string, description: UTC timestamp or an empty string. }
             root_dir: { type: string, description: Working directory relative to the repository root. }
             runtime: { type: string, description: Runtime record ID. }
+            runtime_name: { type: string, readOnly: true, description: Name of the runtime (for example python-3). }
             entrypoint: { type: string, description: Command used to start the service. }
             build_script: { type: string, description: Build command or an empty string. }
             compiled: { type: boolean, description: Publish a single build artifact. }
@@ -2713,6 +2715,7 @@ components:
             port: { type: integer, description: Primary service port. }
             additional_ports: { $ref: '#/components/schemas/AdditionalPorts' }
             tier: { type: string, description: Tier record ID. }
+            tier_name: { type: string, readOnly: true, description: Name of the tier (for example x1). }
             network: { type: string, description: Network record ID or an empty string. }
             edge_configs: { type: array, items: { type: string }, description: Public traffic profile IDs. }
             desired_state: { type: string, enum: [running, stopped] }
@@ -2768,7 +2771,7 @@ components:
       enum: [deploy, env_change, upgrade, tier_change]
     DeploymentStatus:
       type: string
-      enum: [pending, checking_out, rolling_out, succeeded, failed]
+      enum: [pending, checking_out, building, rolling_out, succeeded, failed]
     Deployment:
       title: deployments
       allOf:

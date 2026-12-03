@@ -65,7 +65,7 @@ func (p *Platform) bindRuntimeUpdates() {
 func reconcileRuntimeUpdates(app core.App) error {
 	// Recover missed runner reports before active deployments block either an
 	// individual service or the global automatic-upgrade concurrency limit.
-	open, err := app.FindRecordsByFilter("deployments", "status = 'checking_out' || status = 'rolling_out'", "", 0, 0)
+	open, err := app.FindRecordsByFilter("deployments", "status = 'checking_out' || status = 'building' || status = 'rolling_out'", "", 0, 0)
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func reconcileRuntimeUpdates(app core.App) error {
 	for _, candidate := range services {
 		full := false
 		err := app.RunInTransaction(func(tx core.App) error {
-			active, err := tx.CountRecords("deployments", dbx.HashExp{"kind": "upgrade", "status": []any{"checking_out", "rolling_out"}})
+			active, err := tx.CountRecords("deployments", dbx.HashExp{"kind": "upgrade", "status": []any{"checking_out", "building", "rolling_out"}})
 			if err != nil {
 				return err
 			}
@@ -133,7 +133,7 @@ func deployedRuntime(app core.App, current, svc *core.Record) (runtimeID, poolID
 }
 
 func upgradeServiceRuntime(app core.App, svc *core.Record) (bool, error) {
-	open, err := app.CountRecords("deployments", dbx.HashExp{"service": svc.Id, "status": []any{"checking_out", "rolling_out"}})
+	open, err := app.CountRecords("deployments", dbx.HashExp{"service": svc.Id, "status": []any{"checking_out", "building", "rolling_out"}})
 	if err != nil || open > 0 {
 		return false, err
 	}

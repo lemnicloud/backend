@@ -124,6 +124,7 @@ func Register(app core.App) *Platform {
 	p.bindRevision()
 	p.bindStorageRevision()
 	p.bindNames()
+	p.bindServiceLabels()
 	p.bindNamespaces()
 	p.bindCredits()
 	p.bindCreditCodes()

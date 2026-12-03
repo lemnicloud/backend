@@ -738,7 +738,7 @@ func reconcileCells(app core.App, serviceID string) error {
 // updateDeployments moves a service's open deployment forward from what its runners report.
 func updateDeployments(app core.App, serviceID string) error {
 	deps, err := app.FindRecordsByFilter("deployments",
-		"service = {:svc} && (status = 'checking_out' || status = 'rolling_out')", "-created", 0, 0, dbx.Params{"svc": serviceID})
+		"service = {:svc} && (status = 'checking_out' || status = 'building' || status = 'rolling_out')", "-created", 0, 0, dbx.Params{"svc": serviceID})
 	if err != nil {
 		return err
 	}
@@ -761,7 +761,10 @@ func updateDeployments(app core.App, serviceID string) error {
 		switch {
 		case rel.GetString("status") == "failed":
 			finishDeployment(app, dep, "failed", "Couldn't deploy "+rel.GetString("ref")+": "+rel.GetString("error"))
-		case rel.GetString("status") == "ready" && dep.GetString("status") == "checking_out":
+		case rel.GetString("status") == "building" && dep.GetString("status") == "checking_out":
+			dep.Set("status", "building")
+			_ = app.Save(dep)
+		case rel.GetString("status") == "ready" && (dep.GetString("status") == "checking_out" || dep.GetString("status") == "building"):
 			dep.Set("status", "rolling_out")
 			if rel.GetString("dataset") == "none" {
 				addEvent(dep, reuseBuildMessage)

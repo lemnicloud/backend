@@ -269,6 +269,7 @@ func applyReleaseStatus(ctx context.Context, app core.App, rel *core.Record, s a
 	if startedBuilding {
 		deps, _ := app.FindAllRecords("deployments", dbx.HashExp{"release": rel.Id, "status": "checking_out"})
 		for _, dep := range deps {
+			dep.Set("status", "building")
 			addEvent(dep, "Checked out "+short(s.CommitSHA)+"; building")
 			_ = app.Save(dep)
 		}

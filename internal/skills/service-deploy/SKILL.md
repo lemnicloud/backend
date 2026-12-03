@@ -32,14 +32,21 @@ Run `services deploy <service>`, adding `--ref <branch, tag, or commit>` to
 deploy something other than the configured ref. It returns a deployment
 record.
 
+Add `--wait` to follow the deployment in the same call. It returns the
+finished deployment, with `status` `succeeded` or `failed` and its `events`.
+`--timeout <seconds>` sets the longest wait, 60 by default and 900 at most.
+If the wait times out, the deployment keeps going: the error names it, so
+follow it as in step 3.
+
 Changing a running service's environment variables or tier already starts a
 deployment. Find it with `deployments list` and follow it instead of starting
 another.
 
 ## 3. Follow it
 
-Poll `deployments get <deployment>` until `status` is `succeeded` or `failed`.
-It moves through `pending`, `checking_out`, and `rolling_out`, and its `events`
+If you did not use `--wait`, or it timed out, poll `deployments get <deployment>`
+until `status` is `succeeded` or `failed`.
+It moves through `pending`, `checking_out`, `building`, and `rolling_out`, and its `events`
 say what is happening. Wait several seconds between polls; a build can take
 minutes. Don't report success from the deploy request alone. Read the last
 event before reporting: "succeeded" with "no cells were started" means the
@@ -67,7 +74,7 @@ Probes are limited per service, so probe once, then again only after a change.
 
 ## 5. When it fails
 
-Also look when it stays in `checking_out` for long.
+Also look when it stays in `checking_out` or `building` for long.
 
 1. `releases get <release>` from the deployment's `release`. Its `status` is
    `queued`, `checking_out`, `building`, `ready`, or `failed`, and `error` gives

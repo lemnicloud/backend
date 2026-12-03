@@ -106,6 +106,10 @@ func (cmd command) bindFlags(flags *pflag.FlagSet, local bool) {
 		}
 		flags.String("data", "", description)
 	}
+	if cmd.Wait {
+		flags.Bool("wait", false, "Wait until the deployment succeeds or fails, then return the finished deployment.")
+		flags.Int("timeout", defaultWaitSeconds, "With --wait, the most seconds to wait (1 to 900). A deployment still running then is reported as an error and keeps going.")
+	}
 	if len(cmd.Files) != 0 && local {
 		flags.StringArray("file", nil, "Attach a multipart file as `field=path`.")
 	}
@@ -145,9 +149,16 @@ func (cmd command) run(ctx context.Context, args []string, client *Client, flags
 	if len(query) != 0 {
 		path += "?" + query.Encode()
 	}
+	wait, timeout, err := cmd.waitOptions(flags)
+	if err != nil {
+		return Result{}, err
+	}
 	body, contentType, err := cmd.body(ctx, client, flags, options.Stdin)
 	if err != nil {
 		return Result{}, err
+	}
+	if wait {
+		return cmd.runAndWait(ctx, client, path, contentType, body, options, timeout)
 	}
 	res, err := client.request(ctx, cmd.Method, path, contentType, accept(options.Format), body, options.ReadOnly)
 	if err != nil {

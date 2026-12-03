@@ -63,3 +63,27 @@ func TestDeploymentReconciliationKeepsNewerBuild(t *testing.T) {
 		t.Fatal("legitimate pending deployment was closed")
 	}
 }
+
+func TestDeploymentStatusFollowsReleaseBuild(t *testing.T) {
+	app, svc, _, _ := reuseFixture(t, "/", "")
+	rel := mustCreate(t, app, "releases", map[string]any{"namespace": svc.GetString("namespace"), "service": svc.Id, "version": 1000, "status": "checking_out"})
+	dep := mustCreate(t, app, "deployments", map[string]any{"namespace": svc.GetString("namespace"), "service": svc.Id, "release": rel.Id, "kind": "deploy", "status": "checking_out"})
+	status := func() string {
+		d, _ := app.FindRecordById("deployments", dep.Id)
+		return d.GetString("status")
+	}
+	saveRecord(t, app, rel, map[string]any{"status": "building"})
+	if err := updateDeployments(app, svc.Id); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); got != "building" {
+		t.Fatalf("deployment status = %q while release is building", got)
+	}
+	saveRecord(t, app, rel, map[string]any{"status": "failed", "error": "boom"})
+	if err := updateDeployments(app, svc.Id); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); got != "failed" {
+		t.Fatalf("deployment status = %q after build failed", got)
+	}
+}
