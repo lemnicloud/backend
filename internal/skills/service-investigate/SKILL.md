@@ -24,8 +24,9 @@ Pass the arguments to `run_abcli_ro_command`:
 ["services", "observe", "checkout"]
 ```
 
-This looks back 30 minutes. If the user gives a different relative window,
-pass `--since`. For a clock time, use both `--from` and `--to` as RFC3339
+This looks back 30 minutes and includes up to 25 HTTP 5xx samples and 25
+recent app log lines. If the user gives a different relative window, pass
+`--since`. For a clock time, use both `--from` and `--to` as RFC3339
 timestamps and honor the user's time zone. The maximum window is 24 hours.
 No metrics selection, source choice, or time bucket is required up front.
 
@@ -50,7 +51,7 @@ included as context, not necessarily as a change during the incident.
 Example drill-down, using the actual times from the observation:
 
 ```json
-["services", "logs", "checkout", "--status", "502", "--from", "2026-12-03T12:13:00Z", "--to", "2026-12-03T12:16:00Z", "--limit", "15"]
+["services", "logs", "checkout", "--status", "502", "--from", "2026-12-03T12:13:00Z", "--to", "2026-12-03T12:16:00Z"]
 ["services", "metrics", "checkout", "--from", "2026-12-03T12:13:00Z", "--to", "2026-12-03T12:16:00Z", "--group-by", "cell"]
 ```
 

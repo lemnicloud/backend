@@ -886,7 +886,7 @@ paths:
       x-cli-intents: ["502", "503", "504", "5xx", "slow", "unhealthy", "crash", "crashing", "regression", "after deploy", "last deploy break", "high latency"]
       x-access-level: read
       summary: Investigate service health, slowness, and HTTP 502s with one command
-      description: Start here when a service is slow, unhealthy, crashing, returning 5xx or 502s, or may have regressed after a deploy. Returns recent deployment records, CPU and memory summaries, HTTP error counts and samples, and recent app log lines. Individual telemetry sections can be unavailable or not configured. Does not probe or wake the service.
+      description: Start here when a service is slow, unhealthy, crashing, returning 5xx or 502s, or may have regressed after a deploy. Returns recent deployment records, CPU and memory summaries, HTTP error counts and up to 25 HTTP error samples, and up to 25 recent app log lines. Individual telemetry sections can be unavailable or not configured. Does not probe or wake the service.
       tags: [Service operations]
       parameters:
         - $ref: '#/components/parameters/NamespaceId'
@@ -937,7 +937,7 @@ paths:
         - { name: release, in: query, description: "Release ID. Not for HTTP.", schema: { type: string } }
         - { name: view, in: query, description: Entries or count buckets., schema: { type: string, enum: [entries, counts], default: entries } }
         - $ref: '#/components/parameters/ObserveStep'
-        - { name: limit, in: query, description: Maximum entries per page. Entries view only., schema: { type: integer, minimum: 1, maximum: 50, default: 25 } }
+        - { name: limit, in: query, description: Maximum entries per page. Entries view only. Defaults to 50., schema: { type: integer, minimum: 1, maximum: 50, default: 50 } }
         - { name: cursor, in: query, description: "Next cursor from entries. Keep the same filters and limit; omit time flags. Pagination is best effort for late-arriving logs and is capped at 500 rows.", schema: { type: string } }
       responses:
         "200":

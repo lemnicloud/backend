@@ -122,6 +122,15 @@ func TestObservationWindowAndLogFilters(t *testing.T) {
 	if step, err := obsStep("auto", obsWindow{now.Add(-24 * time.Hour), now}); err != nil || step != 10*time.Minute {
 		t.Fatalf("step: %v %v", step, err)
 	}
+	if opts, err := obsLogParams(url.Values{}); err != nil || opts.Limit != obsLogDefaultLimit {
+		t.Fatalf("default logs limit: %+v %v", opts, err)
+	}
+	if _, err := obsLogParams(url.Values{"limit": {strconv.Itoa(obsLogMaxLimit + 1)}}); err == nil {
+		t.Fatal("accepted oversized limit")
+	}
+	if opts, err := obsLogParams(url.Values{"limit": {"1"}}); err != nil || opts.Limit != 1 {
+		t.Fatalf("custom logs limit: %+v %v", opts, err)
+	}
 	opts, err := obsLogParams(url.Values{"contains": {`x)" OR service_id:="else`}})
 	if err != nil {
 		t.Fatal(err)

@@ -26,13 +26,16 @@ import (
 )
 
 const (
-	obsRange       = 24 * time.Hour
-	obsPageMax     = 500
-	obsSeries      = 12
-	obsPoints      = 181
-	obsPayload     = 2 << 20
-	obsPointBudget = 500 // Keep structured responses below the MCP output limit.
-	obsLogBudget   = 38 << 10
+	obsRange           = 24 * time.Hour
+	obsPageMax         = 500
+	obsSeries          = 12
+	obsPoints          = 181
+	obsPayload         = 2 << 20
+	obsPointBudget     = 500 // Keep structured responses below the MCP output limit.
+	obsLogBudget       = 38 << 10
+	obsLogDefaultLimit = 50
+	obsLogMaxLimit     = 50
+	obsSampleLimit     = 25
 )
 
 var obsNotConfigured = errors.New("telemetry not configured")
@@ -434,7 +437,7 @@ func obsLogParams(q url.Values) (obsLogOptions, error) {
 	if err != nil {
 		return obsLogOptions{}, err
 	}
-	o := obsLogOptions{Sources: sources, Contains: q.Get("contains"), HTTPStatus: q.Get("status"), Cell: q.Get("cell"), Release: q.Get("release"), Limit: 25}
+	o := obsLogOptions{Sources: sources, Contains: q.Get("contains"), HTTPStatus: q.Get("status"), Cell: q.Get("cell"), Release: q.Get("release"), Limit: obsLogDefaultLimit}
 	if len(o.Contains) > 120 || strings.ContainsFunc(o.Contains, unicode.IsControl) {
 		return o, errors.New("contains must be at most 120 bytes without control characters.")
 	}
@@ -457,8 +460,8 @@ func obsLogParams(q url.Values) (obsLogOptions, error) {
 	}
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 50 {
-			return o, errors.New("limit must be between 1 and 50.")
+		if err != nil || n < 1 || n > obsLogMaxLimit {
+			return o, fmt.Errorf("limit must be between 1 and %d.", obsLogMaxLimit)
 		}
 		o.Limit = n
 	}
@@ -761,11 +764,13 @@ func (p *Platform) serviceObserve(e *core.RequestEvent) error {
 	var counts obsCounts
 	var samples, app obsLogs
 	var metricErr, countErr, sampleErr, appErr error
-	failures := obsLogOptions{Sources: []string{"http"}, HTTPStatus: "5xx", Limit: 5}
+	failures := obsLogOptions{Sources: []string{"http"}, HTTPStatus: "5xx", Limit: obsSampleLimit}
 	wg.Go(func() { metrics, metricErr = obsMetricQuery(ctx, s, []string{"cpu", "memory"}, "service", step, true) })
 	wg.Go(func() { counts, countErr = obsLogCounts(ctx, s, failures, step, true) })
 	wg.Go(func() { samples, sampleErr = obsLogEntries(ctx, s, failures, 0) })
-	wg.Go(func() { app, appErr = obsLogEntries(ctx, s, obsLogOptions{Sources: []string{"app"}, Limit: 5}, 0) })
+	wg.Go(func() {
+		app, appErr = obsLogEntries(ctx, s, obsLogOptions{Sources: []string{"app"}, Limit: obsSampleLimit}, 0)
+	})
 	wg.Wait()
 	// Do not present partial results from a failed section as an empty healthy result.
 	sections := map[string]any{"deployments": recent}
