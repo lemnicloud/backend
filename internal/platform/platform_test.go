@@ -1195,8 +1195,7 @@ func TestModels(t *testing.T) {
 			ExpectedContent: []string{`"name":"Standard"`, `"description":"General purpose"`, `"name":"Storage"`, `"name":"s1"`, `"disk_write_mbps":200`, `"name":"arm"`, `"name":"x1"`,
 				`"name":"Node.js"`, `"description":"Node.js 24 with npm"`, `"icon":"/api/files/`, `"example_entrypoint":"node server.js"`,
 				`"example_source_filename":"server.js"`, `"example_source_code":"console.log('hello')\n"`,
-				`"example_build_script":"npm install\nnpm run build"`, `"example_build_script_prefill":true`, `"example_entrypoint_editor":"node server.js"`,
-				`"required_envs":{"POSTGRES_PASSWORD":{"secret":true,"description":"Superuser password"},"POSTGRES_USER":{"secret":false,"description":"Database role","default":"postgres"}}`},
+				`"example_build_script":"npm install\nnpm run build"`, `"example_build_script_prefill":true`, `"example_entrypoint_editor":"node server.js"`},
 			NotExpectedContent: []string{`"name":"hidden-group"`, `"name":"hidden"`, `overcommit`, `"name":"x86-64"`, `"name":"empty"`},
 			AfterTestFunc: func(t testing.TB, app *tests.TestApp, res *http.Response) {
 				var models []Model
@@ -1212,6 +1211,25 @@ func TestModels(t *testing.T) {
 				}
 				if !slices.Equal(names, []string{"Standard", "Storage", "arm"}) {
 					t.Errorf("models = %v, want the three groups with public tiers, in order", names)
+				}
+				want := map[string]RequiredEnv{
+					"POSTGRES_PASSWORD": {Secret: true, Description: "Superuser password"},
+					"POSTGRES_USER":     {Description: "Database role", Default: "postgres"},
+				}
+				found := false
+				for _, model := range models {
+					for _, runtime := range model.Runtimes {
+						if runtime.Slug != "node24" {
+							continue
+						}
+						found = true
+						if !maps.Equal(runtime.RequiredEnvs, want) {
+							t.Errorf("required envs for %s: got %+v, want %+v", model.Name, runtime.RequiredEnvs, want)
+						}
+					}
+				}
+				if !found {
+					t.Error("Node.js runtime missing from models")
 				}
 			},
 		},
