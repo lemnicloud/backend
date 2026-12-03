@@ -17,7 +17,7 @@ func TestRenderSizesPricingCatalog(t *testing.T) {
 		`data-model-name="X &#34;special&#34;"`, `data-tier-name="xp2"`,
 		`data-cpu="0.25"`, `data-memory-mb="256"`, `data-per-hour="4000000"`,
 		`$2.88`, `$0.004`, `data-per-mb-hour="1000"`, `data-export-per-mb="10000"`,
-		`<th scope="row">xp2</th>`, `<td>256 MB</td>`, `<td>75 / 50 MB/s</td>`, `<td>No limit</td>`,
+		`<th scope="row">xp2</th>`, `<td>256 MB</td>`, `<td>75 / 50 MiB/s</td>`, `<td>No limit</td>`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("pricing catalog missing %s", want)

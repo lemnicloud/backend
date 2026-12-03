@@ -77,7 +77,7 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	"perHour":  func(stored float64) string { return formatDollars(stored / 1000000000) },
 	"perMonth": func(stored float64) string { return formatDollars(stored * 24 * 30 / 1000000000) },
 	"rate":     func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) },
-	// Two limits as "75 / 50 MB/s". Zero is no limit.
+	// Two limits as "75 / 50 MiB/s". Zero is no limit. rctl's m is 2^20 bytes.
 	"throughput": func(a, b int, unit string) string {
 		if a == 0 && b == 0 {
 			return "No limit"
@@ -100,7 +100,7 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	`<tr class="sizes-group"><th scope="rowgroup" colspan="7"><span class="sizes-label"><span class="font-medium">{{.Name}}</span>{{if .Description}}<span class="text-muted-foreground">{{.Description}}</span>{{end}}</span></th></tr>` +
 	`{{range .Tiers}}<tr data-tier-name="{{.Name}}" data-model-name="{{$groupName}}" data-cpu="{{cpu .CPU}}" data-memory-mb="{{.MemoryMB}}" data-per-hour="{{rate .CreditsPerHour}}">` +
 	`<th scope="row">{{.Name}}</th><td>{{cpu .CPU}}</td><td>{{memoryValue .MemoryMB}} {{memoryUnit .MemoryMB}}</td>` +
-	`<td>{{throughput .DiskReadMBps .DiskWriteMBps "MB/s"}}</td><td>{{throughput .NetUpMbps .NetDownMbps "Mbit/s"}}</td>` +
+	`<td>{{throughput .DiskReadMBps .DiskWriteMBps "MiB/s"}}</td><td>{{throughput .NetUpMbps .NetDownMbps "Mbit/s"}}</td>` +
 	`{{if .CreditsPerHour}}<td>${{perHour .CreditsPerHour}}</td><td>${{perMonth .CreditsPerHour}}</td>{{else}}<td>Free</td><td>Free</td>{{end}}` +
 	`</tr>{{end}}</tbody>{{end}}</table></div>{{end}}` +
 	`<div id="volume-price" class="mt-14 border-t border-border pt-12" data-per-mb-hour="{{rate .PerMBHour}}" data-s3-per-mb-hour="{{rate .S3PerMBHour}}" data-export-per-mb="{{rate .ExportPerMB}}">` +
