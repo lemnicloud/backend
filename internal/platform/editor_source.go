@@ -15,7 +15,7 @@ import (
 
 const (
 	maxEditorSourceBytes = 512000
-	maxSourceReadLines   = 100
+	maxSourceReadLines   = 500
 	maxSourceGrepMatches = 25
 	maxSourceContext     = 3
 	// Leave room for line metadata and JSON escaping within the 64 KiB MCP limit.
@@ -118,7 +118,7 @@ func (p *Platform) readEditorSource(e *core.RequestEvent) error {
 	if query.Has("limit") {
 		limit, err = strconv.Atoi(query.Get("limit"))
 		if err != nil || limit < 1 || limit > maxSourceReadLines {
-			return e.BadRequestError("limit must be between 1 and 100 lines.", nil)
+			return e.BadRequestError("Limit must be between 1 and 500 lines.", nil)
 		}
 	}
 	lines := strings.Split(code, "\n")

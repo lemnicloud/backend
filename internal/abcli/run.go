@@ -68,7 +68,7 @@ func Run(ctx context.Context, args []string, client *Client, options Options) (R
 		return Result{}, usage("unknown command. Run abcli help to see available commands")
 	}
 	if options.ReadOnly && !cmd.readOnly() {
-		return Result{}, usage("this tool accepts only GET commands at the Read access level")
+		return Result{}, usage("this tool accepts only commands at the Read access level")
 	}
 
 	flags := pflag.NewFlagSet(cmd.Name, pflag.ContinueOnError)
@@ -167,7 +167,7 @@ func (cmd command) run(ctx context.Context, args []string, client *Client, flags
 	return Result{Body: res.Body, ContentType: res.Header.Get("Content-Type"), Format: options.Format, Display: cmd.Display}, nil
 }
 
-func (cmd command) readOnly() bool { return cmd.Method == http.MethodGet && cmd.Level == "read" }
+func (cmd command) readOnly() bool { return cmd.Level == "read" }
 
 func (cmd command) expandPath(ctx context.Context, client *Client, args []string) (string, error) {
 	var positional []string

@@ -74,7 +74,10 @@ func TestSavedEditorSource(t *testing.T) {
 	if empty.Lines == nil || len(empty.Lines) != 0 || empty.NextLine != 0 {
 		t.Fatalf("empty search: %+v", empty)
 	}
-	call(http.MethodGet, path+"?limit=101", readKey.Token, "", 400)
+	if got := decode(call(http.MethodGet, path+"?limit=500", readKey.Token, "", 200)); got.Revision != page.Revision || got.LineCount != 7 {
+		t.Fatalf("limit 500: %+v", got)
+	}
+	call(http.MethodGet, path+"?limit=501", readKey.Token, "", 400)
 	call(http.MethodPost, path+"/search", readKey.Token, `{"pattern":"["}`, 400)
 	call(http.MethodGet, path, foreignKey.Token, "", 404)
 	call(http.MethodPost, path+"/search", foreignKey.Token, `{"pattern":"repeat"}`, 404)

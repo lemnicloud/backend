@@ -254,8 +254,11 @@ func TestHostedMCP(t *testing.T) {
 	call(reader, readTool, false, service.Id, "services", "list", "--per-page", "5")
 	call(reader, readTool, false, "id: "+namespace, "namespaces", "get")
 	call(outsider, readTool, true, "404", "services", "get", service.Id)
-	call(writer, readTool, true, "GET commands", "services", "update", service.Id, "--cell-count", "2")
-	call(writer, readTool, true, "GET commands", "operations", "list", service.Id)
+	call(writer, readTool, true, "Read access level", "services", "update", service.Id, "--cell-count", "2")
+	call(writer, readTool, true, "Read access level", "operations", "list", service.Id)
+	call(writer, readTool, true, "Read access level", "operation-runs", "list", service.Id)
+	call(writer, readTool, true, "Read access level", "operation-runs", "get", service.Id, "run000000000001")
+	call(writer, readTool, true, "Read access level", "namespaces", "service-options")
 	call(reader, writeTool, true, "403", "services", "update", service.Id, "--cell-count", "2")
 	call(writer, writeTool, true, "pass --data inline", "services", "update", service.Id, "--data", "@/tmp/mcp-input")
 	call(writer, writeTool, true, "unknown flag", "namespaces", "update", "--file", "avatar=/tmp/mcp-input")
@@ -281,7 +284,7 @@ func TestHostedMCP(t *testing.T) {
 	}
 	for name, command := range map[string]executionDetails{
 		"source-read":    {Tool: readTool, Access: "read", Method: http.MethodGet},
-		"source-grep":    {Tool: writeTool, Access: "read", Method: http.MethodPost},
+		"source-grep":    {Tool: readTool, Access: "read", Method: http.MethodPost},
 		"source-replace": {Tool: writeTool, Access: "write", Method: http.MethodPatch},
 	} {
 		var found executionDetails
@@ -295,7 +298,7 @@ func TestHostedMCP(t *testing.T) {
 	if err := json.Unmarshal([]byte(rawSource), &source); err != nil || len(source.Lines) != 1 || source.Lines[0].Text != "  change me  " || source.Revision == "" {
 		t.Fatalf("source read through MCP: %s (%v)", rawSource, err)
 	}
-	call(reader, writeTool, false, "change me", "services", "source-grep", service.Id, "--pattern", "change me", "--context", "1")
+	call(reader, readTool, false, "change me", "services", "source-grep", service.Id, "--pattern", "change me", "--context", "1")
 	edit := []string{"services", "source-replace", service.Id, "--revision", source.Revision, "--old-string", "  change me  ", "--new-string", "  changed  "}
 	call(reader, writeTool, true, "403", edit...)
 	call(writer, writeTool, false, "  changed  ", edit...)

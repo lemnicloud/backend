@@ -171,7 +171,7 @@ func TestRunRejectsUnsupportedPathsAndRequests(t *testing.T) {
 		}
 	}
 	if _, err := client.request(context.Background(), http.MethodPatch, "/api/collections/services/records", "", "", nil, true); err == nil ||
-		!strings.Contains(err.Error(), "only send GET") {
+		!strings.Contains(err.Error(), "only send GET or POST") {
 		t.Fatalf("read-only HTTP check returned %v", err)
 	}
 }
@@ -241,5 +241,50 @@ func TestOperationsInvokeGeneratesRequestKey(t *testing.T) {
 	}
 	if bodies[0]["descriptor_hash"] != "abc" || bodies[1]["values"].(map[string]any)["password"] != "example-only-password" {
 		t.Fatalf("invoke bodies: %#v", bodies)
+	}
+}
+
+func TestReadOnlyAllowsSourceGrep(t *testing.T) {
+	catalog, err := loadCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, ok := catalog.commands["services source-grep"]
+	if !ok || !cmd.readOnly() || cmd.Method != http.MethodPost || cmd.Level != "read" {
+		t.Fatalf("services source-grep: method=%s level=%s readOnly=%t present=%t", cmd.Method, cmd.Level, ok && cmd.readOnly(), ok)
+	}
+	if !catalog.commands["services source-read"].readOnly() {
+		t.Fatal("services source-read should be read-only")
+	}
+	if catalog.commands["services source-replace"].readOnly() {
+		t.Fatal("services source-replace should not be read-only")
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/services/svc000000000001/source/search" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected", http.StatusInternalServerError)
+			return
+		}
+		io.WriteString(w, `{"source_filename":"main.js","revision":"abc","line_count":1,"lines":[]}`)
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "test-key", "ns0000000000001", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := Run(context.Background(), []string{"services", "source-grep", "svc000000000001", "--pattern", "foo"}, client, Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Body.Close()
+
+	if _, err := Run(context.Background(), []string{"services", "source-replace", "svc000000000001", "--revision", "abc", "--old-string", "a", "--new-string", "b"}, client, Options{ReadOnly: true}); err == nil || !strings.Contains(err.Error(), "Read access level") {
+		t.Fatalf("source-replace through read-only Run gave %v", err)
+	}
+	for _, method := range []string{http.MethodPatch, http.MethodPut, http.MethodDelete} {
+		if _, err := client.request(context.Background(), method, "/api/collections/services/records", "", "", nil, true); err == nil || !strings.Contains(err.Error(), "only send GET or POST") {
+			t.Fatalf("read-only %s check returned %v", method, err)
+		}
 	}
 }

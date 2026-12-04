@@ -52,8 +52,8 @@ func NewClient(origin, key, namespace string, transport *http.Client) (*Client, 
 }
 
 func (c *Client) request(ctx context.Context, method, path, contentType, accept string, body io.Reader, readOnly bool) (*http.Response, error) {
-	if readOnly && method != http.MethodGet {
-		return nil, errors.New("read-only commands can only send GET requests")
+	if readOnly && method != http.MethodGet && method != http.MethodPost {
+		return nil, errors.New("read-only commands can only send GET or POST requests")
 	}
 	if c.key == "" {
 		return nil, errors.New("set ANGELBASE_API_KEY to an API key")

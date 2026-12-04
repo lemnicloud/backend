@@ -18,10 +18,10 @@ several namespaces.
 
 Never edit code you haven't read in this session.
 
-- `services source-read <service> --start-line 1 --limit 100 --format json`
-  returns numbered lines and the current `revision`. Continue from `next_line`
-  while it's present. Line numbers and text are separate fields: never copy a
-  line number into an edit.
+- `services source-read <service> --start-line 1 --limit 500 --format json`
+  returns numbered lines and the current `revision`. `--limit` is 1 to 500
+  (default 50). Continue from `next_line` while it's present. Line numbers
+  and text are separate fields: never copy a line number into an edit.
 - `services source-grep <service> --pattern '<RE2 regex>' --context 2 --format json`
   finds lines by pattern, at most 25 per call. Use it to locate code in a long
   file, then read the surrounding range.

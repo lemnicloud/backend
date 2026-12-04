@@ -1889,8 +1889,8 @@ paths:
           schema: { type: integer, minimum: 1, default: 1 }
         - name: limit
           in: query
-          description: Maximum number of lines to return.
-          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+          description: Maximum number of lines to return, from 1 to 500.
+          schema: { type: integer, minimum: 1, maximum: 500, default: 50 }
       responses:
         "200":
           description: Saved source excerpt and revision.
