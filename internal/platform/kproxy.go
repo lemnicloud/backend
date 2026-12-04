@@ -278,6 +278,17 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 		}
 		return &edgev1.Identity{NamespaceId: svc.GetString("namespace"), ServiceId: svc.Id, ServiceName: svc.GetString("name"), LogsAccountId: account}
 	}
+	// The header each runtime's services get the client address in, besides X-Real-IP and
+	// X-Forwarded-For (runtimes.client_ip_header).
+	clientIPHeaders := map[string]string{}
+	headerRuntimes, err := app.FindAllRecords("runtimes", dbx.Not(dbx.HashExp{"client_ip_header": ""}))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range headerRuntimes {
+		clientIPHeaders[r.Id] = r.GetString("client_ip_header")
+	}
+	clientIPHeader := func(svc *core.Record) string { return clientIPHeaders[svc.GetString("runtime")] }
 	domains, err := app.FindAllRecords("domains")
 	if err != nil {
 		return nil, err
@@ -358,9 +369,9 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 			if target == nil || target.GetString("namespace") != ns.Id || (target.Id != svc.Id && slot != 0) || configuredPort(target, slot) == 0 {
 				continue
 			}
-			snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: hosts, Path: r.GetString("path"), Exact: r.GetBool("exact"), StripPath: r.GetBool("strip_path"), Wakeable: wakeable[target.Id], Allocation: strings.Join(allocations[target.Id], ","), Upstreams: upstreams(target, slot), Identity: identity(target)})
+			snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: hosts, Path: r.GetString("path"), Exact: r.GetBool("exact"), StripPath: r.GetBool("strip_path"), Wakeable: wakeable[target.Id], Allocation: strings.Join(allocations[target.Id], ","), Upstreams: upstreams(target, slot), Identity: identity(target), ClientIpHeader: clientIPHeader(target)})
 		}
-		snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: hosts, Identity: identity(svc), Wakeable: wakeable[svc.Id], Allocation: strings.Join(allocations[svc.Id], ","), Upstreams: upstreams(svc, 0)})
+		snap.Routes = append(snap.Routes, &edgev1.Route{Hosts: hosts, Identity: identity(svc), Wakeable: wakeable[svc.Id], Allocation: strings.Join(allocations[svc.Id], ","), Upstreams: upstreams(svc, 0), ClientIpHeader: clientIPHeader(svc)})
 		deferPolicy()
 	}
 	if err = appendStorageRoutes(app, edge, snap); err != nil {

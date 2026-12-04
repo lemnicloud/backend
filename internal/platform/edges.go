@@ -29,6 +29,7 @@ var (
 		"runners":        {"grpc_endpoint", "storage_instance", "storage_revision"},
 		"kproxy_assets":  {"scope", "path", "ciphertext"},
 		"service_routes": {"service", "namespace", "path", "target", "strip_path", "exact", "target_port"},
+		"runtimes":       {"client_ip_header"},
 	}
 )
 
@@ -84,7 +85,7 @@ func (p *Platform) bindEdges() {
 		}
 		return e.Next()
 	}
-	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs", "volumes", "service_routes", "kproxy_assets"}
+	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs", "volumes", "service_routes", "kproxy_assets", "runtimes"}
 	p.app.OnRecordAfterCreateSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterDeleteSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterUpdateSuccess(collections...).BindFunc(updated)
@@ -105,6 +106,9 @@ func edgeRecordAffectsConfig(app core.App, r *core.Record) bool {
 		return r.GetString("type") == "web" || (orig != nil && orig.GetString("type") == "web")
 	case "volumes":
 		return r.GetBool("s3") || (orig != nil && orig.GetBool("s3"))
+	case "runtimes":
+		// Routes carry their service's runtime's client IP header.
+		return r.GetString("client_ip_header") != "" || (orig != nil && orig.GetString("client_ip_header") != "")
 	case "cells":
 		serviceIDs := []string{r.GetString("service")}
 		if orig != nil {

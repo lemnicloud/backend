@@ -722,6 +722,10 @@ type Route struct {
 	AnubisEnabled  bool                   `protobuf:"varint,12,opt,name=anubis_enabled,json=anubisEnabled,proto3" json:"anubis_enabled,omitempty"`
 	Wakeable       bool                   `protobuf:"varint,13,opt,name=wakeable,proto3" json:"wakeable,omitempty"`
 	Allocation     string                 `protobuf:"bytes,14,opt,name=allocation,proto3" json:"allocation,omitempty"` // Ready cell IDs for rejecting stale idle reports.
+	// A header to set to the client address on every request, besides X-Real-IP and
+	// X-Forwarded-For, from the service's runtime (runtimes.client_ip_header), e.g.
+	// CF-Connecting-IP for apps written for Cloudflare. Empty sets none.
+	ClientIpHeader string `protobuf:"bytes,15,opt,name=client_ip_header,json=clientIpHeader,proto3" json:"client_ip_header,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -850,6 +854,13 @@ func (x *Route) GetWakeable() bool {
 func (x *Route) GetAllocation() string {
 	if x != nil {
 		return x.Allocation
+	}
+	return ""
+}
+
+func (x *Route) GetClientIpHeader() string {
+	if x != nil {
+		return x.ClientIpHeader
 	}
 	return ""
 }
@@ -1491,7 +1502,7 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\n" +
 	"service_id\x18\x02 \x01(\tR\tserviceId\x12!\n" +
 	"\fservice_name\x18\x03 \x01(\tR\vserviceName\x12&\n" +
-	"\x0flogs_account_id\x18\x04 \x01(\tR\rlogsAccountId\"\xf0\x03\n" +
+	"\x0flogs_account_id\x18\x04 \x01(\tR\rlogsAccountId\"\x9a\x04\n" +
 	"\x05Route\x12\x14\n" +
 	"\x05hosts\x18\x01 \x03(\tR\x05hosts\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x14\n" +
@@ -1511,7 +1522,8 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\bwakeable\x18\r \x01(\bR\bwakeable\x12\x1e\n" +
 	"\n" +
 	"allocation\x18\x0e \x01(\tR\n" +
-	"allocation\"\x8c\x01\n" +
+	"allocation\x12(\n" +
+	"\x10client_ip_header\x18\x0f \x01(\tR\x0eclientIpHeader\"\x8c\x01\n" +
 	"\vCertificate\x12\x14\n" +
 	"\x05names\x18\x01 \x03(\tR\x05names\x12'\n" +
 	"\x0fcertificate_pem\x18\x02 \x01(\tR\x0ecertificatePem\x12&\n" +

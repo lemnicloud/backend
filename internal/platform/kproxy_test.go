@@ -990,3 +990,60 @@ func TestKproxyCertificateChallengeSelection(t *testing.T) {
 		t.Fatal("no DNS provider must refuse DNS-01 names, not fall back", err)
 	}
 }
+
+// Routes to a service carry its runtime's client_ip_header, and changing it refreshes the edge.
+func TestKproxyClientIPHeaderFollowsRuntime(t *testing.T) {
+	app, svc, _ := domainFixture(t)
+	edge := kproxyEdge(t, app)
+	mustCreate(t, app, "service_routes", map[string]any{"namespace": svc.GetString("namespace"), "service": svc.Id, "target": svc.Id, "path": "/api"})
+	routes := func() map[string]string {
+		t.Helper()
+		snap, err := renderKproxySnapshot(app, edge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, r := range snap.Routes {
+			if r.Identity.GetServiceId() == svc.Id && r.ResponseStatus == 0 && r.RedirectHost == "" {
+				out[r.Path] = r.ClientIpHeader
+			}
+		}
+		if len(out) != 2 {
+			t.Fatalf("expected the main and /api routes, got %v", out)
+		}
+		return out
+	}
+	for path, header := range routes() {
+		if header != "" {
+			t.Fatalf("route %q has client_ip_header %q without the runtime's", path, header)
+		}
+	}
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Set("client_ip_header", "CF-Connecting-IP")
+	if !edgeRecordAffectsConfig(app, rt) || !edgeConfigChanged(rt) {
+		t.Fatal("setting client_ip_header does not refresh the edge")
+	}
+	if err = app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	for path, header := range routes() {
+		if header != "CF-Connecting-IP" {
+			t.Fatalf("route %q has client_ip_header %q", path, header)
+		}
+	}
+	rt, _ = app.FindRecordById("runtimes", rt.Id)
+	rt.Set("description", "edited")
+	if edgeRecordAffectsConfig(app, rt) && edgeConfigChanged(rt) {
+		t.Fatal("an unrelated runtime edit refreshes the edge")
+	}
+	for _, bad := range []string{"Host", "content-length", "X-Angel-Service-Id", "bad header", "Forwarded", strings.Repeat("x", 65)} {
+		rt, _ = app.FindRecordById("runtimes", rt.Id)
+		rt.Set("client_ip_header", bad)
+		if err := app.Save(rt); err == nil {
+			t.Fatalf("client_ip_header %q was accepted", bad)
+		}
+	}
+}

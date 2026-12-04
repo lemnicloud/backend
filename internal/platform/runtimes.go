@@ -188,6 +188,12 @@ func validateRuntime(app core.App, r *core.Record) error {
 			return validation.Errors{"example_source_code": validation.NewError("validation_required", "Add example code for the editor.")}
 		}
 	}
+	if name := strings.TrimSpace(r.GetString("client_ip_header")); name != "" {
+		if !clientIPHeaderValid(name) {
+			return validation.Errors{"client_ip_header": validation.NewError("validation_invalid", "Use an HTTP header name such as CF-Connecting-IP, not one kproxy or HTTP itself controls.")}
+		}
+		r.Set("client_ip_header", name)
+	}
 	if raw := strings.TrimSpace(r.GetString("required_mount_path")); raw != "" {
 		if !r.GetBool("application") {
 			return validation.Errors{"required_mount_path": validation.NewError("validation_invalid", "Only an application can require a mount path.")}
@@ -294,7 +300,7 @@ func baseExtraField(r *core.Record) string {
 		"display_name", "description", "icon", "example_entrypoint", "example_source_filename",
 		"example_source_code", "example_build_script", "example_entrypoint_editor", "shell",
 		"target_binary_example", "target_binary_example_editor",
-		"entrypoint", "required_mount_path", "env_reference", "skill",
+		"entrypoint", "required_mount_path", "env_reference", "skill", "client_ip_header",
 	} {
 		if strings.TrimSpace(r.GetString(f)) != "" {
 			return f
@@ -616,4 +622,16 @@ func runtimeVersionsInUse(app core.App) (map[string]bool, error) {
 		used[r.ID] = true
 	}
 	return used, nil
+}
+
+// clientIPHeaderRe is an HTTP header field name (an RFC 9110 token).
+var clientIPHeaderRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$")
+
+// clientIPHeaderReserved are headers kproxy or HTTP itself sets or depends on, which a runtime's
+// client_ip_header must not replace.
+var clientIPHeaderReserved = []string{"host", "content-length", "transfer-encoding", "connection", "upgrade", "cookie", "forwarded", "te", "trailer", "keep-alive", "proxy-connection"}
+
+func clientIPHeaderValid(name string) bool {
+	lower := strings.ToLower(name)
+	return clientIPHeaderRe.MatchString(name) && !slices.Contains(clientIPHeaderReserved, lower) && !strings.HasPrefix(lower, "x-angel-")
 }
