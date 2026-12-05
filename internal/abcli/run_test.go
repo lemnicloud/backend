@@ -279,7 +279,7 @@ func TestReadOnlyAllowsSourceGrep(t *testing.T) {
 	}
 	result.Body.Close()
 
-	if _, err := Run(context.Background(), []string{"services", "source-replace", "svc000000000001", "--revision", "abc", "--old-string", "a", "--new-string", "b"}, client, Options{ReadOnly: true}); err == nil || !strings.Contains(err.Error(), "Read access level") {
+	if _, err := Run(context.Background(), []string{"services", "source-replace", "svc000000000001", "--revision", "abc", "--old-string", "a", "--new-string", "b"}, client, Options{ReadOnly: true}); err == nil || !strings.Contains(err.Error(), "change nothing") {
 		t.Fatalf("source-replace through read-only Run gave %v", err)
 	}
 	for _, method := range []string{http.MethodPatch, http.MethodPut, http.MethodDelete} {

@@ -241,7 +241,8 @@ func TestHostedMCP(t *testing.T) {
 	}
 	var details executionDetails
 	discover("operations read", &details)
-	if details.Method != http.MethodPost || details.Tool != writeTool || details.Access != "write" {
+	// Reading an operation changes nothing, so the read-only tool runs it, but the key needs Write.
+	if details.Method != http.MethodPost || details.Tool != readTool || details.Access != "write" {
 		t.Fatalf("unexpected read operation details: %+v", details)
 	}
 	var upload executionDetails
@@ -254,11 +255,15 @@ func TestHostedMCP(t *testing.T) {
 	call(reader, readTool, false, service.Id, "services", "list", "--per-page", "5")
 	call(reader, readTool, false, "id: "+namespace, "namespaces", "get")
 	call(outsider, readTool, true, "404", "services", "get", service.Id)
-	call(writer, readTool, true, "Read access level", "services", "update", service.Id, "--cell-count", "2")
-	call(writer, readTool, true, "Read access level", "operations", "list", service.Id)
-	call(writer, readTool, true, "Read access level", "operation-runs", "list", service.Id)
-	call(writer, readTool, true, "Read access level", "operation-runs", "get", service.Id, "run000000000001")
-	call(writer, readTool, true, "Read access level", "namespaces", "service-options")
+	call(writer, readTool, true, "change nothing", "services", "update", service.Id, "--cell-count", "2")
+	call(writer, readTool, true, "change nothing", "operations", "invoke", service.Id, "admin.password")
+	// Write-level reads run through the read-only tool, and still need a Write key.
+	call(reader, readTool, true, "403", "operation-runs", "list", service.Id)
+	call(writer, readTool, false, "items", "operation-runs", "list", service.Id, "--format", "json")
+	call(writer, readTool, true, "404", "operation-runs", "get", service.Id, "run000000000001")
+	call(writer, readTool, true, "network", "namespaces", "service-options")
+	// A service name works where an ID does.
+	call(reader, readTool, false, service.Id, "services", "get", service.GetString("name"), "--format", "json")
 	call(reader, writeTool, true, "403", "services", "update", service.Id, "--cell-count", "2")
 	call(writer, writeTool, true, "pass --data inline", "services", "update", service.Id, "--data", "@/tmp/mcp-input")
 	call(writer, writeTool, true, "unknown flag", "namespaces", "update", "--file", "avatar=/tmp/mcp-input")

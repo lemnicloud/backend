@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -144,5 +146,62 @@ func (c *Client) namespaceID(ctx context.Context) (string, error) {
 		return "", errors.New("the API key has no accessible namespace")
 	default:
 		return "", errors.New("the API key reaches several namespaces. Choose one with --namespace or " + NamespaceEnv)
+	}
+}
+
+// servicePageSize is how many services one lookup page reads. Tests shorten it.
+var servicePageSize = 500
+
+// recordID matches a PocketBase record ID: 15 lowercase letters and digits.
+var recordID = regexp.MustCompile(`^[a-z0-9]{15}$`)
+
+// serviceID resolves a service given by record ID or by name. A value shaped like a record
+// ID is used as one, so a 15-character name without hyphens needs its ID. A name is looked
+// up in the selected namespace, or in every namespace the key reaches when none is selected.
+// API keys can't filter record lists, so this reads services' IDs and names a page at a time.
+func (c *Client) serviceID(ctx context.Context, ref string) (string, error) {
+	if recordID.MatchString(ref) {
+		return ref, nil
+	}
+	query := url.Values{"fields": {"id,name"}, "perPage": {strconv.Itoa(servicePageSize)}, "skipTotal": {"1"}}
+	if c.selected() {
+		namespace, err := c.namespaceID(ctx)
+		if err != nil {
+			return "", err
+		}
+		query.Set("namespace", namespace)
+	}
+	var named []string
+	for page := 1; ; page++ {
+		query.Set("page", strconv.Itoa(page))
+		res, err := c.request(ctx, http.MethodGet, "/api/collections/services/records?"+query.Encode(), "", "", nil, true)
+		if err != nil {
+			return "", err
+		}
+		var list struct{ Items []struct{ ID, Name string } }
+		err = json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&list)
+		res.Body.Close()
+		if err != nil {
+			return "", errors.New("could not look up the service")
+		}
+		for _, svc := range list.Items {
+			if svc.ID == ref {
+				return svc.ID, nil
+			}
+			if svc.Name == ref {
+				named = append(named, svc.ID)
+			}
+		}
+		if len(list.Items) < servicePageSize {
+			break
+		}
+	}
+	switch len(named) {
+	case 1:
+		return named[0], nil
+	case 0:
+		return "", fmt.Errorf("no service with the ID or name %q", ref)
+	default:
+		return "", fmt.Errorf("several namespaces have a service named %q. Choose one with --namespace or %s", ref, NamespaceEnv)
 	}
 }

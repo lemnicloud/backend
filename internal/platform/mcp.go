@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"angelcloud/backend/internal/abcli"
 	"angelcloud/backend/internal/skills"
@@ -27,6 +28,10 @@ const mcpPath = "/mcp"
 const mcpDocsPath = "/docs/mcp/"
 const mcpAPIKey = "angelbaseMCPAPIKey"
 const mcpOutputLimit = 64 << 10
+
+// mcpMaxWait caps services deploy --wait. Tool hosts often end a call after about a minute,
+// and the deploy request itself takes some of that.
+const mcpMaxWait = 40 * time.Second
 
 type mcpClientContext struct{}
 
@@ -129,7 +134,7 @@ func (p *Platform) newMCPServer() *mcp.Server {
 			if !ok {
 				return nil, nil, errors.New("MCP API key is required")
 			}
-			result, err := abcli.Run(ctx, input.Args, client, abcli.Options{ReadOnly: readOnly, Format: abcli.FormatTOON})
+			result, err := abcli.Run(ctx, input.Args, client, abcli.Options{ReadOnly: readOnly, Format: abcli.FormatTOON, MaxWait: mcpMaxWait})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -165,7 +170,7 @@ func (p *Platform) newMCPServer() *mcp.Server {
 		})
 	}
 	serverTool(abcli.MCPCommandTool, "Execute a documented angelbase API command with the caller's namespace API key. Use this tool for create, update, delete, and other operations unavailable through run_abcli_ro_command. Use discover_abcli_commands to check required arguments, flags, request schemas, and access before running an unfamiliar command. Pass the request body as one inline JSON argument after --data. Prefer run_abcli_ro_command for reads it supports.", false)
-	serverTool(abcli.MCPReadCommandTool, "Retrieve data through the Angelbase CLI. This tool accepts commands at the Read access level. Prefer it for reads it supports. Use discover_abcli_commands to find and inspect unfamiliar commands before running them.", true)
+	serverTool(abcli.MCPReadCommandTool, "Retrieve data through the Angelbase CLI. This tool runs every command that changes nothing, including reads that need a Write key, such as service operations. Prefer it for reads. Use discover_abcli_commands to find and inspect unfamiliar commands before running them.", true)
 	return server
 
 }

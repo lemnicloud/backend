@@ -7,9 +7,11 @@ description: Use when running service operations, including first setup of a rea
 
 These are the same Actions the console shows on a service. Ready-made
 applications often need them after the first deploy, before the app is
-usable. Run every command with `run_abcli_command` (they all need Read +
-Write). Pass one string per argument, and add `--namespace <slug>` when the
-key reaches several namespaces. Look up any command you haven't used yet with
+usable. Every command here needs a Read + Write key. Run `operations invoke`
+with `run_abcli_command` and the others, which only read, with
+`run_abcli_ro_command`. Pass one string per argument, and add
+`--namespace <slug>` when the key reaches several namespaces. `<service>` is
+the service's name or record ID. Look up any command you haven't used yet with
 `discover_abcli_commands`.
 
 If you just created or deployed the service, finish `service-deploy` first so
@@ -98,8 +100,8 @@ a row action.
   endpoint on the same private network.
 - **`{url}`**: if a text, textarea, or url default or saved value contains
   `{url}`, replace it with the service's public HTTPS origin (no trailing
-  slash), such as `https://app.example.com`. The API rejects an unresolved
-  `{url}`.
+  slash): the `url` from `services get`, or a custom domain the user chose.
+  The API rejects an unresolved `{url}`.
 - **Select and boolean fields**: use a value from `options`, or the
   documented default.
 - **No fields**: an operation can have empty `fields` and only a submit
@@ -144,7 +146,6 @@ the `request_key` was reused with a different operation or context. Run
 ## Don't
 
 - Don't invoke a `message` operation.
-- Don't use `run_abcli_ro_command` for these commands.
 - Don't skip `post_install_operations` after deploying a ready-made
   application, unless the user asked to defer setup or inspect already shows
   that step is complete (the operation is unavailable because it already

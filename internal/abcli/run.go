@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"angelcloud/backend/internal/apiformat"
@@ -37,6 +38,8 @@ type Options struct {
 	Format string
 	// Stdin also enables local file arguments. Hosted callers leave it nil.
 	Stdin io.Reader
+	// MaxWait caps --wait. Hosted MCP sets it below the time a tool host allows one call.
+	MaxWait time.Duration
 }
 
 type Result struct {
@@ -68,7 +71,7 @@ func Run(ctx context.Context, args []string, client *Client, options Options) (R
 		return Result{}, usage("unknown command. Run abcli help to see available commands")
 	}
 	if options.ReadOnly && !cmd.readOnly() {
-		return Result{}, usage("this tool accepts only commands at the Read access level")
+		return Result{}, usage("this tool runs only commands that change nothing. Run %s with %s", cmd.Name, MCPCommandTool)
 	}
 
 	flags := pflag.NewFlagSet(cmd.Name, pflag.ContinueOnError)
@@ -153,6 +156,9 @@ func (cmd command) run(ctx context.Context, args []string, client *Client, flags
 	if err != nil {
 		return Result{}, err
 	}
+	if options.MaxWait > 0 && timeout > options.MaxWait {
+		timeout = options.MaxWait
+	}
 	body, contentType, err := cmd.body(ctx, client, flags, options.Stdin)
 	if err != nil {
 		return Result{}, err
@@ -167,7 +173,13 @@ func (cmd command) run(ctx context.Context, args []string, client *Client, flags
 	return Result{Body: res.Body, ContentType: res.Header.Get("Content-Type"), Format: options.Format, Display: cmd.Display}, nil
 }
 
-func (cmd command) readOnly() bool { return cmd.Level == "read" }
+// takesService reports whether a path parameter is a service, which abcli accepts by name too.
+func (cmd command) takesService(param parameter) bool {
+	return param.Ref == "ServiceId" || (param.Ref == "Id" && strings.HasPrefix(cmd.Path, "/api/collections/services/records/"))
+}
+
+// readOnly reports whether the command changes nothing, so the read-only MCP tool can run it.
+func (cmd command) readOnly() bool { return cmd.Level == "read" || cmd.SideEffectFree }
 
 func (cmd command) expandPath(ctx context.Context, client *Client, args []string) (string, error) {
 	var positional []string
@@ -194,6 +206,12 @@ func (cmd command) expandPath(ctx context.Context, client *Client, args []string
 		if value == "" || value == "." || value == ".." || strings.ContainsAny(value, "/\\") ||
 			strings.ContainsFunc(value, unicode.IsControl) {
 			return "", usage("%s must be a single path segment", param.Name)
+		}
+		if cmd.takesService(param) {
+			var err error
+			if value, err = client.serviceID(ctx, value); err != nil {
+				return "", err
+			}
 		}
 		path = strings.Replace(path, "{"+param.Name+"}", url.PathEscape(value), 1)
 	}

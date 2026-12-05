@@ -56,7 +56,7 @@ func (cmd command) runAndWait(ctx context.Context, client *Client, path, content
 	for !finishedDeployment(deployment.Status) {
 		wait := min(waitInterval, time.Until(deadline))
 		if wait <= 0 {
-			return Result{}, fmt.Errorf("timed out after %d seconds: deployment %s is still %s. Run deployments get %s to follow it", int(timeout.Seconds()), deployment.ID, deployment.Status, deployment.ID)
+			return Result{}, fmt.Errorf("stopped waiting after %d seconds: deployment %s started and is still %s. It keeps going; run deployments get %s to follow it", int(timeout.Seconds()), deployment.ID, deployment.Status, deployment.ID)
 		}
 		select {
 		case <-ctx.Done():

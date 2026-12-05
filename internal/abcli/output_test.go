@@ -77,7 +77,7 @@ func TestTerminalFormats(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		format := apiformat.Negotiate(r.Header.Get("Accept"))
 		body, _ := apiformat.Encode([]byte(servicePage), format)
-		if r.URL.Path == "/api/collections/services/records/missing" {
+		if r.URL.Path == "/api/collections/services/records/svcmissing00000" {
 			format = apiformat.Negotiate(r.Header.Get("Accept"))
 			body, _ = apiformat.Encode([]byte(`{"status":404,"message":"Service not found.","data":{}}`), format)
 			w.Header().Set("Content-Type", format.MediaType())
@@ -126,7 +126,7 @@ func TestTerminalFormats(t *testing.T) {
 		t.Errorf("an unknown %s should be a usage error, got %v", FormatEnv, err)
 	}
 	// API errors are explained whatever format was asked for.
-	if _, err := run("yaml", "services", "get", "missing"); err == nil || err.Error() != "HTTP 404: Service not found." {
+	if _, err := run("yaml", "services", "get", "svcmissing00000"); err == nil || err.Error() != "HTTP 404: Service not found." {
 		t.Errorf("yaml error: %v", err)
 	}
 }

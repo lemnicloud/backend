@@ -37,3 +37,33 @@ func TestServiceResponsesCarryRuntimeAndTierNames(t *testing.T) {
 	}
 	check(page.Items[0])
 }
+
+func TestServiceResponsesCarryPublicURL(t *testing.T) {
+	app := newApp(t)
+	svc, _, _ := deployFixture(t, app, 1)
+	token := userToken(t, app, "erin")
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	url := func() string {
+		t.Helper()
+		var got struct{ URL *string }
+		raw := activityCall(t, app, token, "GET", "/api/collections/services/records/"+svc.Id, "", 200)
+		if err := json.Unmarshal(raw, &got); err != nil || got.URL == nil {
+			t.Fatalf("no url field: %s", raw)
+		}
+		return *got.URL
+	}
+	if got := url(); got != "" {
+		t.Fatalf("url without a services domain = %q", got)
+	}
+	setConfig(t, app, "services.domain", "apps.example.net")
+	if got, want := url(), "https://hello."+ns.GetString("slug")+".apps.example.net"; got != want {
+		t.Fatalf("url = %q, want %q", got, want)
+	}
+	svc.Set("type", "worker")
+	if err := app.UnsafeWithoutHooks().Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	if got := url(); got != "" {
+		t.Fatalf("worker url = %q", got)
+	}
+}

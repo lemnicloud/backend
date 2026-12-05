@@ -7,11 +7,12 @@ description: Use when deploying a service or finding why a deploy failed.
 
 Run reads with `run_abcli_ro_command` and the deploy with `run_abcli_command`.
 Pass one string per argument, and add `--namespace <slug>` when the key reaches
-several namespaces.
+several namespaces. `<service>` is the service's name or record ID.
 
 ## 1. Check it is meant to run
 
-`services get <service>` shows its `desired_state` and its current `release`. A deployment builds the release either way, but a service whose
+`services get <service>` shows its `desired_state`, its current `release`,
+and for a `web` service its public `url`. A deployment builds the release either way, but a service whose
 `desired_state` is `stopped` runs nothing: the deployment succeeds, and its
 last event says "The service is stopped, so no cells were started". When the
 user wants it live, start it first:
@@ -35,8 +36,9 @@ record.
 Add `--wait` to follow the deployment in the same call. It returns the
 finished deployment, with `status` `succeeded` or `failed` and its `events`.
 `--timeout <seconds>` sets the longest wait, 60 by default and 900 at most.
-If the wait times out, the deployment keeps going: the error names it, so
-follow it as in step 3.
+Through MCP the wait stops after 40 seconds whatever `--timeout` says, so tool
+hosts don't cut the call off. If the wait stops first, the deployment keeps
+going: the error names it, so follow it as in step 3.
 
 Changing a running service's environment variables or tier already starts a
 deployment. Find it with `deployments list` and follow it instead of starting
@@ -93,7 +95,7 @@ Don't delete or recreate the service to fix a deployment.
 ## 6. Report
 
 Tell the user the outcome, the release version, and for a `web` service its
-URL, the probe's `url` without the path, and what the probe returned.
+`url` from `services get` and what the probe returned.
 
 ## 7. Post-creation setup
 

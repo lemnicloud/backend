@@ -1822,6 +1822,7 @@ paths:
       operationId: listServiceOptions
       x-cli: namespaces service-options
       x-access-level: write
+      x-cli-read-only: true
       summary: List services on a private network
       description: >-
         Lists the web and private services on one private network in the namespace, with
@@ -2072,6 +2073,7 @@ paths:
       x-cli: operations list
       x-cli-intents: ["post setup", "post install", "actions", "app operations", "rpc", "first install", "after create"]
       x-access-level: write
+      x-cli-read-only: true
       summary: List a service's management operations and post-creation setup
       description: |
         Returns the running app's management operations descriptor, its hash,
@@ -2114,6 +2116,7 @@ paths:
       x-cli: operations inspect
       x-cli-intents: ["operation available", "setup ready"]
       x-access-level: write
+      x-cli-read-only: true
       summary: Inspect which operations and tables are available
       description: |
         Returns the app's current operations status, usually `ready` or
@@ -2145,6 +2148,7 @@ paths:
       operationId: readServiceOperation
       x-cli: operations read
       x-access-level: write
+      x-cli-read-only: true
       summary: Read current values for a form operation
       description: |
         Returns saved, non-secret field values for an operation that declares
@@ -2238,6 +2242,7 @@ paths:
       x-cli: operations read-table
       x-cli-intents: ["list database users", "show users table"]
       x-access-level: write
+      x-cli-read-only: true
       summary: Read a page of an operation table
       description: |
         Returns a page of rows from a descriptor table, such as database or
@@ -2283,6 +2288,7 @@ paths:
       x-display:
         columns: [operation, status, created, id, error_code]
       x-access-level: write
+      x-cli-read-only: true
       summary: List recent operation runs
       description: Returns the 20 most recent operation runs for the service, newest first. Use this to find a run ID, then `operation-runs get` to follow one.
       tags: [Service operations]
@@ -2309,6 +2315,7 @@ paths:
       x-cli: operation-runs get
       x-cli-intents: ["operation run", "action status"]
       x-access-level: write
+      x-cli-read-only: true
       summary: Get an operation run
       description: |
         Returns one operation run, including `status` and progress `events`.
@@ -2377,7 +2384,7 @@ components:
       name: id
       in: path
       required: true
-      description: Service record ID.
+      description: Service record ID. abcli and MCP also accept the service name.
       schema: { type: string, example: svc000000000001 }
     OperationKey:
       name: operation
@@ -2697,6 +2704,7 @@ components:
             namespace: { type: string, description: Namespace record ID. }
             name: { type: string, description: DNS label within the namespace. }
             type: { type: string, enum: [web, private, worker] }
+            url: { type: string, readOnly: true, description: "The service's public platform URL, such as https://web.team.example.com. Only web services have one; others return an empty string." }
             repo_url: { type: string, description: Repository URL or an empty string. }
             git_secret: { type: string, description: Git credential record ID or an empty string. }
             ref: { type: string, description: Configured Git ref. }
