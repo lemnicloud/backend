@@ -7,9 +7,9 @@ description: Use when running service operations, including first setup of a rea
 
 These are the same Actions the console shows on a service. Ready-made
 applications often need them after the first deploy, before the app is
-usable. Every command here needs a Read + Write key. Run `operations invoke`
-with `run_abcli_command` and the others, which only read, with
-`run_abcli_ro_command`. Pass one string per argument, and add
+usable. Run `operations invoke` with `run_abcli_command`; it needs a Read +
+Write key. The other commands only read: run them with `run_abcli_ro_command`.
+Pass one string per argument, and add
 `--namespace <slug>` when the key reaches several namespaces. `<service>` is
 the service's name or record ID. Look up any command you haven't used yet with
 `discover_abcli_commands`.

@@ -71,7 +71,7 @@ func Run(ctx context.Context, args []string, client *Client, options Options) (R
 		return Result{}, usage("unknown command. Run abcli help to see available commands")
 	}
 	if options.ReadOnly && !cmd.readOnly() {
-		return Result{}, usage("this tool runs only commands that change nothing. Run %s with %s", cmd.Name, MCPCommandTool)
+		return Result{}, usage("this tool runs only Read-level commands. Run %s with %s", cmd.Name, MCPCommandTool)
 	}
 
 	flags := pflag.NewFlagSet(cmd.Name, pflag.ContinueOnError)
@@ -178,8 +178,8 @@ func (cmd command) takesService(param parameter) bool {
 	return param.Ref == "ServiceId" || (param.Ref == "Id" && strings.HasPrefix(cmd.Path, "/api/collections/services/records/"))
 }
 
-// readOnly reports whether the command changes nothing, so the read-only MCP tool can run it.
-func (cmd command) readOnly() bool { return cmd.Level == "read" || cmd.SideEffectFree }
+// readOnly reports whether the command is at the Read level, so the read-only MCP tool runs it.
+func (cmd command) readOnly() bool { return cmd.Level == "read" }
 
 func (cmd command) expandPath(ctx context.Context, client *Client, args []string) (string, error) {
 	var positional []string

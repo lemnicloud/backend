@@ -30,7 +30,7 @@ func (p *Platform) readOperationTable(ctx context.Context, t *rpcTarget, d *api.
 	return result, nil
 }
 func (p *Platform) readServiceOperationTable(e *core.RequestEvent) error {
-	t, err := p.operationTarget(e)
+	t, err := p.operationTarget(e, "readers")
 	if err != nil {
 		return err
 	}

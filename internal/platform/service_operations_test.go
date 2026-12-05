@@ -128,6 +128,17 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	if listedBody.DescriptorHash != d.Hash() || listedBody.RuntimeVersion != v.Id || !slices.Equal(listedBody.PostInstallOperations, []string{"admin.upsert", "setup.open"}) {
 		t.Fatalf("operations list: %s", listed)
 	}
+	// A viewer reads operations, tables, and runs, but only a developer invokes one.
+	viewerUser, _ := newUser(t, app, "operation-viewer")
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	ns.Set("readers", append(ns.GetStringSlice("readers"), viewerUser.Id))
+	if err := app.UnsafeWithoutHooks().Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	viewer := userToken(t, app, "operation-viewer")
+	call(viewer, "GET", "/operations", "", 200)
+	call(viewer, "GET", "/operation-runs", "", 200)
+	call(viewer, "POST", "/operations/admin.upsert/invoke", `{}`, 404)
 	call(token, "POST", "/operations/setup.open/read", `{}`, 400)
 	call(token, "POST", "/operations/inspect", `{}`, 200)
 	call(token, "POST", "/operations/admin.upsert/read", `{}`, 200)

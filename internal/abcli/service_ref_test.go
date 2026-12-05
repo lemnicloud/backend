@@ -90,21 +90,21 @@ func TestServiceCommandsAcceptNames(t *testing.T) {
 	}
 }
 
-func TestSideEffectFreeCommandsAreReadOnly(t *testing.T) {
+func TestOperationReadsAreReadLevel(t *testing.T) {
 	catalog, err := loadCatalog()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"namespaces service-options", "operations list", "operations inspect", "operations read", "operations read-table", "operation-runs list", "operation-runs get"} {
 		cmd := catalog.commands[name]
-		if !cmd.readOnly() || cmd.Level != "write" {
-			t.Errorf("%s: readOnly %v at level %s; want read-only at write", name, cmd.readOnly(), cmd.Level)
+		if !cmd.readOnly() || cmd.Level != "read" {
+			t.Errorf("%s: readOnly %v at level %s; want read", name, cmd.readOnly(), cmd.Level)
 		}
 		if match := cmd.discoveryMatch(); match.Tool != MCPReadCommandTool {
 			t.Errorf("%s: discovery names %s", name, match.Tool)
 		}
 	}
-	if catalog.commands["operations invoke"].readOnly() {
-		t.Error("operations invoke must not be read-only")
+	if cmd := catalog.commands["operations invoke"]; cmd.readOnly() || cmd.Level != "write" {
+		t.Error("operations invoke must stay Write")
 	}
 }

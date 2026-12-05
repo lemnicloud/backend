@@ -170,7 +170,7 @@ func (p *Platform) newMCPServer() *mcp.Server {
 		})
 	}
 	serverTool(abcli.MCPCommandTool, "Execute a documented angelbase API command with the caller's namespace API key. Use this tool for create, update, delete, and other operations unavailable through run_abcli_ro_command. Use discover_abcli_commands to check required arguments, flags, request schemas, and access before running an unfamiliar command. Pass the request body as one inline JSON argument after --data. Prefer run_abcli_ro_command for reads it supports.", false)
-	serverTool(abcli.MCPReadCommandTool, "Retrieve data through the Angelbase CLI. This tool runs every command that changes nothing, including reads that need a Write key, such as service operations. Prefer it for reads. Use discover_abcli_commands to find and inspect unfamiliar commands before running them.", true)
+	serverTool(abcli.MCPReadCommandTool, "Retrieve data through the Angelbase CLI. This tool accepts commands at the Read access level. Prefer it for reads it supports. Use discover_abcli_commands to find and inspect unfamiliar commands before running them.", true)
 	return server
 
 }

@@ -224,7 +224,7 @@ func Register(app core.App) *Platform {
 		// The shell runs commands in the service's cells.
 		r.POST("/api/services/{id}/shell", requireApproved(p.openShell), userOnly())
 		r.GET("/api/shells/{ticket}", p.shellUser, publicAccess())
-		r.GET("/api/namespaces/{id}/service-options", p.serviceOptions, writeAccess(ns))
+		r.GET("/api/namespaces/{id}/service-options", p.serviceOptions, readAccess(ns))
 		r.GET("/api/namespaces/{id}/latest-deployments", p.latestDeployments, readAccess(ns))
 		r.GET("/api/namespaces/{id}/usage", p.namespaceUsageHandler, readAccess(ns))
 		r.GET("/api/namespaces/{id}/members", p.listNamespaceMembers, readAccess(ns))

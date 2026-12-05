@@ -53,10 +53,7 @@ type operation struct {
 	Level   string   `json:"x-access-level"`
 	Display *display `json:"x-display"`
 	// Wait adds --wait and --timeout: follow the deployment the command returns.
-	Wait bool `json:"x-cli-wait"`
-	// SideEffectFree marks a Write-level command that changes nothing, such as reading a
-	// service's operations. Its key level stays Write, but the read-only MCP tool runs it.
-	SideEffectFree       bool `json:"x-cli-read-only"`
+	Wait                 bool `json:"x-cli-wait"`
 	Summary, Description string
 	Parameters           []parameter
 	RequestBody          struct {
@@ -147,9 +144,6 @@ var loadCatalog = sync.OnceValues(func() (catalog, error) {
 			}
 			if _, exists := commands[op.Name]; exists || !strings.HasPrefix(path, "/api/") {
 				return catalog{}, fmt.Errorf("invalid CLI mapping %q for %s %s", op.Name, method, path)
-			}
-			if op.SideEffectFree && (op.Level != "write" || (method != "GET" && method != "POST")) {
-				return catalog{}, fmt.Errorf("%s: x-cli-read-only is for Write-level GET or POST commands", op.Name)
 			}
 			cmd := command{operation: op, Method: method, Path: path, Query: map[string]parameter{}}
 			pathParams := map[string]parameter{}

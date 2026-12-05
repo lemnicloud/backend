@@ -73,33 +73,36 @@ func (p *Platform) bindServiceOperationRoutes(se *core.ServeEvent) error {
 		return err
 	}
 	// Table pages and internal row resolution are read-only activity exclusions.
-	// Operations read and change the app's own data, which only writers reach.
+	// Reading operations, tables, and runs is Read; invoking one changes the app, so it is Write.
 	r, svc := newRoutes(se), servicePath("id")
-	r.POST("/api/services/{id}/operation-tables/{table}/read", p.interactiveOperation(p.readServiceOperationTable), writeAccess(svc)).Bind(apis.BodyLimit(api.RPCMaxBytes))
-	r.GET("/api/services/{id}/operations", p.interactiveOperation(p.serviceOperations), writeAccess(svc))
-	r.POST("/api/services/{id}/operations/inspect", p.interactiveOperation(p.inspectServiceOperation), writeAccess(svc))
-	r.POST("/api/services/{id}/operations/{operation}/read", p.interactiveOperation(p.readServiceOperation), writeAccess(svc)).Bind(apis.BodyLimit(api.RPCMaxBytes))
+	r.POST("/api/services/{id}/operation-tables/{table}/read", p.interactiveOperation(p.readServiceOperationTable), readAccess(svc)).Bind(apis.BodyLimit(api.RPCMaxBytes))
+	r.GET("/api/services/{id}/operations", p.interactiveOperation(p.serviceOperations), readAccess(svc))
+	r.POST("/api/services/{id}/operations/inspect", p.interactiveOperation(p.inspectServiceOperation), readAccess(svc))
+	r.POST("/api/services/{id}/operations/{operation}/read", p.interactiveOperation(p.readServiceOperation), readAccess(svc)).Bind(apis.BodyLimit(api.RPCMaxBytes))
 	r.POST("/api/services/{id}/operations/{operation}/invoke", p.interactiveOperation(requireApproved(p.invokeServiceOperation)), writeAccess(svc).logs("service.operation_requested")).Bind(apis.BodyLimit(api.RPCMaxBytes))
-	r.GET("/api/services/{id}/operation-runs", p.listServiceOperationRuns, writeAccess(svc))
-	r.GET("/api/services/{id}/operation-runs/{run}", p.getServiceOperationRun, writeAccess(svc))
+	r.GET("/api/services/{id}/operation-runs", p.listServiceOperationRuns, readAccess(svc))
+	r.GET("/api/services/{id}/operation-runs/{run}", p.getServiceOperationRun, readAccess(svc))
 	p.app.Cron().MustAdd("pruneServiceOperationRuns", "31 3 * * *", func() {
 		_, _ = p.app.DB().NewQuery("DELETE FROM service_operation_runs WHERE status NOT IN ('queued','running') AND created < datetime('now','-7 days')").Execute()
 	})
 	return nil
 }
-func operationService(e *core.RequestEvent) (*core.Record, error) {
+
+// operationService is the service in the path, if the caller has role ("readers" or
+// "writers") in its namespace. Reading operations needs readers; invoking needs writers.
+func operationService(e *core.RequestEvent, role string) (*core.Record, error) {
 	s, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
 	if err != nil {
 		return nil, apis.NewNotFoundError("Service not found.", nil)
 	}
 	ns, err := e.App.FindRecordById("namespaces", s.GetString("namespace"))
-	if err != nil || e.Auth == nil || !canAccess(e.App, e.Auth, ns, "writers") {
+	if err != nil || e.Auth == nil || !canAccess(e.App, e.Auth, ns, role) {
 		return nil, apis.NewNotFoundError("Service not found.", nil)
 	}
 	return s, nil
 }
-func (p *Platform) operationTarget(e *core.RequestEvent) (*rpcTarget, error) {
-	s, err := operationService(e)
+func (p *Platform) operationTarget(e *core.RequestEvent, role string) (*rpcTarget, error) {
+	s, err := operationService(e, role)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +231,7 @@ func (p *Platform) operationDescriptor(ctx context.Context, t *rpcTarget) (*api.
 	return d, nil
 }
 func (p *Platform) serviceOperations(e *core.RequestEvent) error {
-	t, err := p.operationTarget(e)
+	t, err := p.operationTarget(e, "readers")
 	if err != nil {
 		return err
 	}
@@ -259,7 +262,7 @@ func postInstallOperations(d *api.RPCDescriptor) []string {
 	return out
 }
 func (p *Platform) inspectServiceOperation(e *core.RequestEvent) error {
-	t, err := p.operationTarget(e)
+	t, err := p.operationTarget(e, "readers")
 	if err != nil {
 		return err
 	}
@@ -293,7 +296,7 @@ func readRPCBody(e *core.RequestEvent) (rpcFormRequest, error) {
 	return b, nil
 }
 func (p *Platform) readServiceOperation(e *core.RequestEvent) error {
-	t, err := p.operationTarget(e)
+	t, err := p.operationTarget(e, "readers")
 	if err != nil {
 		return err
 	}
@@ -332,7 +335,7 @@ func (p *Platform) readServiceOperation(e *core.RequestEvent) error {
 	return e.JSON(200, map[string]any{"values": values, "fields": fields})
 }
 func (p *Platform) invokeServiceOperation(e *core.RequestEvent) error {
-	t, err := p.operationTarget(e)
+	t, err := p.operationTarget(e, "writers")
 	if err != nil {
 		return err
 	}
@@ -478,7 +481,7 @@ func (p *Platform) executeServiceOperation(t *rpcTarget, id, key string, values 
 	}
 }
 func (p *Platform) listServiceOperationRuns(e *core.RequestEvent) error {
-	s, err := operationService(e)
+	s, err := operationService(e, "readers")
 	if err != nil {
 		return err
 	}
@@ -490,7 +493,7 @@ func (p *Platform) listServiceOperationRuns(e *core.RequestEvent) error {
 	return e.JSON(200, map[string]any{"items": runs})
 }
 func (p *Platform) getServiceOperationRun(e *core.RequestEvent) error {
-	s, err := operationService(e)
+	s, err := operationService(e, "readers")
 	if err != nil {
 		return err
 	}

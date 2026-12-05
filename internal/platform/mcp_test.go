@@ -241,8 +241,8 @@ func TestHostedMCP(t *testing.T) {
 	}
 	var details executionDetails
 	discover("operations read", &details)
-	// Reading an operation changes nothing, so the read-only tool runs it, but the key needs Write.
-	if details.Method != http.MethodPost || details.Tool != readTool || details.Access != "write" {
+	// Reading an operation is Read level, so the read-only tool runs it.
+	if details.Method != http.MethodPost || details.Tool != readTool || details.Access != "read" {
 		t.Fatalf("unexpected read operation details: %+v", details)
 	}
 	var upload executionDetails
@@ -255,13 +255,12 @@ func TestHostedMCP(t *testing.T) {
 	call(reader, readTool, false, service.Id, "services", "list", "--per-page", "5")
 	call(reader, readTool, false, "id: "+namespace, "namespaces", "get")
 	call(outsider, readTool, true, "404", "services", "get", service.Id)
-	call(writer, readTool, true, "change nothing", "services", "update", service.Id, "--cell-count", "2")
-	call(writer, readTool, true, "change nothing", "operations", "invoke", service.Id, "admin.password")
-	// Write-level reads run through the read-only tool, and still need a Write key.
-	call(reader, readTool, true, "403", "operation-runs", "list", service.Id)
-	call(writer, readTool, false, "items", "operation-runs", "list", service.Id, "--format", "json")
-	call(writer, readTool, true, "404", "operation-runs", "get", service.Id, "run000000000001")
-	call(writer, readTool, true, "network", "namespaces", "service-options")
+	call(writer, readTool, true, "Read-level", "services", "update", service.Id, "--cell-count", "2")
+	call(writer, readTool, true, "Read-level", "operations", "invoke", service.Id, "admin.password")
+	// Operation reads are Read level: a Read key runs them through the read-only tool.
+	call(reader, readTool, false, "items", "operation-runs", "list", service.Id, "--format", "json")
+	call(reader, readTool, true, "404", "operation-runs", "get", service.Id, "run000000000001")
+	call(reader, readTool, true, "network", "namespaces", "service-options")
 	// A service name works where an ID does.
 	call(reader, readTool, false, service.Id, "services", "get", service.GetString("name"), "--format", "json")
 	call(reader, writeTool, true, "403", "services", "update", service.Id, "--cell-count", "2")
