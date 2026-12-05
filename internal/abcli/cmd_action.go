@@ -34,8 +34,10 @@ func init() {
 		Noun: "action", Verb: "run", Short: "Run an action, with a flag per field, and follow it", Level: LevelWrite,
 		Long: "Run a service action. Each of the action's fields is a flag named after it, such as --site-url for site_url; " +
 			"abcli action show lists them, and abcli action run <service> <action> --help prints them. Values are text and " +
-			"convert to the field's type. A generated password field left out is generated and printed once. A table action " +
-			"takes --table, and --row for a row action. abcli follows the run until it finishes.",
+			"convert to the field's type; a yes/no field is a plain flag (--create-database, or --create-database=false). " +
+			"A field you leave out keeps the action's current value, then its default, and a required generated password is " +
+			"generated and printed once. A table action takes --table, and --row for a row action; fields from the row are " +
+			"filled in. abcli follows the run until it finishes.",
 		Args: []arg{serviceArg, {Name: "action", Help: "Action key, such as site.install."}},
 		Flags: []flag{
 			{Name: "table", Kind: kindString, Help: "Table the action belongs to, for a table action."},
@@ -407,11 +409,16 @@ func actionRun(x *ctx) error {
 		}
 		fieldFlags[name] = k
 		f := op.Fields[k]
-		extra = append(extra, flag{Name: name, Kind: kindString, Help: fieldHelp(f)})
+		kind := kindString
+		if f.Type == "boolean" {
+			kind = kindBool
+		}
+		extra = append(extra, flag{Name: name, Kind: kind, Help: fieldHelp(f)})
 	}
 	if help {
 		return x.printRunHelp(extra, key)
 	}
+	x.args = joinBoolValues(x.args, extra)
 	if err := x.parseDynamic(extra); err != nil {
 		return err
 	}
@@ -425,8 +432,29 @@ func actionRun(x *ctx) error {
 	values := map[string]any{}
 	generated := map[string]string{}
 	var serviceURL string
+	bound := boundFields(ops, x.str("table"), key)
+	// Fields left out keep the action's current value, when it has one, then its default.
+	current := map[string]any{}
+	if op.Read && x.str("table") == "" {
+		if raw, err := x.call(http.MethodPost, "/api/services/"+pathID(ops.service)+"/operations/"+url.PathEscape(key)+"/read", nil, map[string]any{}); err == nil {
+			var r struct{ Values map[string]any }
+			if json.Unmarshal(raw, &r) == nil && r.Values != nil {
+				current = r.Values
+			}
+		}
+	}
 	for name, k := range fieldFlags {
 		f := op.Fields[k]
+		if bound[k] {
+			if x.changed(name) {
+				return usage("--%s comes from the table row; leave it out", name)
+			}
+			continue
+		}
+		if x.changed(name) && f.Type == "boolean" {
+			values[k] = x.on(name)
+			continue
+		}
 		if x.changed(name) {
 			value := x.str(name)
 			if f.Type == "service" && !strings.Contains(value, ":") {
@@ -439,6 +467,10 @@ func actionRun(x *ctx) error {
 			values[k] = value
 			continue
 		}
+		if v, ok := current[k]; ok && v != nil {
+			values[k] = v
+			continue
+		}
 		if f.Type == "password_random" && f.Required {
 			pw, err := randomPassword(f)
 			if err != nil {
@@ -447,18 +479,28 @@ func actionRun(x *ctx) error {
 			values[k], generated[k] = pw, pw
 			continue
 		}
-		if d, ok := f.Default.(string); ok && strings.Contains(d, "{url}") {
-			if serviceURL == "" {
-				raw, err := x.get("/api/collections/services/records/"+pathID(ops.service), url.Values{"fields": {"url"}})
-				if err == nil {
-					var s struct{ URL string }
-					_ = json.Unmarshal(raw, &s)
-					serviceURL = s.URL
-				}
+		if f.Default == nil {
+			continue
+		}
+		d, isText := f.Default.(string)
+		if !isText {
+			values[k] = f.Default
+			continue
+		}
+		if !strings.Contains(d, "{url}") {
+			values[k] = d
+			continue
+		}
+		if serviceURL == "" {
+			raw, err := x.get("/api/collections/services/records/"+pathID(ops.service), url.Values{"fields": {"url"}})
+			if err == nil {
+				var s struct{ URL string }
+				_ = json.Unmarshal(raw, &s)
+				serviceURL = s.URL
 			}
-			if serviceURL != "" {
-				values[k] = strings.ReplaceAll(d, "{url}", serviceURL)
-			}
+		}
+		if serviceURL != "" {
+			values[k] = strings.ReplaceAll(d, "{url}", serviceURL)
 		}
 	}
 	body := map[string]any{"runtime_version": ops.RuntimeVersion, "descriptor_hash": ops.DescriptorHash, "values": values}
@@ -712,4 +754,42 @@ func (x *ctx) printRun(raw []byte, generated map[string]string) error {
 	}
 	r["generated"] = generated
 	return x.printValue(r, view{})
+}
+
+// joinBoolValues turns "--flag true" into "--flag=true" for boolean flags, so both forms work.
+func joinBoolValues(args []string, flags []flag) []string {
+	isBool := map[string]bool{}
+	for _, f := range flags {
+		if f.Kind == kindBool {
+			isBool["--"+f.Name] = true
+		}
+	}
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if isBool[args[i]] && i+1 < len(args) && (args[i+1] == "true" || args[i+1] == "false") {
+			out = append(out, args[i]+"="+args[i+1])
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
+}
+
+// boundFields are the fields a table row action fills from the row.
+func boundFields(ops *operationsList, table, action string) map[string]bool {
+	out := map[string]bool{}
+	t, ok := ops.Descriptor.Tables[table]
+	if !ok {
+		return out
+	}
+	for _, raw := range []json.RawMessage{t.RowActions[action], t.Actions[action]} {
+		var a struct{ Bind map[string]string }
+		if len(raw) != 0 && json.Unmarshal(raw, &a) == nil {
+			for field := range a.Bind {
+				out[field] = true
+			}
+		}
+	}
+	return out
 }

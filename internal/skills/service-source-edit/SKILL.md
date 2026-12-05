@@ -5,9 +5,9 @@ description: Use when viewing or editing a Code editor service's source (no Git 
 
 # Edit a Code editor service's source
 
-A Code editor service keeps its code in a single file on Angelbase, shown as
-`source_filename` by `service show <service>`. A service with a `repo_url` is
-edited in its repository instead: change the code there and deploy, with the
+A Code editor service has one source file, named by `source_filename` in
+`service show <service>`. A service with a `repo_url` is edited in its
+repository instead: change the code there and deploy with the
 `service-deploy` skill.
 
 Run reads with `run_abcli_read_command` and edits with
@@ -54,33 +54,33 @@ Never edit code you haven't read in this session.
 Check the result: read the changed range again, and look for syntax errors
 before deploying.
 
-### The port is mandatory
+### Rules for the code
 
-A `web` service's code must listen on the port in the `PORT` environment
-variable, on all interfaces (`0.0.0.0`), never on a hard-coded port or on
-`localhost`. The platform sets `PORT` from the service's port, and the edge
-reaches the app on that port over the cell's network. Code that listens
-anywhere else starts, then never answers: the deployment succeeds and the
-health check returns 502.
+A `web` service's code must listen on `0.0.0.0` and the port in the `PORT`
+variable, never on a hard-coded port or on `localhost`. Code that listens
+anywhere else starts but never answers: the deployment succeeds and the health
+check returns 502.
 
 - Node.js: `Number(process.env.PORT)`. Go: `os.Getenv("PORT")`. Python:
   `int(os.environ["PORT"])`. Bun:
   `Bun.serve({ hostname: "0.0.0.0", port: Number(process.env.PORT) })`.
 - Keep a fallback like `?? 3000` for running the code locally, but read `PORT`
   first.
-- Extra ports come in `ADDITIONAL_PORT_<slot>`, 1 to 9, one for each of the
-  service's additional ports, by slot.
+- Additional ports come in `ADDITIONAL_PORT_1` to `ADDITIONAL_PORT_9`, by
+  slot.
+- Write files only to a volume or `/tmp`. The source directory is read-only at
+  run time, and `/tmp` is cleared whenever the cell restarts, sleeps, or is
+  replaced.
 
-When you write new code or rewrite how the server starts, keep this. When you
-find code that ignores `PORT`, fix that first, and tell the user.
+Keep these rules when you write new code or change how the server starts.
+When you find code that breaks them, fix that first and tell the user.
 
 ## 3. Deploy
 
 Saving doesn't change the running service. When the user wants the change
-live, run `service deploy <service>` and follow the deployment as the
-`service-deploy` skill describes. Load that skill only if it isn't already in
-this conversation; when it is, reuse it. If the user only asked to edit, say
-the edit is saved and ask before deploying.
+live, run `service deploy <service>` and follow it with the `service-deploy`
+skill, loading it only if it isn't already in this conversation. If the user
+only asked to edit, say the edit is saved and ask before deploying.
 
 ## Report
 

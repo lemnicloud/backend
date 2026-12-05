@@ -84,6 +84,8 @@ func init() {
 		Flags: append([]flag{
 			{Name: "runtime", Kind: kindString, Help: "Runtime slug, such as node-24 or wordpress. abcli runtime list shows them.", Required: true},
 			{Name: "stopped", Kind: kindBool, Help: "Create it stopped."},
+			{Name: "env", Kind: kindStrings, Help: "KEY=VALUE variable to start with. Repeat for more. The runtime's required variables start at their defaults."},
+			{Name: "secret", Kind: kindStrings, Help: "KEY from --env to store as a secret. Repeat for more."},
 		}, serviceFlags...),
 		Examples: []string{
 			"service create web --runtime node-24 --tier x1 --repo https://github.com/acme/web",
@@ -654,15 +656,86 @@ func (x *ctx) additionalPorts(current map[string]any) ([]map[string]any, bool, e
 
 // runtimeDetails is one runtime from /api/platform/runtimes?runtime=.
 type runtimeDetails struct {
-	ID, Slug, Entrypoint                           string
-	Application, Private, CompiledDefault          bool
-	DefaultPort                                    int    `json:"default_port"`
-	ExampleEntrypoint                              string `json:"example_entrypoint"`
-	ExampleEntrypointEditor                        string `json:"example_entrypoint_editor"`
-	ExampleBuildScript                             string `json:"example_build_script"`
-	ExampleBuildScriptPrefill                      bool   `json:"example_build_script_prefill"`
-	TargetBinaryExample, TargetBinaryExampleEditor string
-	Skill                                          string
+	ID, Slug, Entrypoint      string
+	Application, Private      bool
+	CompiledDefault           bool   `json:"compiled_default"`
+	DefaultPort               int    `json:"default_port"`
+	ExampleEntrypoint         string `json:"example_entrypoint"`
+	ExampleEntrypointEditor   string `json:"example_entrypoint_editor"`
+	ExampleBuildScript        string `json:"example_build_script"`
+	ExampleBuildScriptPrefill bool   `json:"example_build_script_prefill"`
+	TargetBinaryExample       string `json:"target_binary_example"`
+	TargetBinaryExampleEditor string `json:"target_binary_example_editor"`
+	RequiredMountPath         string `json:"required_mount_path"`
+	RequiredEnvs              map[string]struct {
+		Default     string `json:"default"`
+		Description string `json:"description"`
+		Secret      bool   `json:"secret"`
+		Immutable   bool   `json:"immutable"`
+	} `json:"required_envs"`
+	Skill string
+}
+
+// createEnv is the variables a new service starts with: the runtime's required variables at
+// their defaults, overridden by --env. A required variable with no default and no --env value
+// is an error, before anything is created, since some can't change after the first save.
+func (x *ctx) createEnv(rt runtimeDetails) ([]map[string]any, error) {
+	given := map[string]string{}
+	var order []string
+	pairs, err := keyValues(x.list("env"))
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range pairs {
+		if _, dup := given[p[0]]; !dup {
+			order = append(order, p[0])
+		}
+		given[p[0]] = p[1]
+	}
+	secret := map[string]bool{}
+	for _, k := range x.list("secret") {
+		if _, ok := given[k]; !ok {
+			return nil, usage("%s is marked with --secret but not set with --env", k)
+		}
+		secret[k] = true
+	}
+	var missing []string
+	keys := make([]string, 0, len(rt.RequiredEnvs))
+	for k := range rt.RequiredEnvs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		spec := rt.RequiredEnvs[k]
+		if spec.Secret {
+			secret[k] = true
+		}
+		if _, ok := given[k]; ok {
+			continue
+		}
+		if spec.Default == "" {
+			missing = append(missing, k)
+			continue
+		}
+		given[k] = spec.Default
+		order = append(order, k)
+	}
+	if len(missing) != 0 {
+		var lines []string
+		for _, k := range missing {
+			lines = append(lines, "  --env "+k+"=...  "+rt.RequiredEnvs[k].Description)
+		}
+		return nil, usage("this runtime needs a value for %s. Pass it when creating the service:\n%s", strings.Join(missing, ", "), strings.Join(lines, "\n"))
+	}
+	vars := []map[string]any{}
+	for _, k := range order {
+		v := map[string]any{"key": k, "value": given[k]}
+		if secret[k] {
+			v["secret"] = true
+		}
+		vars = append(vars, v)
+	}
+	return vars, nil
 }
 
 func serviceCreate(x *ctx) error {
@@ -693,6 +766,10 @@ func serviceCreate(x *ctx) error {
 	}
 	var rt runtimeDetails
 	_ = json.Unmarshal(raw, &rt)
+	vars, err := x.createEnv(rt)
+	if err != nil {
+		return err
+	}
 	body, err := x.serviceBody(runtimeID, nil)
 	if err != nil {
 		return err
@@ -741,6 +818,13 @@ func serviceCreate(x *ctx) error {
 	out, err := x.call(http.MethodPost, "/api/collections/services/records", nil, body)
 	if err != nil {
 		return err
+	}
+	if len(vars) != 0 {
+		var created struct{ ID string }
+		_ = json.Unmarshal(out, &created)
+		if _, err := x.call(http.MethodPatch, "/api/services/"+pathID(created.ID)+"/env", nil, map[string]any{"set": vars}); err != nil {
+			return fmt.Errorf("created %s, but setting its variables failed: %w. Set them with abcli env set %s", x.arg(0), err, x.arg(0))
+		}
 	}
 	if rt.Application {
 		x.note("Created. Deploy it with abcli service deploy %s, then finish setup with abcli action list %s.", x.arg(0), x.arg(0))

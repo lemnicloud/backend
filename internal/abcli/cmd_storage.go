@@ -17,7 +17,7 @@ func init() {
 
 	volumeFlags := []flag{
 		{Name: "service", Kind: kindString, Help: "Service to attach it to. Empty detaches it."},
-		{Name: "mount", Kind: kindString, Help: "Where it mounts, under /srv, such as data."},
+		{Name: "mount", Kind: kindString, Help: "Where it mounts, under /srv, such as data. Filled in when the service's runtime requires a path."},
 		{Name: "size", Kind: kindInt, Help: "Size in MB."},
 		{Name: "s3", Kind: kindBool, Help: "Serve it over S3."},
 		{Name: "public", Kind: kindBool, Help: "Allow anonymous S3 reads."},
@@ -85,6 +85,11 @@ func init() {
 				return err
 			}
 			body["name"], body["namespace"] = x.arg(0), ns
+			if service, _ := body["service"].(string); service != "" && body["mount_path"] == nil {
+				if fixed := x.requiredMountPath(service); fixed != "" {
+					body["mount_path"] = fixed
+				}
+			}
 			if service, _ := body["service"].(string); service != "" {
 				pool, err := x.servicePool(service)
 				if err != nil {
@@ -374,6 +379,25 @@ func init() {
 			return x.print(raw, view{Done: "Removed " + x.arg(0) + "."})
 		},
 	})
+}
+
+// requiredMountPath is the mount path the service's runtime requires, or "".
+func (x *ctx) requiredMountPath(service string) string {
+	raw, err := x.get("/api/collections/services/records/"+pathID(service), url.Values{"fields": {"runtime"}})
+	if err != nil {
+		return ""
+	}
+	var svc struct{ Runtime string }
+	_ = json.Unmarshal(raw, &svc)
+	raw, err = x.get("/api/platform/runtimes", url.Values{"runtime": {svc.Runtime}})
+	if err != nil {
+		return ""
+	}
+	var rt struct {
+		RequiredMountPath string `json:"required_mount_path"`
+	}
+	_ = json.Unmarshal(raw, &rt)
+	return rt.RequiredMountPath
 }
 
 // servicePool is the runner pool of a service's tier, which a volume for it must use.

@@ -118,6 +118,26 @@ func TestAbcliCommands(t *testing.T) {
 	fail("PORT:LABEL", "service", "update", "worker1", "--additional-port-3", "web")
 	fail("isn't built", "service", "deploy", "worker1")
 
+	// A runtime's required variables start at their defaults; one without a default must be given.
+	rt, _ := app.FindRecordById("runtimes", service.GetString("runtime"))
+	rt.Set("required_envs", map[string]any{
+		"DB_PATH":   map[string]any{"default": "/srv/data/app.db", "description": "Database path."},
+		"APP_TOKEN": map[string]any{"secret": true, "immutable": true, "description": "Signing key."},
+	})
+	rt.Set("required_mount_path", "data")
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	fail("needs a value for APP_TOKEN", "service", "create", "worker3", "--runtime", "none", "--tier", "ax1", "--start", "./w")
+	if s, _ := app.FindFirstRecordByData("services", "name", "worker3"); s != nil {
+		t.Fatal("a service was created before its required variables were checked")
+	}
+	run(`"name": "worker3"`, "service", "create", "worker3", "--runtime", "none", "--tier", "ax1", "--repo", "https://git.example.com/w.git", "--start", "./w", "--env", "APP_TOKEN=s3cret", "--env", "EXTRA=1")
+	out = run(`"key": "DB_PATH"`, "env", "list", "worker3")
+	if !strings.Contains(out, `"value": "/srv/data/app.db"`) || !strings.Contains(out, `"key": "APP_TOKEN"`) || strings.Contains(out, "s3cret") || !strings.Contains(out, `"key": "EXTRA"`) {
+		t.Fatalf("variables after create: %s", out)
+	}
+
 	run(`"path": "/api"`, "route", "add", "hello", "/api", "--to", "worker1", "--strip")
 	run(`"/api"`, "route", "list", "hello")
 	run(``, "route", "remove", "hello", "/api", "--yes")
@@ -137,7 +157,7 @@ func TestAbcliCommands(t *testing.T) {
 	if err := app.UnsafeWithoutHooks().Save(nsRecord); err != nil {
 		t.Fatal(err)
 	}
-	run(`"name": "data"`, "volume", "create", "data", "--service", "worker1", "--mount", "data", "--size", "512")
+	run(`"mount_path": "data"`, "volume", "create", "data", "--service", "worker1", "--size", "512")
 	run(`"data"`, "volume", "list")
 	run(`"items"`, "snapshot", "list", "data")
 	run(`"name": "nightly"`, "job", "create", "nightly", "--kind", "snapshot", "--volume", "data", "--schedule", "0 3 * * *", "--keep-last", "7")

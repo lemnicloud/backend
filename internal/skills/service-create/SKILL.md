@@ -5,132 +5,132 @@ description: Use when creating a service or changing its runtime, tier, repo, st
 
 # Create or change a service
 
-Run Read commands with `run_abcli_read_command` and Write commands with
-`run_abcli_write_command`. A command sent to the wrong tool fails and names the
-right one. Pass one string per argument. When the key reaches several
-namespaces, add `--namespace <slug>` to every command. Look up a command you
-haven't used yet with `discover_abcli_commands`.
+Run reads with `run_abcli_read_command` and changes with
+`run_abcli_write_command`. Pass one string per argument, and add
+`--namespace <slug>` when the key reaches several namespaces. Look up a new
+command with `discover_abcli_commands`.
 
 To change an existing service, run `service show <service>`, then skip to
-step 3 or 4.
+step 3 or 5.
 
 ## 1. Choose the runtime
 
 The runtime is the language or application the service runs, such as a
-Node.js, Bun, Go, or Python version, or a ready-made application. **A service
-can't change its runtime later**: switching means a new service. Confirm with
-the user when the code doesn't make the choice obvious.
+Node.js, Go, or Python version, or a ready-made application. **The runtime
+can't change after create**: switching means a new service. Confirm with the
+user when the code doesn't make the choice obvious.
 
-1. `runtime list` lists each runtime once with its `slug`, minimum size, and
-   whether it is an `application`. Match it to the code's language and version,
-   from files such as `package.json`, `go.mod`, or `pyproject.toml`, or to the
-   user's request.
-2. `runtime show <runtime>` shows that runtime in full. Read it before creating
-   the service:
+1. `runtime list` shows each runtime's `slug` and whether it is an
+   `application`. Match it to the code's language and version, from files such
+   as `package.json`, `go.mod`, or `pyproject.toml`, or to the user's request.
+2. Read `runtime show <runtime>` before creating the service:
 
 | Field | What to do |
 | --- | --- |
-| `required_envs` | Variables the service must have. Set them in step 4; store secret ones as secret |
-| `requirements` | `private_network` means the service needs `--network <network>`. `services` names runtimes that should already run on that network, such as a database. `network list` shows the namespace's networks |
-| `ondemand` | For a public web service requested on demand, pass `--ondemand --cells 1`. Pass `--cells 1` without `--ondemand` to run continuously, or `--cells 0` to scale to zero |
-| `env_reference` | The runtime's own documentation of its variables |
-| `models` | The tiers this runtime can use, per model, smallest first |
-
-To see what already runs on a network:
-
-```json
-["network", "services", "<network>"]
-```
-
-`service create` fills the start command, build script, port, and compiled
-binary from the runtime when you leave them out. Pass `--start`, `--build`, or
-`--port` only when the code needs something else.
+| `required_envs` | Variables the service must have. Pass the ones without a default at create |
+| `requirements` | `private_network` means pass `--network <network>`. `services` names runtimes that should already run on that network, such as a database. `network list` shows the networks and `network services <network>` what runs on one |
+| `ondemand` | For a public web service requested on demand, pass `--ondemand --cells 1`. Pass `--cells 1` alone to run continuously, or `--cells 0` to scale to zero |
+| `env_reference` | The runtime's documentation of its variables |
+| `models` | The tiers this runtime can use, smallest first |
 
 ### Application runtimes
 
-A runtime with `application: true` is ready-made software. It brings its own
-command, so it takes no repository, no editor code, and no start command or
-build script. The runtime sets its port and type. When it has a
-`required_mount_path`, the application keeps its data there: attach a volume at
-that path with `volume create`, so the data is on persistent storage.
+A runtime with `application: true` is ready-made software. It takes no
+repository, no editor code, and no start command or build script. When it has
+a `required_mount_path`, attach a volume after create (step 4) so its data
+persists.
 
 ## 2. Choose the tier
 
-**Unless the user explicitly asks for a tier, use the smallest possible one:**
-the first tier `runtime show <runtime>` lists. It lists only tiers that meet the
-runtime's minimum, smallest first.
+**Unless the user explicitly asks for a tier, use the smallest one:** the
+first tier `runtime show <runtime>` lists.
 
-- Don't size up for expected traffic, a framework's reputation, or "to be
-  safe". A user who wants more asks for it.
-- A request like "a bigger tier", "2 GB of memory", or naming a tier counts as
-  explicit: then pick the smallest tier that meets what they asked.
-- Don't change an existing service's tier unless the user asks. A tier change
-  redeploys the service.
+- Don't size up for expected traffic or "to be safe". A request like "a
+  bigger tier", "2 GB of memory", or a tier name is explicit: pick the
+  smallest tier that meets it.
+- Don't change an existing service's tier unless asked. It redeploys the
+  service.
 - Tell the user which tier you chose and that they can change it.
 
 ## 3. Create or update it
 
-Other runtimes use either a Git repository or the Code editor, never both.
+Use either a Git repository or the Code editor, never both.
 
 - **Repository**: pass `--repo` and `--ref`, and `--root-dir` when the code
-  isn't at the repository root. For a private repository, keep credentials out
-  of the URL. Create a Git secret with `secret create`, or pick one from
+  isn't at the root. For a private repository, never put credentials in the
+  URL: create a Git secret with `secret create`, or pick one from
   `secret list`, and pass its name as `--git-secret`.
 - **Code editor**: pass `--source-filename` (one filename, no directories) and
-  `--source-code`. Start from the runtime's example source when writing new
-  code.
+  `--source-code`. Start from the runtime's example source for new code.
 
-`--type` defaults to `web`, a public HTTP service. Use `worker` for background
-work without a port.
+`service create` fills the start command and port from the runtime. It fills
+the build script only when the runtime has an example (currently Go, which
+also gets its compiled settings). For other runtimes, pass `--build`, such as
+`npm install`. Pass `--start` or `--port` only when the code needs another.
+
+Pass variables at create with `--env KEY=VALUE`, once per variable, and
+`--secret KEY` for each credential. Required variables with a default are
+filled in. When one has no default, create refuses before creating anything
+and lists what to pass. Variables marked `immutable` lock on first save, so
+pass them at create.
 
 ```json
-["service", "create", "hello", "--runtime", "node-24", "--tier", "x1", "--repo", "https://github.com/acme/hello.git", "--ref", "main"]
+["service", "create", "hello", "--runtime", "node-24", "--tier", "x1", "--repo", "https://github.com/acme/hello.git", "--ref", "main", "--build", "npm install", "--env", "API_TOKEN=...", "--secret", "API_TOKEN"]
 ```
 
-A new service starts running. Pass `--stopped` only when the user asks for it
-stopped. Leave `--stay-current` as it is: it is on by default, and the service
-then redeploys itself for compatible runtime upgrades.
+- `--type` defaults to `web`, a public HTTP service. A service with no port
+  must be `--type worker`.
+- Creating doesn't build or run the service; deploy it next. Pass
+  `--stopped` only when the user wants it to stay stopped after deploying.
+- Stay Current is on by default: the service redeploys itself on runtime
+  upgrades. Pass `--stay-current=false` only when the user opts out.
 
 Change an existing service with `service update <service>`, passing only the
-flags that change. Its runtime can't change. Creating a service doesn't build
-or run it.
+flags that change.
 
-## 4. Environment variables
+### Rules the code must follow
 
-Set the runtime's required variables and any the user asked for before the
-first deploy. `env list <service>` shows them; secret values are never shown.
+Fix code that breaks these, and tell the user:
+
+- A `web` service listens on `0.0.0.0` and the port in the `PORT` variable.
+  The runtime's example code does this; keep it when you adapt the code.
+- At run time the project directory is read-only. Write only to a volume or
+  `/tmp`. `/tmp` is cleared whenever the cell restarts, sleeps, or is
+  replaced.
+- Install dependencies in the build script, not in the start command.
+- A build stops after 5 minutes by default. It must not start long-running
+  processes.
+
+## 4. Volumes
+
+`volume create <name> --service <service> --size <MB>` adds persistent
+storage. `--mount` is filled in when the runtime requires a path; otherwise
+pass it. Tell the user that a service with a volume runs one cell and is
+briefly unavailable on each deploy.
+
+## 5. Environment variables
+
+`env list <service>` shows the variables; secret values are never shown.
 `env set` changes only the variables you name. Mark credentials with
-`--secret <KEY>` and variables only the build needs with `--build <KEY>`.
+`--secret <KEY>` and build-only variables with `--build <KEY>`.
 
 ```json
 ["env", "set", "<service>", "NODE_ENV=production", "API_TOKEN=...", "--secret", "API_TOKEN"]
 ```
 
-`env unset <service> <KEY>` removes a variable. A change to a running service
-creates a release and redeploys it on its own. Follow that deployment with
-`deployment show <service> --wait`, as the `service-deploy` skill describes,
-instead of starting another.
+`env unset <service> <KEY>` removes one. A change to a running service
+redeploys it; follow that with `deployment show <service> --wait`.
 
-## 5. Deploy
+## 6. Deploy
 
-Deploy the service and follow it with the `service-deploy` skill, loading it
-only if it isn't already in this conversation. Tell the user what you chose for
-them, such as the runtime and tier.
-
-A `web` service's code must listen on the port in the `PORT` environment
-variable, on `0.0.0.0`. The platform sets `PORT` from the service's port. The
-runtime's example code already does this; keep it when you adapt the code.
-
-An application runtime often needs first-time setup once that deploy succeeds,
-such as setting a first administrator password. After the deploy finishes,
-load the `service-operations` skill if it isn't already in this conversation,
-and follow its post-creation setup. If `load_abcli_skill` lists a
-`use-runtime-<name>` skill for the runtime you chose, load that skill too and
-follow it for runtime-specific setup.
+Deploy and follow it with the `service-deploy` skill, loading it only if it
+isn't already in this conversation. Tell the user what you chose, such as the
+runtime and tier. If `load_abcli_skill` lists a `use-runtime-<name>` skill for
+the runtime, load it and follow it. Application runtimes often need first-time
+setup: follow the `service-operations` skill after the deploy.
 
 ## Don't
 
 - Don't delete or recreate a service, unless it runs the wrong runtime.
-- Don't choose more than the smallest possible tier unless the user asks for it.
 - Don't put credentials in `--repo`, `--source-code`, or non-secret variables.
 - Don't print secret values back to the user.

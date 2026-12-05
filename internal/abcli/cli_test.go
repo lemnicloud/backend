@@ -2,6 +2,7 @@ package abcli
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -114,5 +115,24 @@ func TestKeyValues(t *testing.T) {
 	}
 	if _, err := keyValues([]string{"=x"}); err == nil {
 		t.Fatal("accepted an empty key")
+	}
+}
+
+func TestJoinBoolValues(t *testing.T) {
+	flags := []flag{{Name: "create-database", Kind: kindBool}, {Name: "name", Kind: kindString}}
+	got := joinBoolValues([]string{"db", "user.create", "--create-database", "false", "--name", "true"}, flags)
+	if strings.Join(got, " ") != "db user.create --create-database=false --name true" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestBoundFields(t *testing.T) {
+	var ops operationsList
+	ops.Descriptor.Tables = map[string]opTable{"users": {RowActions: map[string]json.RawMessage{"user.delete": json.RawMessage(`{"label":"Delete","bind":{"username":"name"}}`)}}}
+	if b := boundFields(&ops, "users", "user.delete"); !b["username"] || len(b) != 1 {
+		t.Fatalf("%v", b)
+	}
+	if b := boundFields(&ops, "", "user.delete"); len(b) != 0 {
+		t.Fatalf("%v", b)
 	}
 }
