@@ -121,6 +121,81 @@ func (p *Platform) putEnv(e *core.RequestEvent) error {
 	if err := e.BindBody(&req); err != nil {
 		return e.BadRequestError("Invalid body.", err)
 	}
+	return p.saveEnv(e, svc, req.Vars)
+}
+
+type patchEnvRequest struct {
+	Set []struct {
+		Key    string  `json:"key"`
+		Value  *string `json:"value"`
+		Secret *bool   `json:"secret"`
+		Stage  string  `json:"stage"`
+	} `json:"set"`
+	Unset []string `json:"unset"`
+}
+
+// patchEnv sets and removes only the variables it names and keeps the rest, like Heroku's
+// config:set and config:unset. It saves the merged list as putEnv does, in one release.
+func (p *Platform) patchEnv(e *core.RequestEvent) error {
+	svc, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
+	if err != nil {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
+	if err != nil || !canAccess(e.App, e.Auth, ns, "writers") {
+		return e.NotFoundError("Service not found.", nil)
+	}
+	var req patchEnvRequest
+	if err := e.BindBody(&req); err != nil {
+		return e.BadRequestError("Invalid body.", err)
+	}
+	if len(req.Set) == 0 && len(req.Unset) == 0 {
+		return e.BadRequestError("Name at least one variable to set or unset.", nil)
+	}
+	existing, err := e.App.FindAllRecords("env_vars", dbx.HashExp{"service": svc.Id})
+	if err != nil {
+		return err
+	}
+	current := map[string]*core.Record{}
+	for _, r := range existing {
+		current[r.GetString("key")] = r
+	}
+	touched := map[string]bool{}
+	for _, key := range req.Unset {
+		if current[key] == nil {
+			return e.BadRequestError(key+" isn't set.", nil)
+		}
+		if touched[key] {
+			return e.BadRequestError(key+" is named twice.", nil)
+		}
+		touched[key] = true
+	}
+	var vars []envVarInput
+	for _, s := range req.Set {
+		if touched[s.Key] {
+			return e.BadRequestError(s.Key+" is named twice.", nil)
+		}
+		touched[s.Key] = true
+		v := envVarInput{Key: s.Key, Value: s.Value, Stage: s.Stage}
+		if s.Secret != nil {
+			v.Secret = *s.Secret
+		} else if r := current[s.Key]; r != nil {
+			v.Secret = r.GetBool("secret")
+		}
+		vars = append(vars, v)
+	}
+	for _, r := range existing {
+		if !touched[r.GetString("key")] {
+			vars = append(vars, envVarInput{Key: r.GetString("key"), Secret: r.GetBool("secret")})
+		}
+	}
+	return p.saveEnv(e, svc, vars)
+}
+
+// saveEnv makes vars the service's whole set of variables, then releases them.
+func (p *Platform) saveEnv(e *core.RequestEvent, svc *core.Record, vars []envVarInput) error {
+	req := putEnvRequest{Vars: vars}
+	var err error
 	seen := map[string]bool{}
 	for _, v := range req.Vars {
 		if msg := checkEnvKey(v.Key); msg != "" {

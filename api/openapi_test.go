@@ -22,7 +22,6 @@ func TestOpenAPIJSON(t *testing.T) {
 	var deploy struct {
 		OperationID string         `json:"operationId"`
 		Level       string         `json:"x-access-level"`
-		CLI         string         `json:"x-cli"`
 		Responses   map[string]any `json:"responses"`
 	}
 	if err := json.Unmarshal(doc.Paths["/api/services/{id}/deploy"]["post"], &deploy); err != nil {
@@ -31,7 +30,7 @@ func TestOpenAPIJSON(t *testing.T) {
 	if doc.OpenAPI != "3.1.0" || doc.Info.Title != "angelbase API" {
 		t.Fatalf("unexpected document header %q %q", doc.OpenAPI, doc.Info.Title)
 	}
-	if deploy.OperationID != "requestDeploy" || deploy.Level != "write" || deploy.CLI != "services deploy" {
+	if deploy.OperationID != "requestDeploy" || deploy.Level != "write" {
 		t.Fatalf("unexpected deploy operation: %+v", deploy)
 	}
 	// YAML anchors are expanded, so shared responses appear on each operation.

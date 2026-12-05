@@ -32,7 +32,12 @@ func TestRPCFieldsAndTypedTransport(t *testing.T) {
 	if got := RPCDescriptorFromProto(d.Proto()); got.Validate() != nil || got.Hash() != d.Hash() {
 		t.Fatal("descriptor changed across protobuf")
 	}
-	for _, bad := range []string{`{"enabled":"false"}`, `{"enabled":true,"count":1.5}`, `{"enabled":true,"roles":["unknown"]}`, `{"enabled":true,"extra":"x"}`, `{"count":0}`} {
+	// Text from a command line converts to the field's type.
+	values = map[string]any{"enabled": "false", "count": "3", "roles": "editor"}
+	if err := d.Operations["settings"].ValidateValues(values); err != nil || values["enabled"] != false || values["count"] != 3.0 || len(values["roles"].([]any)) != 1 {
+		t.Fatalf("string values: %v %#v", err, values)
+	}
+	for _, bad := range []string{`{"enabled":"maybe"}`, `{"enabled":true,"count":"many"}`, `{"enabled":true,"count":1.5}`, `{"enabled":true,"roles":["unknown"]}`, `{"enabled":true,"extra":"x"}`, `{"count":0}`} {
 		_ = json.Unmarshal([]byte(bad), &values)
 		if d.Operations["settings"].ValidateValues(values) == nil {
 			t.Fatal("accepted", bad)

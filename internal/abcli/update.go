@@ -30,7 +30,7 @@ func updateCommand(origin string) *cobra.Command {
 		Short:   "Update abcli to the latest release",
 		Long:    "Download the latest abcli for this platform, verify its SHA-256 checksum, and replace this binary.",
 		GroupID: "cli",
-		Args:    terminalArgs(cobra.NoArgs),
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			base, err := releaseBase(origin)
 			if err != nil {

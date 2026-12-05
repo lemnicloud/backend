@@ -41,7 +41,7 @@ func (h snapshotJobHandler) Validate(app core.App, job *core.Record) error {
 	return err
 }
 func (h snapshotJobHandler) Start(app core.App, job, run *core.Record, now time.Time) (string, error) {
-	name := fmt.Sprintf("%s · %s", job.GetString("name"), now.UTC().Format("2006-01-02 15:04 UTC"))
+	name := fmt.Sprintf("%s · %s", job.GetString("name"), now.UTC().Format("2006-01-02 15:04:05 UTC"))
 	actor, err := scheduledPrincipal(app, job)
 	if err != nil {
 		return "", apis.NewForbiddenError("The schedule’s execution account or API key is unavailable.", nil)

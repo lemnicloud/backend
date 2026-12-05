@@ -25,7 +25,7 @@ import (
 func loginCommand(origin string) *cobra.Command {
 	return &cobra.Command{
 		Use: "login", Short: "Sign in to Angelbase in your browser", GroupID: "cli",
-		Args: terminalArgs(cobra.NoArgs),
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return browserLogin(cmd, origin) },
 	}
 }
@@ -33,7 +33,7 @@ func loginCommand(origin string) *cobra.Command {
 func logoutCommand(origin string) *cobra.Command {
 	return &cobra.Command{
 		Use: "logout", Short: "Sign out and remove the saved login", GroupID: "cli",
-		Args: terminalArgs(cobra.NoArgs),
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return logout(cmd, origin) },
 	}
 }

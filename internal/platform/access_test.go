@@ -3,7 +3,6 @@ package platform
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -101,7 +100,6 @@ func TestAPIReferenceMatchesRouteLevels(t *testing.T) {
 	activityCall(t, app, userToken(t, app, "erin"), "GET", "/api/namespaces/"+svc.GetString("namespace")+"/usage", "", 200)
 
 	documented := map[string]string{}
-	cliNames := map[string]string{}
 	path, method := "", ""
 	scanner := bufio.NewScanner(bytes.NewReader(api.OpenAPI))
 	for scanner.Scan() {
@@ -115,8 +113,6 @@ func TestAPIReferenceMatchesRouteLevels(t *testing.T) {
 			path = ""
 		case path != "" && method != "" && strings.Contains(line, "x-access-level:"):
 			documented[method+" "+path] = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
-		case path != "" && method != "" && strings.Contains(line, "x-cli:"):
-			cliNames[method+" "+path] = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -159,106 +155,6 @@ func TestAPIReferenceMatchesRouteLevels(t *testing.T) {
 			}
 		}
 	}
-	checkCLINames(t, documented, cliNames)
 }
 
-// Every documented resource operation is an abcli command: "<resource> <action>" in kebab case,
-// unique, and record operations use the collection's name with the standard verbs.
-func checkCLINames(t *testing.T, documented, cliNames map[string]string) {
-	t.Helper()
-	kebab := regexp.MustCompile(`^[a-z]+(-[a-z]+)* [a-z]+(-[a-z]+)*$`)
-	recordOp := regexp.MustCompile(`^(GET|POST|PATCH|DELETE) /api/collections/([a-z_]+)/records(/\{id\})?$`)
-	seen := map[string]string{}
-	for op := range documented {
-		// MCP is a transport for these commands and cannot invoke itself.
-		if op == "GET "+mcpPath || op == "POST "+mcpPath {
-			if _, ok := cliNames[op]; ok {
-				t.Errorf("%s must not declare a CLI command", op)
-			}
-			continue
-		}
-		name, ok := cliNames[op]
-		if !ok {
-			t.Errorf("%s has no x-cli command name", op)
-			continue
-		}
-		if !kebab.MatchString(name) {
-			t.Errorf("%s: x-cli %q must be \"<resource> <action>\" in kebab case", op, name)
-		}
-		if other, dup := seen[name]; dup {
-			t.Errorf("x-cli %q names both %s and %s", name, other, op)
-		}
-		seen[name] = op
-		if m := recordOp.FindStringSubmatch(op); m != nil {
-			verb := map[string]string{"GET": "list", "POST": "create", "PATCH": "update", "DELETE": "delete"}[m[1]]
-			if m[1] == "GET" && m[3] != "" {
-				verb = "get"
-			}
-			if want := strings.ReplaceAll(m[2], "_", "-") + " " + verb; name != want {
-				t.Errorf("%s: x-cli %q, want %q", op, name, want)
-			}
-		}
-	}
-	for op := range cliNames {
-		if _, ok := documented[op]; !ok {
-			t.Errorf("%s has an x-cli name but no x-access-level", op)
-		}
-	}
-}
 
-// The API reference's x-display names real fields, and its expansions are the ones the
-// server allows API keys, labeled the same way.
-func TestAPIReferenceDisplays(t *testing.T) {
-	app := newApp(t)
-	raw, err := api.OpenAPIJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var spec struct {
-		Paths map[string]map[string]json.RawMessage
-	}
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		t.Fatal(err)
-	}
-	recordPath := regexp.MustCompile(`^/api/collections/([a-z_]+)/records(/\{id\})?$`)
-	checked := 0
-	for path, item := range spec.Paths {
-		for method, rawOp := range item {
-			var op struct {
-				Display *struct {
-					Columns []string
-					Expand  map[string]string
-				} `json:"x-display"`
-			}
-			if json.Unmarshal(rawOp, &op) != nil || op.Display == nil {
-				continue
-			}
-			checked++
-			m := recordPath.FindStringSubmatch(path)
-			if m == nil {
-				if len(op.Display.Expand) != 0 {
-					t.Errorf("%s %s: only records API operations can expand relations", method, path)
-				}
-				continue
-			}
-			collection, err := app.FindCollectionByNameOrId(m[1])
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, column := range op.Display.Columns {
-				if collection.Fields.GetByName(column) == nil {
-					t.Errorf("%s %s: column %s is not a %s field", method, path, column, m[1])
-				}
-			}
-			allowed := collectionPolicies[m[1]].expand
-			for relation, label := range op.Display.Expand {
-				if allowed[relation] != label {
-					t.Errorf("%s %s: expands %s by %s; the server allows %q", method, path, relation, label, allowed[relation])
-				}
-			}
-		}
-	}
-	if checked < 10 {
-		t.Fatalf("only %d operations declare x-display", checked)
-	}
-}

@@ -176,14 +176,14 @@ func TestOAuthMCPClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "run_abcli_ro_command",
-		Arguments: map[string]any{"args": []string{"services", "list"}}})
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "run_abcli_read_command",
+		Arguments: map[string]any{"args": []string{"service", "list"}}})
 	if err != nil || res.IsError || len(res.Content) != 1 ||
 		!strings.Contains(res.Content[0].(*mcp.TextContent).Text, service.Id) {
 		t.Fatalf("OAuth MCP call failed: %+v, %v", res, err)
 	}
-	blocked, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "run_abcli_command",
-		Arguments: map[string]any{"args": []string{"services", "delete", service.Id}}})
+	blocked, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "run_abcli_delete_command",
+		Arguments: map[string]any{"args": []string{"service", "delete", service.Id, "--yes"}}})
 	if err != nil || !blocked.IsError {
 		t.Fatalf("Read token could delete a service: %+v, %v", blocked, err)
 	}

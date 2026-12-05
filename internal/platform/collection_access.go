@@ -3,6 +3,7 @@ package platform
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -63,6 +64,9 @@ var keyClosedCollections = []string{
 	"tiers", "volume_backups", "volume_snapshots", "webhook_deliveries", "webhooks",
 }
 
+// recordIDPattern matches a PocketBase record ID.
+var recordIDPattern = regexp.MustCompile(`^[a-z0-9]{15}$`)
+
 func isRecordRoute(pattern string) bool {
 	_, path, _ := strings.Cut(pattern, " ")
 	return path == "/api/collections/{collection}/records" || path == "/api/collections/{collection}/records/{id}"
@@ -112,6 +116,9 @@ func authorizeKeyRecords(e *core.RequestEvent, key *core.Record) error {
 				}
 			case id == "" && (param == "page" || param == "perPage" || param == "skipTotal"):
 			case id == "" && param == "namespace" && len(values) == 1:
+			case id == "" && param == "service" && len(values) == 1 && collection.Fields.GetByName("service") != nil && recordIDPattern.MatchString(values[0]):
+				// Narrows a list to one service's records, such as its releases. It is an
+				// equality on the record's own field, so it can't reach other namespaces.
 			default:
 				// Filters and sorts can traverse relations outside the namespace.
 				return e.BadRequestError("API key record reads support only pagination, expand, and fields parameters.", nil)
@@ -139,14 +146,23 @@ func authorizeKeyRecords(e *core.RequestEvent, key *core.Record) error {
 		if id == "" {
 			target := query.Get("namespace")
 			query.Del("namespace")
+			service := query.Get("service")
+			query.Del("service")
 			switch {
 			case target != "" && !readable(target):
 				return e.NotFoundError("Namespace not found.", nil)
 			case target == "" && !isUserKey(key):
 				target = key.GetString("namespace")
 			}
+			var filters []string
 			if target != "" {
-				query.Set("filter", fmt.Sprintf("%s = %q", policy.namespaceField, target))
+				filters = append(filters, fmt.Sprintf("%s = %q", policy.namespaceField, target))
+			}
+			if service != "" {
+				filters = append(filters, fmt.Sprintf("service = %q", service))
+			}
+			if len(filters) != 0 {
+				query.Set("filter", strings.Join(filters, " && "))
 			}
 			query.Set("sort", "id")
 		}

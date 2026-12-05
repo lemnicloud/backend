@@ -13,8 +13,10 @@ collection to `collectionPolicies` or `keyClosedCollections` in
 `collection_access.go`. In handlers, check access with `canAccess` and record
 users with `principalUserID`, never `e.Auth.Id`, because the request's auth
 record can be a namespace API key. Document key-accessible routes in the API
-reference, `api/openapi.yaml`, with `x-access-level` and `x-cli`, and run
-`make api-lint`. The MCP transport itself declares access but has no `x-cli`. `access_test.go` enforces all of this.
+reference, `api/openapi.yaml`, with `x-access-level`, and run `make api-lint`.
+`access_test.go` enforces all of this. abcli commands are written by hand in
+`internal/abcli/cmd_*.go`; give a new route a command when people need it, or
+leave it to `abcli api`, and update the skills that name changed commands.
 
 ## Namespace activity
 

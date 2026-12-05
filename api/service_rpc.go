@@ -340,13 +340,45 @@ func (f *RPCField) validate(value any) error {
 	}
 	return nil
 }
+
+// fromString converts a string to the field's type, so a client that only has text, such as
+// a command-line flag, can send booleans, numbers, and choices. A string that doesn't parse
+// is kept, and validation reports it.
+func (f *RPCField) fromString(s string) any {
+	switch f.Type {
+	case "boolean":
+		if b, err := strconv.ParseBool(strings.TrimSpace(s)); err == nil {
+			return b
+		}
+	case "number", "integer":
+		if n, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+			return n
+		}
+	case "multiselect":
+		list := []any{}
+		for _, part := range strings.Split(s, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				list = append(list, part)
+			}
+		}
+		return list
+	}
+	return s
+}
+
+// ValidateValues checks values against the operation's fields. It converts string values to
+// their field's type in place first; see fromString.
 func (o *RPCOperation) ValidateValues(values map[string]any) error {
 	if o.Type == "message" {
 		return errors.New("message operations cannot execute")
 	}
-	for key := range values {
-		if o.Fields[key] == nil {
+	for key, v := range values {
+		f := o.Fields[key]
+		if f == nil {
 			return errors.New("unknown field")
+		}
+		if s, ok := v.(string); ok {
+			values[key] = f.fromString(s)
 		}
 	}
 	for key, f := range o.Fields {

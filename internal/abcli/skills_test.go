@@ -2,76 +2,99 @@ package abcli
 
 import (
 	"encoding/json"
-	"io"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"angelcloud/backend/internal/skills"
-
-	"github.com/spf13/pflag"
 )
 
-// Skills name abcli commands in backticks and as JSON argument lists. Each must be a real
-// command, with flags it accepts, so a skill can't outlive an API change.
-func TestSkillsNameRealCommands(t *testing.T) {
-	catalog, err := loadCatalog()
-	if err != nil {
-		t.Fatal(err)
+// CheckSkillCommands reports each abcli command a skill names, in backticks or as a JSON
+// argument list, that doesn't exist or uses a flag the command lacks.
+func CheckSkillCommands(content string) (problems []string, mentions int) {
+	isNoun := func(word string) bool {
+		word = singularNoun(word)
+		return slices.ContainsFunc(nouns, func(n noun) bool { return n.Name == word })
 	}
-	all, err := skills.All()
-	if err != nil {
-		t.Fatal(err)
-	}
-	resources := map[string]bool{}
-	for name := range catalog.commands {
-		resource, _, _ := strings.Cut(name, " ")
-		resources[resource] = true
-	}
-	check := func(skill string, args []string) {
-		t.Helper()
-		if len(args) < 2 || !resources[args[0]] {
+	check := func(args []string) {
+		if len(args) < 2 || !isNoun(args[0]) {
 			return
 		}
-		cmd, ok := catalog.commands[args[0]+" "+args[1]]
-		if !ok {
-			t.Errorf("%s names unknown command %q", skill, args[0]+" "+args[1])
+		mentions++
+		cmd := commandByName(args[0] + " " + args[1])
+		if cmd == nil {
+			problems = append(problems, "unknown command "+args[0]+" "+args[1])
 			return
 		}
-		flags := pflag.NewFlagSet(cmd.Name, pflag.ContinueOnError)
-		flags.SetOutput(io.Discard)
-		cmd.bindFlags(flags, true)
-		flags.String("format", "", "")
-		flags.String("namespace", "", "")
-		for _, arg := range args[2:] {
-			name, isFlag := strings.CutPrefix(arg, "--")
+		if cmd.Dynamic {
+			return
+		}
+		for _, a := range args[2:] {
+			name, isFlag := strings.CutPrefix(a, "--")
+			if !isFlag || name == "" {
+				continue
+			}
 			name, _, _ = strings.Cut(name, "=")
-			if isFlag && flags.Lookup(name) == nil {
-				t.Errorf("%s uses %s with unknown flag --%s", skill, cmd.Name, name)
+			if name == "namespace" || name == "format" || name == "help" {
+				continue
+			}
+			if !slices.ContainsFunc(cmd.Flags, func(f flag) bool { return f.Name == name }) {
+				problems = append(problems, "abcli "+cmd.Name()+" has no flag --"+name)
 			}
 		}
 	}
 	inline := regexp.MustCompile("`([^`\n]+)`")
 	argList := regexp.MustCompile(`(?m)^\[".*\]$`)
-	for _, skill := range all {
-		mentions := 0
-		for _, span := range inline.FindAllStringSubmatch(skill.Content, -1) {
-			if fields := strings.Fields(span[1]); len(fields) >= 2 && resources[fields[0]] {
-				mentions++
-				check(skill.Name, fields)
-			}
+	for _, span := range inline.FindAllStringSubmatch(content, -1) {
+		fields := strings.Fields(strings.TrimPrefix(span[1], "abcli "))
+		check(fields)
+	}
+	for _, line := range argList.FindAllString(content, -1) {
+		var args []string
+		if err := json.Unmarshal([]byte(line), &args); err != nil {
+			problems = append(problems, "argument list that isn't a JSON string array: "+line)
+			continue
 		}
-		for _, line := range argList.FindAllString(skill.Content, -1) {
-			var args []string
-			if err := json.Unmarshal([]byte(line), &args); err != nil {
-				t.Errorf("%s has an argument list that isn't a JSON string array: %s", skill.Name, line)
-				continue
-			}
-			mentions++
-			check(skill.Name, args)
+		check(args)
+	}
+	return problems, mentions
+}
+
+// Skills name abcli commands, so a skill can't outlive a command change.
+func TestSkillsNameRealCommands(t *testing.T) {
+	all, err := skills.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, skill := range all {
+		problems, mentions := CheckSkillCommands(skill.Content)
+		for _, p := range problems {
+			t.Errorf("%s: %s", skill.Name, p)
 		}
 		if mentions == 0 {
 			t.Errorf("%s names no abcli commands", skill.Name)
+		}
+	}
+}
+
+// Runtime skills live in the runtimes repository, beside this one in the workspace. When it's
+// there, they must name real commands too.
+func TestRuntimeSkillsNameRealCommands(t *testing.T) {
+	files, _ := filepath.Glob("../../../runtimes/catalog/*/SKILL.md")
+	if len(files) == 0 {
+		t.Skip("the runtimes repository isn't beside this one")
+	}
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		problems, _ := CheckSkillCommands(string(raw))
+		for _, p := range problems {
+			t.Errorf("%s: %s", file, p)
 		}
 	}
 }

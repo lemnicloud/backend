@@ -3,152 +3,118 @@ name: service-operations
 description: Use when running service operations, including first setup of a ready-made app.
 ---
 
-# Service operations
+# Service actions
 
 These are the same Actions the console shows on a service. Ready-made
-applications often need them after the first deploy, before the app is
-usable. Run `operations invoke` with `run_abcli_command`; it needs a Read +
-Write key. The other commands only read: run them with `run_abcli_ro_command`.
-Pass one string per argument, and add
-`--namespace <slug>` when the key reaches several namespaces. `<service>` is
-the service's name or record ID. Look up any command you haven't used yet with
-`discover_abcli_commands`.
+applications often need them after the first deploy, before the app is usable.
+Run `action run` with `run_abcli_write_command`; it needs a Read + Write key.
+The other commands here only read: run them with `run_abcli_read_command`.
+Pass one string per argument, and add `--namespace <slug>` when the key
+reaches several namespaces.
 
 If you just created or deployed the service, finish `service-deploy` first so
 the current release is running, then come back here.
 
-If `load_abcli_skill` lists a `use-runtime-<name>` skill for this service's runtime
-(the runtime slug from `platform runtimes` or `services get`), load it and
-follow it for runtime-specific setup and operations. That skill is the place
-for first-setup sequences and field values that apply only to one runtime.
+If `load_abcli_skill` lists a `use-runtime-<name>` skill for this service's
+runtime, load it and follow it for runtime-specific setup and actions. That
+skill is the place for first-setup sequences and field values that apply only
+to one runtime.
 
-## 1. List operations
-
-```json
-["operations", "list", "<service>"]
-```
-
-The response has `descriptor`, `descriptor_hash`, `runtime_version`, and
-`post_install_operations`. Save the hash and runtime version; invoke and
-table reads need both. If this runtime has no management operations, the
-command returns an error and you are done.
-
-`post_install_operations` is the first-setup sequence, in order. It is
-empty when the runtime has no post-creation steps. Those operations also
-remain in `descriptor.operations` for later use. Skip hidden operations
-unless you are invoking a table action with a row or header context.
-
-## 2. Inspect availability
+## 1. List actions
 
 ```json
-["operations", "inspect", "<service>"]
+["action", "list", "<service>"]
 ```
 
-Wait until `status` is `ready` and the next operation's `operations.<key>.available`
-is true. If the service is still `starting`, wait several seconds and inspect
-again. Use `operations.<key>.reason` (or the table's reason) to explain a
-wait. Inspect again before each later step; availability can change after a
-successful setup operation.
+It shows each action, whether it can run now and why not, its place in the
+setup order, and the service's action tables. `setup_order` is the first-setup
+sequence; it is empty when the runtime needs no setup. If the runtime has no
+actions, the command says so and you are done.
 
-## 3. Post-creation setup
+Wait until `status` is `ready` and the next action is available. If the
+service is still starting, wait several seconds and list again. Use the
+`reason` to explain a wait. List again before each later step; availability
+can change after a setup step succeeds.
 
-When `post_install_operations` is not empty, walk it in order after the
-first deploy (and whenever the user still needs first-time setup):
+## 2. Post-creation setup
 
-1. Inspect until that operation is available.
-2. If the operation has `read: true`, load current values with
-   `operations read <service> <operation>`.
-3. If `type` is `message`, do not invoke it. Build
-   `https://<public host><link.path>` from the service's public URL and the
-   link path, show it to the user, and mark the step done once they can open
-   it. If the service has no public URL, say so and leave the path for them.
-4. Otherwise collect field values (see below) and invoke it, then poll the
-   run before moving on.
+When `setup_order` is not empty, walk it in order after the first deploy, and
+whenever the user still needs first-time setup:
 
-Follow any loaded `use-runtime-<name>` skill for the order of those steps
-and for values that are specific to the runtime. After first-setup, keep
-helping with other Actions the user asked for.
+1. List until that action is available.
+2. `action show <service> <action>` shows its fields as flags, their defaults
+   and options, and current values when the action has them.
+3. An action of type `instructions` has nothing to run. Build the address from
+   the service's `url` (from `service show`) and the action's link path, show
+   it to the user, and mark the step done once they can open it. If the
+   service has no public URL, say so and give them the path.
+4. Otherwise fill the fields (see below), run it, and wait for it to finish
+   before moving on.
 
-## 4. Read a form or table
+Follow any loaded `use-runtime-<name>` skill for the order of those steps and
+for values specific to the runtime. After first setup, keep helping with other
+actions the user asked for.
+
+## 3. Fill the fields
+
+Each field is a flag named after it in kebab case, such as `--site-url` for
+`site_url`.
+
+- **Generated passwords**: leave out a required `password_random` field and
+  abcli generates one and prints it once. Show it to the user once. Don't print
+  it again later or put a real password in examples.
+- **Other passwords**: ask the user, or choose one that fits the field's rules
+  and show it to the user once. Password values are never shown back.
+- **Service**: pass a service name. abcli sends that service's private
+  endpoint, so it must be on the same private network. To list choices:
 
 ```json
-["operations", "read", "<service>", "<operation>"]
+["network", "services", "<network>"]
 ```
 
-Only works for a visible operation with `read: true`. Password values are
-never returned; `fields.<name>.is_set` only says whether a secret exists.
+- **Defaults with `{url}`**: abcli fills them from the service's URL. Pass the
+  flag yourself only to use another address, such as a custom domain the user
+  chose.
+- **Select and boolean fields**: use a value from the field's options, or its
+  default.
+- **No fields**: run it with no field flags.
+
+## 4. Run and follow it
 
 ```json
-["operations", "read-table", "<service>", "<table>", "--data", "{\"runtime_version\":\"<runtime_version>\",\"descriptor_hash\":\"<descriptor_hash>\",\"query\":{\"limit\":50}}"]
+["action", "run", "blog", "site.install", "--title", "Blog", "--username", "admin", "--email", "me@example.com"]
 ```
 
-Use `next_cursor` as `query.cursor` for the next page. To load one row, send
-`query.row_key` alone. Note each row's `id`, `revision`, and `actions` before
-a row action.
+abcli follows the run until it ends `succeeded`, `failed`, or `unknown`.
+Through MCP it returns after about 40 seconds with the run so far and a `next`
+command. Run `action result <service> <run> --wait` to keep following it.
+`unknown` means the outcome could not be confirmed: check the app, through its
+tables or the application itself, before retrying, and don't assume it failed
+or succeeded.
 
-## 5. Fill values
+If the action is `destructive`, or has a `confirm` field, get an explicit yes
+from the user first. Then pass `--yes`, and the `confirm` value it asks for.
+A destructive action cannot be undone.
 
-- **`password` and `password_random`**: generate a password that fits
-  `password_charset` and `random_length` (or the length bounds). Show it to
-  the user once, then send it in `values`. Do not expect to read it back, and
-  do not print it again later or put a real password in examples.
-- **`service`**: list choices with
-  `namespaces service-options --network <network>`. The service's `network`
-  is on `services get`. Send the choice's `endpoint`, a private `host:port`
-  such as `app.default.internal:8080`, not a service ID. If the API later
-  says the choice is no longer valid, list options again and pick a current
-  endpoint on the same private network.
-- **`{url}`**: if a text, textarea, or url default or saved value contains
-  `{url}`, replace it with the service's public HTTPS origin (no trailing
-  slash): the `url` from `services get`, or a custom domain the user chose.
-  The API rejects an unresolved `{url}`.
-- **Select and boolean fields**: use a value from `options`, or the
-  documented default.
-- **No fields**: an operation can have empty `fields` and only a submit
-  label. Invoke it with `values: {}`.
+A conflict error means the action or a table row changed meanwhile. List
+again, check that the step still applies, and run it again.
+`action runs <service>` shows recent runs.
 
-## 6. Invoke and follow the run
+## 5. Tables
 
-```json
-["operations", "invoke", "<service>", "<operation>", "--data", "{\"runtime_version\":\"<runtime_version>\",\"descriptor_hash\":\"<descriptor_hash>\",\"values\":{}}"]
-```
+`action table <service> <table>` shows a table's rows, such as a database's
+users. Pass `--cursor` with the `next_cursor` of a result for the next page,
+or `--row <row>` for one row. Note each row's `id` before a row action.
 
-Add `--request-key <key>` to retry the same attempt. If you omit it, the CLI
-generates one and the returned run includes `request_key`. Reuse a key only
-with the same operation and table context; a new attempt needs a new key.
-
-For a hidden table action, add `context`. Header actions (table `actions`)
-send `table` and `action`. Row actions also need `row_key` and `row_revision`
-from the row. Do not send bound fields (the table's `bind` map) in `values`;
-the API fills them from the row.
-
-If the operation is `destructive`, or has a `confirm` field, get an explicit
-yes from the user first, then send any required `confirm` value. Deleting a
-row or other destructive action cannot be undone.
-
-The invoke response is HTTP 202 with a run. Poll until `status` is
-`succeeded`, `failed`, or `unknown`:
-
-```json
-["operation-runs", "get", "<service>", "<run>"]
-```
-
-Wait several seconds between polls. `queued` and `running` are still in
-progress. Read `events` for progress and the result message. `unknown` means
-the outcome could not be confirmed; inspect the app (tables or the
-application itself) before retrying, and do not assume it failed or
-succeeded. A 409 on invoke means the descriptor or a table row changed, or
-the `request_key` was reused with a different operation or context. Run
-`operations list` again and start that step over with a new key.
-
-`operation-runs list <service>` shows recent runs if you need to find an ID.
+Run a table's own action with `--table <table>`, and a row action with
+`--table <table> --row <row>` as well. Don't pass the fields the row already
+supplies; the platform fills them from the row.
 
 ## Don't
 
-- Don't invoke a `message` operation.
-- Don't skip `post_install_operations` after deploying a ready-made
-  application, unless the user asked to defer setup or inspect already shows
-  that step is complete (the operation is unavailable because it already
-  ran).
-- Don't invent operation keys, hashes, or endpoints. Take them from list,
-  inspect, table reads, and `namespaces service-options`.
+- Don't run an `instructions` action.
+- Don't skip the setup order after deploying a ready-made application, unless
+  the user asked to defer setup or `action list` shows the step is unavailable
+  because it already ran.
+- Don't invent action keys, tables, rows, or services. Take them from
+  `action list`, `action show`, `action table`, and the network's services.

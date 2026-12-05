@@ -223,7 +223,7 @@ func TestSnapshotScheduleRetention(t *testing.T) {
 	now := time.Now().UTC()
 	job := f.job(t, "volume.snapshot", now.Add(time.Hour), 2)
 	makeSnapshot := func(schedule string, age int) *core.Record {
-		s := mustCreate(t, f.app, "volume_snapshots", map[string]any{"namespace": f.ns.Id, "volume": f.volume.Id, "runner": f.runner.Id, "name": "Recovery point", "desired_state": "present", "status": "ready", "captured": true, "size_mb": 64, "schedule_id": schedule})
+		s := mustCreate(t, f.app, "volume_snapshots", map[string]any{"namespace": f.ns.Id, "volume": f.volume.Id, "runner": f.runner.Id, "name": fmt.Sprintf("Recovery point %s %d", schedule, age), "desired_state": "present", "status": "ready", "captured": true, "size_mb": 64, "schedule_id": schedule})
 		_, err := f.app.DB().NewQuery("UPDATE volume_snapshots SET created = {:time} WHERE id = {:id}").Bind(dbx.Params{"time": now.Add(-time.Duration(age) * time.Hour).Format(types.DefaultDateLayout), "id": s.Id}).Execute()
 		if err != nil {
 			t.Fatal(err)

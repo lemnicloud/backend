@@ -194,8 +194,8 @@ func TestAPIKeyLevelsAndNamespaceScope(t *testing.T) {
 	activityCall(t, app, readKey.Token, "GET", service+"?expand=namespace", "", 400)
 	activityCall(t, app, readKey.Token, "POST", deploy, "{}", 403)
 	activityCall(t, app, readKey.Token, "POST", networks, fmt.Sprintf(`{"namespace":%q,"name":"a","ip_range":"10.51.0.0/24"}`, namespace), 403)
-	// Operations expose the app's own data, which viewers can't see either.
-	activityCall(t, app, readKey.Token, "GET", "/api/services/"+svc.Id+"/operations", "", 403)
+	// Reading operations is Read level, but running one changes the app, so it needs Write.
+	activityCall(t, app, readKey.Token, "POST", "/api/services/"+svc.Id+"/operations/admin.password/invoke", "{}", 403)
 
 	// Another namespace's key sees nothing here.
 	activityCall(t, app, otherKey.Token, "GET", service, "", 404)

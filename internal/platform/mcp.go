@@ -1,13 +1,10 @@
 package platform
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -94,17 +91,17 @@ func (p *Platform) newMCPServer() *mcp.Server {
 			{Source: p.oauthIssuer + "/favicon.svg", MIMEType: "image/svg+xml", Sizes: []string{"any"}},
 		},
 	}, &mcp.ServerOptions{
-		Instructions: `When a task matches a skill listed in load_abcli_skill, load that skill first and follow it. If load_abcli_skill lists a use-runtime-<name> skill for the runtime you are using, load it as well. A skill already loaded in this conversation stays valid: reuse it instead of loading it again, even when another skill refers to it. Use discover_abcli_commands before executing an unfamiliar command. Pass an intent, a resource name, or an exact command name as query. An empty query lists resources. If a search result gives start_args, replace placeholders and use the indicated read tool directly for its defaults. Otherwise look up the exact command name for syntax, then follow the tool and access level in the result. Pass one string per argument, without the abcli executable. If the API key reaches several namespaces, add "--namespace" and a namespace slug or ID; "namespaces list" shows them. Replace example IDs and placeholders with values from the current namespace. Structured command output defaults to TOON. Add "--format", "json" for JSON, or choose "yaml" or "human".`,
+		Instructions: `Angelbase runs abcli commands: abcli <noun> <verb> [name] [flags], such as service deploy web or env set web KEY=VALUE. Every resource is named by its name; IDs also work. When a task matches a skill listed in load_abcli_skill, load that skill first and follow it, and load the use-runtime-<name> skill of the service's runtime too. A skill already loaded stays valid; don't load it again. Look up an unfamiliar command with discover_abcli_commands: an empty query lists the nouns, a noun lists its commands, and an exact command such as service create returns its flags and examples. Run each command with the tool its discovery result names: run_abcli_read_command for reads, run_abcli_write_command for changes, run_abcli_delete_command for deletes. Pass one string per argument, without "abcli". Every input has a flag; don't build JSON. If the login reaches several namespaces, add "--namespace" and a slug; namespace list shows them. Output is TOON; add "--format", "json" for JSON. A command that follows work, such as service deploy, returns after about 40 seconds with the state so far and the command to keep following.`,
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "discover_abcli_commands",
-		Description: "Search available angelbase API commands by intent, resource, or operation. Returns command syntax, supported arguments, request schemas, access requirements, and usage examples. Use this tool before executing unfamiliar commands.",
+		Description: "Look up abcli commands. An empty query lists the nouns, a noun such as service lists its commands, an exact command such as service create returns its arguments, flags, examples, and the run tool to use, and other text searches by intent. Use it before running an unfamiliar command.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"query": {
 					"type": "string",
-					"description": "What you want to accomplish on angelbase."
+					"description": "A noun, an exact command, or what you want to do. Empty lists the nouns."
 				}
 			},
 			"required": ["query"]
@@ -122,55 +119,36 @@ func (p *Platform) newMCPServer() *mcp.Server {
 	if err := p.addSkillTool(server); err != nil {
 		p.app.Logger().Error("MCP skills are unavailable", "error", err)
 	}
-	serverTool := func(name, description string, readOnly bool) {
+	runTool := func(name, level, description string) {
+		readOnly := level == abcli.LevelRead
 		mcp.AddTool(server, &mcp.Tool{
 			Name:        name,
 			Description: description,
-			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, DestructiveHint: new(!readOnly)},
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, DestructiveHint: new(level == abcli.LevelDelete)},
 		}, func(ctx context.Context, _ *mcp.CallToolRequest, input struct {
-			Args []string `json:"args" jsonschema:"One string per abcli argument, without the abcli executable. Example: [\"services\", \"list\", \"--per-page\", \"20\"]."`
+			Args []string `json:"args" jsonschema:"One string per abcli argument, without abcli itself. Example: [\"service\", \"deploy\", \"web\"]."`
 		}) (*mcp.CallToolResult, any, error) {
 			client, ok := ctx.Value(mcpClientContext{}).(*abcli.Client)
 			if !ok {
 				return nil, nil, errors.New("MCP API key is required")
 			}
-			result, err := abcli.Run(ctx, input.Args, client, abcli.Options{ReadOnly: readOnly, Format: abcli.FormatTOON, MaxWait: mcpMaxWait})
+			out, err := abcli.Run(ctx, input.Args, client, abcli.Options{Level: level, Format: abcli.FormatTOON, MaxWait: mcpMaxWait})
 			if err != nil {
 				return nil, nil, err
 			}
-			if result.Format == abcli.FormatHuman {
-				var text bytes.Buffer
-				if err := abcli.Render(&text, result, abcli.FormatHuman, 120); err != nil {
-					return nil, nil, errors.New("could not read the API response")
-				}
-				result = abcli.Result{Body: io.NopCloser(&text), ContentType: "text/plain; charset=utf-8"}
+			text := strings.ToValidUTF8(out, "\uFFFD")
+			if len(text) > mcpOutputLimit {
+				text = text[:mcpOutputLimit] + "\n[Output truncated at 64 KiB.]"
 			}
-			defer result.Body.Close()
-			raw, err := io.ReadAll(io.LimitReader(result.Body, mcpOutputLimit+1))
-			if err != nil {
-				return nil, nil, errors.New("could not read the API response")
-			}
-			truncated := len(raw) > mcpOutputLimit
-			text := strings.ToValidUTF8(string(raw[:min(len(raw), mcpOutputLimit)]), "\uFFFD")
-			if strings.HasPrefix(result.ContentType, "image/") && !truncated {
-				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{
-					MIMEType: result.ContentType, Data: raw,
-				}}}, nil, nil
-			}
-			if strings.HasPrefix(result.ContentType, "image/") || strings.HasPrefix(result.ContentType, "application/octet-stream") {
-				text = result.ContentType + " (base64)\n" + base64.StdEncoding.EncodeToString(raw[:min(len(raw), mcpOutputLimit)])
-			}
-			if truncated {
-				text += "\n[Output truncated at 64 KiB.]"
-			}
-			if text == "" {
-				text = "Command succeeded with no response body."
+			if strings.TrimSpace(text) == "" {
+				text = "Done."
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 		})
 	}
-	serverTool(abcli.MCPCommandTool, "Execute a documented angelbase API command with the caller's namespace API key. Use this tool for create, update, delete, and other operations unavailable through run_abcli_ro_command. Use discover_abcli_commands to check required arguments, flags, request schemas, and access before running an unfamiliar command. Pass the request body as one inline JSON argument after --data. Prefer run_abcli_ro_command for reads it supports.", false)
-	serverTool(abcli.MCPReadCommandTool, "Retrieve data through the Angelbase CLI. This tool accepts commands at the Read access level. Prefer it for reads it supports. Use discover_abcli_commands to find and inspect unfamiliar commands before running them.", true)
+	runTool(abcli.MCPReadTool, abcli.LevelRead, "Run an abcli command that only reads, such as service list, service logs web, or action list blog. Discovery names the tool for each command.")
+	runTool(abcli.MCPWriteTool, abcli.LevelWrite, "Run an abcli command that creates or changes something, such as service create, service deploy, env set, or action run. Deletes use run_abcli_delete_command.")
+	runTool(abcli.MCPDeleteTool, abcli.LevelDelete, "Run an abcli command that deletes or removes something, such as service delete, volume delete, or member remove. Confirm with the user first; pass --yes.")
 	return server
 
 }

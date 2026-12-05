@@ -1,0 +1,118 @@
+package abcli
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"angelcloud/backend/internal/apiformat"
+)
+
+func TestCommandDefinitions(t *testing.T) {
+	seen := map[string]bool{}
+	for _, c := range commands {
+		name := displayName(c)
+		if seen[name] {
+			t.Errorf("%s is defined twice", name)
+		}
+		seen[name] = true
+		if c.Short == "" || c.Run == nil || len(c.Examples) == 0 {
+			t.Errorf("%s needs a summary, a Run, and an example", name)
+		}
+		if c.Noun != "" && !strings.Contains(strings.Join(c.Examples, "\n"), c.Noun+" "+c.Verb) {
+			t.Errorf("%s has no example of itself", name)
+		}
+		switch c.Level {
+		case LevelRead, LevelWrite, LevelDelete:
+		default:
+			t.Errorf("%s has level %q", name, c.Level)
+		}
+		if c.Level == LevelDelete && !strings.Contains(strings.Join(c.Examples, " "), "--yes") {
+			t.Errorf("%s deletes, so its example should pass --yes", name)
+		}
+		for i, a := range c.Args {
+			if a.Variadic && i != len(c.Args)-1 {
+				t.Errorf("%s: only the last argument can repeat", name)
+			}
+		}
+		for _, e := range c.Examples {
+			problems, _ := CheckSkillCommands("`" + e + "`")
+			for _, p := range problems {
+				t.Errorf("%s example %q: %s", name, e, p)
+			}
+		}
+	}
+	for _, n := range nouns {
+		if len(nounCommands(n.Name)) == 0 {
+			t.Errorf("noun %s has no commands", n.Name)
+		}
+	}
+}
+
+func TestTerminalTree(t *testing.T) {
+	root, err := NewTerminalCommand("test", "", "key", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"service", "deploy"}, {"services", "list"}, {"env", "set"}, {"whoami"}, {"api"}} {
+		leaf, _, err := root.Find(args)
+		if err != nil || leaf == nil || leaf == root {
+			t.Errorf("%v does not resolve: %v", args, err)
+		}
+	}
+}
+
+func TestHostedLevelGate(t *testing.T) {
+	client, err := NewClient("http://127.0.0.1:1", "key", "ns0000000000001", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		level string
+		args  []string
+		want  string
+	}{
+		{LevelRead, []string{"service", "deploy", "web"}, MCPWriteTool},
+		{LevelWrite, []string{"service", "delete", "web", "--yes"}, MCPDeleteTool},
+		{LevelRead, []string{"api", "DELETE", "/api/x"}, MCPDeleteTool},
+		{LevelWrite, []string{"api", "GET", "/api/x"}, MCPReadTool},
+	} {
+		if _, err := Run(ctx, tc.args, client, Options{Level: tc.level}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v with %s: want %s in error, got %v", tc.args, tc.level, tc.want, err)
+		}
+	}
+	// Help runs under any tool.
+	if out, err := Run(ctx, []string{"service", "deploy", "--help"}, client, Options{Level: LevelRead}); err != nil || !strings.Contains(out, "--detach") {
+		t.Errorf("help: %v %s", err, out)
+	}
+}
+
+func TestDiscovery(t *testing.T) {
+	raw, err := DiscoverCommands("service create")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := apiformat.Decode(raw, apiformat.TOON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"--runtime"`, `"--additional-port-1"`, MCPWriteTool, `"example_args"`} {
+		if !strings.Contains(string(decoded), want) {
+			t.Errorf("service create discovery lacks %s: %s", want, decoded)
+		}
+	}
+	if got := splitExample(`job create nightly --schedule "0 3 * * *" --keep-last 7`); len(got) != 7 || got[4] != "0 3 * * *" {
+		t.Errorf("splitExample: %q", got)
+	}
+}
+
+func TestKeyValues(t *testing.T) {
+	pairs, err := keyValues([]string{"A=1", "URL=postgres://u:p@h/db?x=y"})
+	if err != nil || pairs[1][1] != "postgres://u:p@h/db?x=y" {
+		t.Fatalf("%v %v", pairs, err)
+	}
+	if _, err := keyValues([]string{"=x"}); err == nil {
+		t.Fatal("accepted an empty key")
+	}
+}

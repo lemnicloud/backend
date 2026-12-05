@@ -104,13 +104,18 @@ func TestHostedMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	const discoveryTool = "discover_abcli_commands"
-	const readTool = "run_abcli_ro_command"
-	const writeTool = "run_abcli_command"
+	const readTool = "run_abcli_read_command"
+	const writeTool = "run_abcli_write_command"
+	const deleteTool = "run_abcli_delete_command"
 	const skillTool = "load_abcli_skill"
-	if len(tools.Tools) != 4 || tools.Tools[0].Name != discoveryTool || !tools.Tools[0].Annotations.ReadOnlyHint ||
-		tools.Tools[1].Name != skillTool || !tools.Tools[1].Annotations.ReadOnlyHint ||
-		tools.Tools[2].Name != writeTool || tools.Tools[2].Annotations.ReadOnlyHint ||
-		tools.Tools[3].Name != readTool || !tools.Tools[3].Annotations.ReadOnlyHint {
+	byName := map[string]*mcp.Tool{}
+	for _, tool := range tools.Tools {
+		byName[tool.Name] = tool
+	}
+	if len(tools.Tools) != 5 || byName[discoveryTool] == nil || byName[skillTool] == nil ||
+		!byName[readTool].Annotations.ReadOnlyHint ||
+		byName[writeTool].Annotations.ReadOnlyHint || *byName[writeTool].Annotations.DestructiveHint ||
+		byName[deleteTool].Annotations.ReadOnlyHint || !*byName[deleteTool].Annotations.DestructiveHint {
 		t.Fatalf("unexpected tool catalog: %+v", tools.Tools)
 	}
 	// load_abcli_skill lists every skill with its description, so agents need no listing call.
@@ -119,8 +124,8 @@ func TestHostedMCP(t *testing.T) {
 		t.Fatalf("skills: %v", err)
 	}
 	for _, skill := range allSkills {
-		if !strings.Contains(tools.Tools[1].Description, "- "+skill.Name+": "+skill.Description) {
-			t.Fatalf("load_abcli_skill description omits %s: %s", skill.Name, tools.Tools[1].Description)
+		if !strings.Contains(byName[skillTool].Description, "- "+skill.Name+": "+skill.Description) {
+			t.Fatalf("load_abcli_skill description omits %s: %s", skill.Name, byName[skillTool].Description)
 		}
 	}
 	invoke := func(connection *mcp.ClientSession, tool string, arguments map[string]any, wantError bool) string {
@@ -132,7 +137,13 @@ func TestHostedMCP(t *testing.T) {
 			t.Fatal(err)
 		}
 		if result.IsError != wantError || len(result.Content) != 1 {
-			t.Fatalf("unexpected tool result: %+v", result)
+			detail := ""
+			if len(result.Content) == 1 {
+				if text, ok := result.Content[0].(*mcp.TextContent); ok {
+					detail = text.Text
+				}
+			}
+			t.Fatalf("unexpected tool result for %v (error %v): %s", arguments, result.IsError, detail)
 		}
 		text, ok := result.Content[0].(*mcp.TextContent)
 		if !ok {
@@ -140,11 +151,13 @@ func TestHostedMCP(t *testing.T) {
 		}
 		return text.Text
 	}
-	call := func(connection *mcp.ClientSession, tool string, wantError bool, contains string, args ...string) {
+	call := func(connection *mcp.ClientSession, tool string, wantError bool, contains string, args ...string) string {
 		t.Helper()
-		if text := invoke(connection, tool, map[string]any{"args": args}, wantError); !strings.Contains(text, contains) {
-			t.Fatalf("expected %q, got %s", contains, text)
+		text := invoke(connection, tool, map[string]any{"args": args}, wantError)
+		if !strings.Contains(text, contains) {
+			t.Fatalf("%v: expected %q, got %s", args, contains, text)
 		}
+		return text
 	}
 	if text := invoke(reader, skillTool, map[string]any{"name": "service-deploy"}, false); !strings.Contains(text, "# Deploy a service") {
 		t.Fatalf("load_abcli_skill returned %q", text)
@@ -167,106 +180,76 @@ func TestHostedMCP(t *testing.T) {
 			t.Fatalf("read discovery response: %v\n%s", err, text)
 		}
 	}
-	var resources struct{ Resources []string }
-	discover("", &resources)
-	if len(resources.Resources) == 0 {
-		t.Fatal("empty resource catalog")
+	var catalog struct{ Nouns []struct{ Noun string } }
+	discover("", &catalog)
+	if len(catalog.Nouns) < 10 {
+		t.Fatalf("noun catalog: %+v", catalog)
 	}
 	var matches struct {
-		Commands []struct {
-			Command, Tool, Access string
-			StartArgs             []string `json:"start_args"`
-		}
+		Commands []struct{ Command, Tool, Usage string }
+	}
+	discover("service", &matches)
+	if len(matches.Commands) < 5 || !strings.HasPrefix(matches.Commands[0].Command, "service ") {
+		t.Fatalf("unexpected noun commands: %+v", matches)
 	}
 	discover("services", &matches)
-	if len(matches.Commands) == 0 || !strings.HasPrefix(matches.Commands[0].Command, "services ") {
-		t.Fatalf("unexpected resource commands: %+v", matches)
+	if len(matches.Commands) < 5 {
+		t.Fatalf("plural noun: %+v", matches)
 	}
-	discover("show deployment logs", &matches)
-	if len(matches.Commands) == 0 || len(matches.Commands) > 5 || matches.Commands[0].Command != "services build-log" || matches.Commands[0].Tool != readTool {
-		t.Fatalf("unexpected search results: %+v", matches)
-	}
-	for _, query := range []string{"why is checkout slow", "check the 502s", "investigate unhealthy service", "did the last deploy break it"} {
-		discover(query, &matches)
-		if len(matches.Commands) == 0 || matches.Commands[0].Command != "services observe" || matches.Commands[0].Tool != readTool || strings.Join(matches.Commands[0].StartArgs, " ") != "services observe <service>" {
-			t.Fatalf("expected observation first for %q, got %+v", query, matches)
+	has := func(command string) bool {
+		for _, m := range matches.Commands {
+			if m.Command == command {
+				return true
+			}
 		}
+		return false
 	}
-	for _, command := range []string{"observe", "logs", "metrics"} {
-		var detail struct {
-			Command, Tool, Access, Method, Syntax string
-			ExampleArgs                           []string `json:"example_args"`
-		}
-		discover("services "+command, &detail)
-		if detail.Command != "services "+command || detail.Tool != readTool || detail.Access != "read" || detail.Method != http.MethodGet || !strings.Contains(detail.Syntax, "<service>") {
-			t.Fatalf("bad telemetry discovery for %s: %+v", command, detail)
-		}
+	discover("check the 502s", &matches)
+	if len(matches.Commands) == 0 || len(matches.Commands) > 5 || !has("service logs") {
+		t.Fatalf("search for 502s: %+v", matches)
 	}
-	call(reader, readTool, false, "not_configured", "services", "observe", service.GetString("name"))
-	call(outsider, readTool, true, "404", "services", "observe", service.Id)
-	call(reader, readTool, true, "503", "services", "metrics", service.Id)
-	if text := invoke(reader, skillTool, map[string]any{"name": "service-investigate"}, false); !strings.Contains(text, "services observe") {
-		t.Fatalf("investigation skill not loaded: %s", text)
+	discover("stop a service", &matches)
+	if len(matches.Commands) == 0 || matches.Commands[0].Command != "service stop" || has("service delete") {
+		t.Fatalf("search for stop: %+v", matches)
+	}
+	discover("delete a volume", &matches)
+	if !has("volume delete") {
+		t.Fatalf("search for delete: %+v", matches)
 	}
 	discover("zzzznomatch", &matches)
 	if len(matches.Commands) != 0 {
 		t.Fatalf("expected no matches, got %+v", matches)
 	}
-	var list struct {
-		Command, Tool, Access, Syntax string
-		ExampleArgs                   []string `json:"example_args"`
+	var deploy struct {
+		Command, Tool, Access, Usage string
+		Flags                        []struct{ Flag string }
+		ExampleArgs                  [][]string `json:"example_args"`
 	}
-	discover(" SERVICES   LIST ", &list)
-	if list.Command != "services list" || list.Tool != readTool || list.Access != "read" || list.Syntax != "abcli services list [flags]" {
-		t.Fatalf("unexpected command details: %+v", list)
+	discover(" SERVICE   DEPLOY ", &deploy)
+	if deploy.Command != "service deploy" || deploy.Tool != writeTool || deploy.Access != "Write" || !strings.Contains(deploy.Usage, "<service>") ||
+		len(deploy.ExampleArgs) == 0 || deploy.ExampleArgs[0][0] != "service" {
+		t.Fatalf("unexpected command details: %+v", deploy)
 	}
-	var create struct {
-		Tool, Access string
-		ExampleArgs  []string `json:"example_args"`
-		RequestBody  struct {
-			Required bool
-			Schema   map[string]json.RawMessage
-		} `json:"request_body"`
+	discover("volume delete", &deploy)
+	if deploy.Tool != deleteTool {
+		t.Fatalf("volume delete runs with %s", deploy.Tool)
 	}
-	discover("services create", &create)
-	if create.Tool != writeTool || create.Access != "write" || !create.RequestBody.Required ||
-		string(create.RequestBody.Schema["$ref"]) != `"#/$defs/ServiceCreate"` ||
-		!strings.Contains(string(create.RequestBody.Schema["$defs"]), `"AdditionalPorts"`) ||
-		len(create.ExampleArgs) != 4 || create.ExampleArgs[2] != "--data" || !json.Valid([]byte(create.ExampleArgs[3])) {
-		t.Fatalf("unexpected create command details: %+v", create)
-	}
-	type executionDetails struct {
-		Tool, Access, Method string
-		TerminalOnly         bool `json:"terminal_only"`
-	}
-	var details executionDetails
-	discover("operations read", &details)
-	// Reading an operation is Read level, so the read-only tool runs it.
-	if details.Method != http.MethodPost || details.Tool != readTool || details.Access != "read" {
-		t.Fatalf("unexpected read operation details: %+v", details)
-	}
-	var upload executionDetails
-	discover("namespaces update", &upload)
-	if !upload.TerminalOnly || upload.Tool != "" {
-		t.Fatalf("expected terminal-only upload: %+v", upload)
-	}
-	call(reader, readTool, false, "services list", "services", "--help")
-	call(reader, list.Tool, false, service.Id, list.ExampleArgs...)
-	call(reader, readTool, false, service.Id, "services", "list", "--per-page", "5")
-	call(reader, readTool, false, "id: "+namespace, "namespaces", "get")
-	call(outsider, readTool, true, "404", "services", "get", service.Id)
-	call(writer, readTool, true, "Read-level", "services", "update", service.Id, "--cell-count", "2")
-	call(writer, readTool, true, "Read-level", "operations", "invoke", service.Id, "admin.password")
-	// Operation reads are Read level: a Read key runs them through the read-only tool.
-	call(reader, readTool, false, "items", "operation-runs", "list", service.Id, "--format", "json")
-	call(reader, readTool, true, "404", "operation-runs", "get", service.Id, "run000000000001")
-	call(reader, readTool, true, "network", "namespaces", "service-options")
-	// A service name works where an ID does.
-	call(reader, readTool, false, service.Id, "services", "get", service.GetString("name"), "--format", "json")
-	call(reader, writeTool, true, "403", "services", "update", service.Id, "--cell-count", "2")
-	call(writer, writeTool, true, "pass --data inline", "services", "update", service.Id, "--data", "@/tmp/mcp-input")
-	call(writer, writeTool, true, "unknown flag", "namespaces", "update", "--file", "avatar=/tmp/mcp-input")
-	call(writer, writeTool, false, `"cell_count":2`, "services", "update", service.Id, "--cell-count", "2", "--format", "json")
+
+	name := service.GetString("name")
+	call(reader, readTool, false, "deploy", "service", "--help")
+	call(reader, readTool, false, name, "service", "list")
+	call(reader, readTool, false, "id: "+service.Id, "service", "show", name, "--no-check")
+	call(reader, readTool, false, "id: "+service.Id, "services", "show", service.Id, "--no-check")
+	call(outsider, readTool, true, "No service", "service", "show", name)
+	call(reader, readTool, false, "items", "action", "runs", name)
+	// Each tool runs only its own level and names the right one.
+	call(writer, readTool, true, writeTool, "service", "scale", name, "2")
+	call(writer, deleteTool, true, writeTool, "service", "scale", name, "2")
+	call(writer, writeTool, true, deleteTool, "service", "delete", name, "--yes")
+	call(reader, writeTool, true, "403", "service", "scale", name, "2")
+	call(writer, writeTool, false, "cell_count: 2", "service", "scale", name, "2")
+	call(writer, writeTool, true, "unknown flag", "service", "update", name, "--cell-count", "2")
+	call(writer, writeTool, true, "--source-code", "service", "update", name, "--source-file", "/etc/hosts")
 
 	events, err := app.FindRecordsByFilter("activity_events", "resource_id = {:id}", "", 0, 0, map[string]any{"id": service.Id})
 	if err != nil {
@@ -286,28 +269,17 @@ func TestHostedMCP(t *testing.T) {
 	if err := app.Save(service); err != nil {
 		t.Fatal(err)
 	}
-	for name, command := range map[string]executionDetails{
-		"source-read":    {Tool: readTool, Access: "read", Method: http.MethodGet},
-		"source-grep":    {Tool: readTool, Access: "read", Method: http.MethodPost},
-		"source-replace": {Tool: writeTool, Access: "write", Method: http.MethodPatch},
-	} {
-		var found executionDetails
-		discover("services "+name, &found)
-		if found != command {
-			t.Fatalf("discovery for %s: %+v, want %+v", name, found, command)
-		}
-	}
 	var source sourcePage
-	rawSource := invoke(reader, readTool, map[string]any{"args": []string{"services", "source-read", service.Id, "--start-line", "2", "--limit", "1", "--format", "json"}}, false)
+	rawSource := invoke(reader, readTool, map[string]any{"args": []string{"source", "show", name, "--start-line", "2", "--limit", "1", "--format", "json"}}, false)
 	if err := json.Unmarshal([]byte(rawSource), &source); err != nil || len(source.Lines) != 1 || source.Lines[0].Text != "  change me  " || source.Revision == "" {
 		t.Fatalf("source read through MCP: %s (%v)", rawSource, err)
 	}
-	call(reader, readTool, false, "change me", "services", "source-grep", service.Id, "--pattern", "change me", "--context", "1")
-	edit := []string{"services", "source-replace", service.Id, "--revision", source.Revision, "--old-string", "  change me  ", "--new-string", "  changed  "}
+	call(reader, readTool, false, "change me", "source", "grep", name, "change me", "--context", "1")
+	edit := []string{"source", "replace", name, "--revision", source.Revision, "--old", "  change me  ", "--new", "  changed  "}
 	call(reader, writeTool, true, "403", edit...)
 	call(writer, writeTool, false, "  changed  ", edit...)
 	call(writer, writeTool, true, "409", edit...)
-	call(reader, readTool, false, "  changed  ", "services", "source-read", service.Id)
+	call(reader, readTool, false, "  changed  ", "source", "show", name)
 
 	checkStatus := func(token, origin string, want int) {
 		t.Helper()
@@ -504,7 +476,7 @@ func TestHostedMCPRuntimeSkills(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(tools.Tools) != 4 || tools.Tools[1].Name != "load_abcli_skill" {
+		if len(tools.Tools) != 5 || tools.Tools[1].Name != "load_abcli_skill" {
 			t.Fatalf("unexpected tool catalog: %+v", tools.Tools)
 		}
 		return tools.Tools[1].Description

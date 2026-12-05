@@ -166,7 +166,7 @@ func TestAPIReferenceRoutes(t *testing.T) {
 	}{
 		{"/api/", "text/html", "angelbase API", "", http.StatusOK},
 		{"/api", "", "", "/api/", http.StatusMovedPermanently},
-		{"/api/openapi.json", "application/json", `"x-cli":"services deploy"`, "", http.StatusOK},
+		{"/api/openapi.json", "application/json", `"operationId":"requestDeploy"`, "", http.StatusOK},
 		{"/api/health", "application/json", "API is healthy.", "", http.StatusOK},
 		{"/api/collections/unknown/records", "application/json", `"status":404`, "", http.StatusNotFound},
 		{"/api/unknown", "application/json", `"status":404`, "", http.StatusNotFound},

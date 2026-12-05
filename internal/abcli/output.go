@@ -1,7 +1,6 @@
 package abcli
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,61 +37,11 @@ func checkFormat(format string) error {
 	return nil
 }
 
-// accept is the Accept header that asks the API for a format. human renders JSON.
-func accept(format string) string {
-	switch format {
-	case FormatYAML:
-		return apiformat.YAML.MediaType()
-	case FormatTOON:
-		return apiformat.TOON.MediaType()
-	default:
-		return apiformat.JSON.MediaType()
-	}
-}
-
-// Render writes a command's result in the format. width is the terminal width for human
-// tables; 0 uses a default.
-func Render(w io.Writer, result Result, format string, width int) error {
-	defer result.Body.Close()
-	isJSON := false
-	if f, ok := apiformat.FromMediaType(result.ContentType); ok && f == apiformat.JSON {
-		isJSON = true
-	}
-	if !isJSON || (format != FormatHuman && format != FormatJSON) {
-		_, err := io.Copy(w, result.Body)
-		return err
-	}
-	raw, err := io.ReadAll(io.LimitReader(result.Body, maxInput+1))
-	if err != nil {
-		return err
-	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		if format == FormatHuman {
-			_, err = fmt.Fprintln(w, "Done.")
-		}
-		return err
-	}
-	if format == FormatJSON {
-		var out bytes.Buffer
-		if json.Indent(&out, raw, "", "  ") != nil {
-			_, err = w.Write(raw)
-			return err
-		}
-		out.WriteByte('\n')
-		_, err = w.Write(out.Bytes())
-		return err
-	}
-	value, err := apiformat.DecodeOrdered(raw)
-	if err != nil {
-		_, err = w.Write(raw)
-		return err
-	}
-	if width <= 0 {
-		width = 120
-	}
-	h := human{w: w, width: width, display: result.Display}
-	h.document(value)
-	return h.err
+// display is how human output presents records: the table columns in order, and the
+// relations to show by a field of the related record.
+type display struct {
+	Columns []string
+	Expand  map[string]string
 }
 
 // terminalWidth is the width of the terminal on stdout, or 0 when it isn't one.
