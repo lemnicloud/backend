@@ -643,3 +643,17 @@ func TestWebhookPinSurvivesEnvAndUnmetEnvRejects(t *testing.T) {
 		t.Fatalf("unmet env: %d %v", status, out)
 	}
 }
+
+// The hosted MCP server calls the API on loopback and forwards its caller's origin, so a
+// webhook created through it shows the public URL, not http://127.0.0.1.
+func TestPublicOriginFollowsForwardedHost(t *testing.T) {
+	r := httptest.NewRequest("POST", "http://127.0.0.1:3000/api/services/x/webhooks", nil)
+	if scheme, host := publicOrigin(r); scheme != "http" || host != "127.0.0.1:3000" {
+		t.Fatalf("plain loopback: %s %s", scheme, host)
+	}
+	r.Header.Set("X-Forwarded-Proto", "https")
+	r.Header.Set("X-Forwarded-Host", "angelbase.ai.id")
+	if scheme, host := publicOrigin(r); scheme != "https" || host != "angelbase.ai.id" {
+		t.Fatalf("forwarded: %s %s", scheme, host)
+	}
+}

@@ -28,6 +28,16 @@ type Client struct {
 	namespace string
 	selection string
 	http      *http.Client
+	// forwardedProto and forwardedHost are the public origin a hosted caller was reached at,
+	// sent so the API can show public URLs (such as a webhook's) instead of the loopback one.
+	forwardedProto string
+	forwardedHost  string
+}
+
+// WithForwardedOrigin makes requests carry X-Forwarded-Proto and X-Forwarded-Host.
+func (c *Client) WithForwardedOrigin(scheme, host string) *Client {
+	c.forwardedProto, c.forwardedHost = scheme, host
+	return c
 }
 
 // NewClient makes an API client. namespace is a namespace ID the caller already knows, such
@@ -68,6 +78,10 @@ func (c *Client) request(ctx context.Context, method, path, contentType, accept 
 		return nil, errors.New("could not prepare the API request")
 	}
 	req.Header.Set("Authorization", "Bearer "+c.key)
+	if c.forwardedHost != "" {
+		req.Header.Set("X-Forwarded-Host", c.forwardedHost)
+		req.Header.Set("X-Forwarded-Proto", c.forwardedProto)
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}

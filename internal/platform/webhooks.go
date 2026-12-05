@@ -98,15 +98,26 @@ func pathWebhook(e *core.RequestEvent, svc *core.Record) (*core.Record, error) {
 	return hook, nil
 }
 
-// webhookURL is where a Git host sends deliveries: this API's own origin, as the console reached it.
+// webhookURL is where a Git host sends deliveries: this API's own origin, as the caller reached it.
 func webhookURL(e *core.RequestEvent, id string) string {
+	scheme, host := publicOrigin(e.Request)
+	return scheme + "://" + host + "/api/webhooks/" + id
+}
+
+// publicOrigin is the scheme and host a request was sent to, before any proxy: the hosted MCP
+// server's loopback calls forward its caller's. It only shapes URLs shown back to the caller.
+func publicOrigin(r *http.Request) (string, string) {
 	scheme := "https"
-	if proto := e.Request.Header.Get("X-Forwarded-Proto"); proto != "" {
+	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
 		scheme = strings.ToLower(strings.TrimSpace(strings.Split(proto, ",")[0]))
-	} else if e.Request.TLS == nil {
+	} else if r.TLS == nil {
 		scheme = "http"
 	}
-	return scheme + "://" + e.Request.Host + "/api/webhooks/" + id
+	host := r.Host
+	if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); forwarded != "" {
+		host = forwarded
+	}
+	return scheme, host
 }
 
 // webhookView is a webhook as the API shows it: never its secret.

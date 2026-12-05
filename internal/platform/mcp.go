@@ -72,6 +72,7 @@ func (p *Platform) bindMCP(se *core.ServeEvent) {
 		if err != nil {
 			return e.InternalServerError("Could not prepare the local angelbase API client.", nil)
 		}
+		client.WithForwardedOrigin(publicOrigin(e.Request))
 		ctx := context.WithValue(e.Request.Context(), mcpClientContext{}, client)
 		handler.ServeHTTP(e.Response, e.Request.WithContext(ctx))
 		return nil
