@@ -15,7 +15,7 @@ key reaches several namespaces. Look up any command you haven't used yet with
 If you just created or deployed the service, finish `service-deploy` first so
 the current release is running, then come back here.
 
-If `load_skill` lists a `use-runtime-<name>` skill for this service's runtime
+If `load_abcli_skill` lists a `use-runtime-<name>` skill for this service's runtime
 (the runtime slug from `platform runtimes` or `services get`), load it and
 follow it for runtime-specific setup and operations. That skill is the place
 for first-setup sequences and field values that apply only to one runtime.

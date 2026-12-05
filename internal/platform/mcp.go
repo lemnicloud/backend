@@ -89,7 +89,7 @@ func (p *Platform) newMCPServer() *mcp.Server {
 			{Source: p.oauthIssuer + "/favicon.svg", MIMEType: "image/svg+xml", Sizes: []string{"any"}},
 		},
 	}, &mcp.ServerOptions{
-		Instructions: `When a task matches a skill listed in load_skill, load that skill first and follow it. If load_skill lists a use-runtime-<name> skill for the runtime you are using, load it as well. A skill already loaded in this conversation stays valid: reuse it instead of loading it again, even when another skill refers to it. Use discover_abcli_commands before executing an unfamiliar command. Pass an intent, a resource name, or an exact command name as query. An empty query lists resources. If a search result gives start_args, replace placeholders and use the indicated read tool directly for its defaults. Otherwise look up the exact command name for syntax, then follow the tool and access level in the result. Pass one string per argument, without the abcli executable. If the API key reaches several namespaces, add "--namespace" and a namespace slug or ID; "namespaces list" shows them. Replace example IDs and placeholders with values from the current namespace. Structured command output defaults to TOON. Add "--format", "json" for JSON, or choose "yaml" or "human".`,
+		Instructions: `When a task matches a skill listed in load_abcli_skill, load that skill first and follow it. If load_abcli_skill lists a use-runtime-<name> skill for the runtime you are using, load it as well. A skill already loaded in this conversation stays valid: reuse it instead of loading it again, even when another skill refers to it. Use discover_abcli_commands before executing an unfamiliar command. Pass an intent, a resource name, or an exact command name as query. An empty query lists resources. If a search result gives start_args, replace placeholders and use the indicated read tool directly for its defaults. Otherwise look up the exact command name for syntax, then follow the tool and access level in the result. Pass one string per argument, without the abcli executable. If the API key reaches several namespaces, add "--namespace" and a namespace slug or ID; "namespaces list" shows them. Replace example IDs and placeholders with values from the current namespace. Structured command output defaults to TOON. Add "--format", "json" for JSON, or choose "yaml" or "human".`,
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "discover_abcli_commands",
@@ -170,7 +170,7 @@ func (p *Platform) newMCPServer() *mcp.Server {
 
 }
 
-// addSkillTool registers load_skill. Its description lists every skill with its description,
+// addSkillTool registers load_abcli_skill. Its description lists every skill with its description,
 // so an agent sees which skills exist without another call. Built-in skills ship in the
 // binary; runtime skills come from a non-empty runtimes.skill field as use-runtime-<name>.
 func (p *Platform) addSkillTool(server *mcp.Server) error {
@@ -195,7 +195,7 @@ func (p *Platform) addSkillTool(server *mcp.Server) error {
 		return err
 	}
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "load_skill",
+		Name:        "load_abcli_skill",
 		Description: description.String(),
 		InputSchema: json.RawMessage(schema),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: new(false)},

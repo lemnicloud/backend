@@ -1,4 +1,4 @@
-// Package skills holds the agent skills hosted MCP serves through load_skill. Each skill is a
+// Package skills holds the agent skills hosted MCP serves through load_abcli_skill. Each skill is a
 // directory with a SKILL.md in the Agent Skills format: front matter with a name and a
 // description, then Markdown instructions. They ship in the backend binary, so they change in
 // the same commit as the API they describe.

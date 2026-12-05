@@ -106,21 +106,21 @@ func TestHostedMCP(t *testing.T) {
 	const discoveryTool = "discover_abcli_commands"
 	const readTool = "run_abcli_ro_command"
 	const writeTool = "run_abcli_command"
-	const skillTool = "load_skill"
+	const skillTool = "load_abcli_skill"
 	if len(tools.Tools) != 4 || tools.Tools[0].Name != discoveryTool || !tools.Tools[0].Annotations.ReadOnlyHint ||
 		tools.Tools[1].Name != skillTool || !tools.Tools[1].Annotations.ReadOnlyHint ||
 		tools.Tools[2].Name != writeTool || tools.Tools[2].Annotations.ReadOnlyHint ||
 		tools.Tools[3].Name != readTool || !tools.Tools[3].Annotations.ReadOnlyHint {
 		t.Fatalf("unexpected tool catalog: %+v", tools.Tools)
 	}
-	// load_skill lists every skill with its description, so agents need no listing call.
+	// load_abcli_skill lists every skill with its description, so agents need no listing call.
 	allSkills, err := skills.All()
 	if err != nil || len(allSkills) < 2 {
 		t.Fatalf("skills: %v", err)
 	}
 	for _, skill := range allSkills {
 		if !strings.Contains(tools.Tools[1].Description, "- "+skill.Name+": "+skill.Description) {
-			t.Fatalf("load_skill description omits %s: %s", skill.Name, tools.Tools[1].Description)
+			t.Fatalf("load_abcli_skill description omits %s: %s", skill.Name, tools.Tools[1].Description)
 		}
 	}
 	invoke := func(connection *mcp.ClientSession, tool string, arguments map[string]any, wantError bool) string {
@@ -147,11 +147,11 @@ func TestHostedMCP(t *testing.T) {
 		}
 	}
 	if text := invoke(reader, skillTool, map[string]any{"name": "service-deploy"}, false); !strings.Contains(text, "# Deploy a service") {
-		t.Fatalf("load_skill returned %q", text)
+		t.Fatalf("load_abcli_skill returned %q", text)
 	}
 	// Any credential may read skills, including another namespace's key.
 	if text := invoke(outsider, skillTool, map[string]any{"name": "service-source-edit"}, false); !strings.HasPrefix(text, "---\nname: service-source-edit\n") {
-		t.Fatalf("load_skill returned %q", text)
+		t.Fatalf("load_abcli_skill returned %q", text)
 	}
 	invoke(reader, skillTool, map[string]any{"name": "missing"}, true)
 	invoke(reader, discoveryTool, map[string]any{}, true)
@@ -480,7 +480,7 @@ func TestHostedMCPRuntimeSkills(t *testing.T) {
 	invoke := func(name string, wantError bool) string {
 		t.Helper()
 		result, err := connection.CallTool(ctx, &mcp.CallToolParams{
-			Name: "load_skill", Arguments: map[string]any{"name": name},
+			Name: "load_abcli_skill", Arguments: map[string]any{"name": name},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -500,7 +500,7 @@ func TestHostedMCPRuntimeSkills(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(tools.Tools) != 4 || tools.Tools[1].Name != "load_skill" {
+		if len(tools.Tools) != 4 || tools.Tools[1].Name != "load_abcli_skill" {
 			t.Fatalf("unexpected tool catalog: %+v", tools.Tools)
 		}
 		return tools.Tools[1].Description
@@ -513,26 +513,26 @@ func TestHostedMCPRuntimeSkills(t *testing.T) {
 	}
 	for _, skill := range allSkills {
 		if !strings.Contains(description, "- "+skill.Name+": "+skill.Description) {
-			t.Fatalf("load_skill description omits static skill %s: %s", skill.Name, description)
+			t.Fatalf("load_abcli_skill description omits static skill %s: %s", skill.Name, description)
 		}
 	}
 	if !strings.Contains(description, "- use-runtime-php-8: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
-		t.Fatalf("load_skill description omits use-runtime-php-8: %s", description)
+		t.Fatalf("load_abcli_skill description omits use-runtime-php-8: %s", description)
 	}
 	if !strings.Contains(description, "- use-runtime-legacy-app: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
-		t.Fatalf("load_skill description omits disabled runtime skill: %s", description)
+		t.Fatalf("load_abcli_skill description omits disabled runtime skill: %s", description)
 	}
 	for _, name := range []string{"use-runtime-none", "use-runtime-empty-skill"} {
 		if strings.Contains(description, name) {
-			t.Fatalf("load_skill listed empty skill %s: %s", name, description)
+			t.Fatalf("load_abcli_skill listed empty skill %s: %s", name, description)
 		}
 	}
 
 	if text := invoke("use-runtime-php-8", false); !strings.HasPrefix(text, "---\nname: use-runtime-php-8\n") || !strings.Contains(text, "# Use this runtime") {
-		t.Fatalf("load_skill returned %q", text)
+		t.Fatalf("load_abcli_skill returned %q", text)
 	}
 	if text := invoke("service-deploy", false); !strings.Contains(text, "# Deploy a service") {
-		t.Fatalf("static load_skill returned %q", text)
+		t.Fatalf("static load_abcli_skill returned %q", text)
 	}
 	if text := invoke("use-runtime-legacy-app", false); !strings.Contains(text, "# Legacy runtime") {
 		t.Fatalf("disabled runtime skill returned %q", text)
@@ -550,7 +550,7 @@ func TestHostedMCPRuntimeSkills(t *testing.T) {
 	})
 	description = listed()
 	if !strings.Contains(description, "- use-runtime-node-22: Follow this runtime's first-setup operations after deploy. Use when creating or operating a service on this runtime.") {
-		t.Fatalf("load_skill did not pick up a newly added runtime skill: %s", description)
+		t.Fatalf("load_abcli_skill did not pick up a newly added runtime skill: %s", description)
 	}
 	if text := invoke("use-runtime-node-22", false); !strings.Contains(text, "# Node runtime") {
 		t.Fatalf("new runtime skill returned %q", text)
