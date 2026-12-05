@@ -118,9 +118,7 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	mr.RPC = r.GetString("rpc") != ""
 	mr.Shell = strings.TrimSpace(r.GetString("shell")) != ""
 	mr.EnvReference = r.GetString("env_reference")
-	if r.GetBool("application") {
-		mr.RequiredMountPath = strings.TrimSpace(r.GetString("required_mount_path"))
-	}
+	mr.RequiredMountPath = strings.TrimSpace(r.GetString("required_mount_path"))
 	if strings.TrimSpace(r.GetString("skill")) != "" {
 		mr.Skill = skills.RuntimeSkillName(r.GetString("name"))
 	}

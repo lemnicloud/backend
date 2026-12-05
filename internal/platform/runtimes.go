@@ -195,9 +195,6 @@ func validateRuntime(app core.App, r *core.Record) error {
 		r.Set("client_ip_header", name)
 	}
 	if raw := strings.TrimSpace(r.GetString("required_mount_path")); raw != "" {
-		if !r.GetBool("application") {
-			return validation.Errors{"required_mount_path": validation.NewError("validation_invalid", "Only an application can require a mount path.")}
-		}
 		cleaned, msg := cleanMountPath(raw)
 		if msg != "" {
 			return validation.Errors{"required_mount_path": validation.NewError("validation_invalid", "Must be a path under /srv, for example data.")}

@@ -211,7 +211,7 @@ func validateVolume(app core.App, v *core.Record) error {
 		return validation.Errors{"mount_path": validation.NewError("validation_mount_path", msg)}
 	}
 	if required := requiredMountPath(app, svc); required != "" && mountPath != required {
-		return validation.Errors{"mount_path": validation.NewError("validation_mount_path", "This application mounts its volume at /srv/"+required+".")}
+		return validation.Errors{"mount_path": validation.NewError("validation_mount_path", "This service's runtime mounts its volume at /srv/"+required+".")}
 	}
 	v.Set("mount_path", mountPath)
 
@@ -241,11 +241,12 @@ func validateVolume(app core.App, v *core.Record) error {
 	return nil
 }
 
-// requiredMountPath is the directory an application's volume has to use, relative to /srv.
+// requiredMountPath is the directory a service's volume has to use, relative to /srv, when its
+// runtime requires one: an application's data directory, or workerd's .wrangler state.
 // Empty means the service can mount a volume anywhere under /srv.
 func requiredMountPath(app core.App, svc *core.Record) string {
 	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
-	if err != nil || !rt.GetBool("application") {
+	if err != nil {
 		return ""
 	}
 	raw := strings.TrimSpace(rt.GetString("required_mount_path"))

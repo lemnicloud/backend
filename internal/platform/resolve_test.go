@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
 func TestResolveFindsRecordsByName(t *testing.T) {
@@ -90,3 +92,38 @@ func TestPatchEnvChangesOnlyNamedVariables(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// Any runtime can require a mount path, such as workerd's .wrangler state, not only an
+// application. A volume for its services must use that path.
+func TestCodeRuntimeRequiresMountPath(t *testing.T) {
+	app := newApp(t)
+	svc, _, runner := deployFixture(t, app, 1)
+	runner.Set("last_heartbeat", types.NowDateTime())
+	if err := app.Save(runner); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	ns.Set("credits", 1000)
+	if err := app.UnsafeWithoutHooks().Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Set("required_mount_path", "/srv/.wrangler/")
+	if err := app.Save(rt); err != nil {
+		t.Fatalf("a code runtime couldn't require a mount path: %v", err)
+	}
+	if rt.GetString("required_mount_path") != ".wrangler" {
+		t.Fatalf("mount path not cleaned: %q", rt.GetString("required_mount_path"))
+	}
+	if got := requiredMountPath(app, svc); got != ".wrangler" {
+		t.Fatalf("requiredMountPath = %q", got)
+	}
+	tier, _ := app.FindRecordById("tiers", svc.GetString("tier"))
+	_, err = create(t, app, "volumes", map[string]any{"namespace": svc.GetString("namespace"), "name": "state", "pool": tierPool(app, tier), "runner": runner.Id, "size_mb": 64, "service": svc.Id, "mount_path": "data"})
+	if err == nil || !strings.Contains(err.Error(), "/srv/.wrangler") {
+		t.Fatalf("a volume at another path was accepted: %v", err)
+	}
+}
