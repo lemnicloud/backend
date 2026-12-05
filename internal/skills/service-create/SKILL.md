@@ -1,6 +1,6 @@
 ---
 name: service-create
-description: Create an Angelbase service, or change an existing one's settings, from a Git repository, the Code editor, or a ready-made application runtime. Covers choosing the runtime and the smallest suitable tier, repository credentials, and environment variables. Use when asked to create, set up, or launch a new service, or to change a service's tier, repository, start command, port, or environment variables. Deploy it afterwards with the service-deploy skill.
+description: Use when creating a service or changing its runtime, tier, repo, start command, port, or env vars.
 ---
 
 # Create or change a service

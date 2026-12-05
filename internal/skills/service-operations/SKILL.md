@@ -1,6 +1,6 @@
 ---
 name: service-operations
-description: Run a service's management operations, including post-creation setup after deploying a ready-made application. Covers listing operations, inspecting availability, reading forms and tables, invoking actions, generating one-time passwords, and following a run to completion. Use when asked to set up a newly created application, walk first-time setup from post_install_operations, manage the service from Actions, or run any service operation.
+description: Use when running service operations, including first setup of a ready-made app.
 ---
 
 # Service operations

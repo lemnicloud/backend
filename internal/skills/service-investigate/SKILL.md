@@ -1,6 +1,6 @@
 ---
 name: service-investigate
-description: Investigate an Angelbase service that is slow, unhealthy, crashing, returning HTTP errors, or regressed after a deployment. Use when asked to diagnose a running or sleeping service, look at app or HTTP logs, or understand CPU and memory; start with one read-only observation and drill down only when needed.
+description: Use when a service is slow, crashing, unhealthy, or returning errors.
 ---
 
 # Investigate a service

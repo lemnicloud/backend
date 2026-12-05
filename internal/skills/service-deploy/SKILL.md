@@ -1,6 +1,6 @@
 ---
 name: service-deploy
-description: Deploy an existing Angelbase service, follow the deployment until it succeeds or fails, and check that a web service answers at its URL, or find the cause of a failure in its release and build log. Use when asked to deploy, redeploy, roll out, or ship a service, to deploy saved changes, or to find out why a deployment failed. To create a service or change its settings first, use service-create.
+description: Use when deploying a service or finding why a deploy failed.
 ---
 
 # Deploy a service

@@ -178,18 +178,16 @@ func (p *Platform) addSkillTool(server *mcp.Server) error {
 	if err != nil {
 		return err
 	}
-	names := make([]string, 0, len(all))
 	var description strings.Builder
-	description.WriteString("Load an Angelbase skill: step-by-step instructions for a task, with the commands to run and the mistakes to avoid. When the user's request matches a skill below, load it before starting and follow it.\n\nSkills:")
+	description.WriteString("Load the skill matching a task before starting it. Also load use-runtime-<name> for the service's runtime.\n\nSkills:")
 	for _, skill := range all {
-		names = append(names, skill.Name)
 		description.WriteString("\n- " + skill.Name + ": " + skill.Description)
 	}
 	schema, err := json.Marshal(map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			// No enum: a client that cached this tool's schema can still load skills added later.
-			"name": map[string]any{"type": "string", "description": "The skill to load, one of: " + strings.Join(names, ", ") + "."},
+			"name": map[string]any{"type": "string", "description": "A skill name listed above."},
 		},
 		"required": []string{"name"},
 	})

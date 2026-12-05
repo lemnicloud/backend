@@ -1,6 +1,6 @@
 ---
 name: service-source-edit
-description: Read, search, and edit the source of an Angelbase Code editor service with exact replacements, then deploy the change. Use when asked to view, fix, change, or refactor the code of a service that has no Git repository, one whose source lives in the Angelbase editor.
+description: Use when viewing or editing a Code editor service's source (no Git repo).
 ---
 
 # Edit a Code editor service's source
