@@ -47,13 +47,13 @@ func TestRenderSizesShowsADifferentS3Price(t *testing.T) {
 
 func TestRenderRuntimes(t *testing.T) {
 	html, err := RenderRuntimes([]Model{
-		{Runtimes: []ModelRuntime{{ID: "bun", Name: "Bun", Description: "<fast>", Icon: "/api/files/x/bun.png"}, {ID: "pg", Name: "PostgreSQL", Application: true}}},
+		{Runtimes: []ModelRuntime{{ID: "bun", Slug: "bun", Name: "Bun", Description: "<fast>", Icon: "/api/files/x/bun.png"}, {ID: "pg", Slug: "postgresql", Name: "PostgreSQL", Application: true}}},
 		{Runtimes: []ModelRuntime{{ID: "bun", Name: "Bun"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`id="runtimes"`, ">Runtimes</h3>", ">Apps</h3>", `src="/api/files/x/bun.png"`, "&lt;fast&gt;", ">P</span>"} {
+	for _, want := range []string{`id="runtimes"`, ">Runtimes</h3>", ">Apps</h3>", `src="/api/files/x/bun.png"`, "&lt;fast&gt;", ">P</span>", `href="/docs/runtimes/bun/"`, `href="/docs/applications/postgresql/"`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("missing %q in %s", want, html)
 		}
