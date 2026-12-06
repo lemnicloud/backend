@@ -124,8 +124,8 @@ func init() {
 	addCommand(&command{
 		Noun: "service", Verb: "deploy", Short: "Deploy a service and follow it until it finishes", Level: LevelWrite,
 		Long: "Deploy a service: check out its repository, build, and roll its cells. abcli follows the deployment until it " +
-			"succeeds or fails; Ctrl-C stops following, not the deployment. Under MCP it follows for up to 40 seconds and returns " +
-			"the deployment as it stands; follow it further with abcli deployment show --wait.",
+			"succeeds or fails; Ctrl-C stops following, not the deployment. Under MCP it follows for up to 40 seconds; if the " +
+			"deployment is still going, it returns finished false and next, the arguments that keep following it.",
 		Args: []arg{serviceArg},
 		Flags: []flag{
 			{Name: "ref", Kind: kindString, Help: "Deploy this branch, tag, or commit instead of the configured ref."},
@@ -914,11 +914,7 @@ func (x *ctx) followDeployment(service, id string) error {
 		return x.print(final, view{})
 	}
 	if !finished {
-		x.note("Still running. Follow it with abcli deployment show %s %s --wait", service, id)
-		var d map[string]any
-		_ = json.Unmarshal(final, &d)
-		d["next"] = "abcli deployment show " + service + " " + id + " --wait"
-		return x.printValue(d, view{})
+		return x.stillRunning("deployment", final, "succeeded or failed", []string{"deployment", "show", service, id, "--wait"}, nil)
 	}
 	var d struct{ Status string }
 	_ = json.Unmarshal(final, &d)

@@ -3,8 +3,11 @@ package abcli
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"angelcloud/backend/internal/apiformat"
 )
@@ -134,5 +137,45 @@ func TestBoundFields(t *testing.T) {
 	}
 	if b := boundFields(&ops, "", "user.delete"); len(b) != 0 {
 		t.Fatalf("%v", b)
+	}
+}
+
+// Work that outlives the hosted wait says so and returns the exact arguments that keep following it.
+func TestStillRunningGivesNext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/resolve"):
+			_, _ = w.Write([]byte(`{"id":"dep1","service":"svc1"}`))
+		case r.URL.Path == "/api/collections/deployments/records/dep1":
+			_, _ = w.Write([]byte(`{"id":"dep1","status":"rolling_out","events":[{"at":"t","message":"Starting new cells"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := pollInterval
+	pollInterval = 10 * time.Millisecond
+	defer func() { pollInterval = old }()
+	client, err := NewClient(strings.Replace(srv.URL, "127.0.0.1", "localhost", 1), "key", "ns0000000000001", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Run(context.Background(), []string{"deployment", "show", "web", "--wait", "--format", "json"}, client, Options{Level: LevelRead, MaxWait: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Finished   *bool
+		Status     string
+		Message    string
+		Next       []string
+		Deployment struct{ ID string }
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got.Finished == nil || *got.Finished || got.Status != "rolling_out" || strings.Join(got.Next, " ") != "deployment show web dep1 --wait" ||
+		got.Deployment.ID != "dep1" || !strings.Contains(got.Message, "succeeded or failed") {
+		t.Fatalf("%s", out)
 	}
 }

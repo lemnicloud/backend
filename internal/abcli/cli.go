@@ -481,6 +481,39 @@ func (x *ctx) follow(fetch func() ([]byte, error), done func([]byte) bool, repor
 	}
 }
 
+// stillRunning prints work that outlived maxWait: that it isn't finished, why that's fine, and the
+// exact arguments that keep following it. kind names the record, such as deployment or run;
+// generated holds passwords abcli made for the request, which can't be shown later.
+func (x *ctx) stillRunning(kind string, record []byte, ends string, next []string, generated map[string]string) error {
+	var r struct{ Status string }
+	_ = json.Unmarshal(record, &r)
+	x.note("Still %s. Follow it with abcli %s", r.Status, strings.Join(next, " "))
+	var out bytes.Buffer
+	field := func(key string, value any) {
+		raw, _ := json.Marshal(value)
+		if out.Len() == 0 {
+			out.WriteByte('{')
+		} else {
+			out.WriteByte(',')
+		}
+		k, _ := json.Marshal(key)
+		out.Write(k)
+		out.WriteByte(':')
+		out.Write(raw)
+	}
+	field("finished", false)
+	field("status", r.Status)
+	field("message", fmt.Sprintf("Still %s after %d seconds, and it keeps going on its own. Run next to keep waiting, "+
+		"again each time it returns, until the status is %s.", r.Status, int(x.maxWait.Seconds()), ends))
+	field("next", next)
+	if len(generated) != 0 {
+		field("generated", generated)
+	}
+	field(kind, json.RawMessage(record))
+	out.WriteByte('}')
+	return x.print(out.Bytes(), view{})
+}
+
 // pollInterval is how often follow reads the work. Tests shorten it.
 var pollInterval = 2 * time.Second
 

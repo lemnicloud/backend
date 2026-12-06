@@ -29,9 +29,11 @@ asleep; its first request wakes the new release. Don't change its cells.
 ```
 
 Add `--ref <branch, tag, or commit>` to deploy something other than the
-configured ref. Through MCP the command returns after about 40 seconds with the
-state so far. The deployment keeps going: run `deployment show <service> --wait`
-to keep following it, as often as needed.
+configured ref. Through MCP the command waits about 40 seconds. If the
+deployment is still going, it returns `finished: false`, the current `status`,
+and `next`: the arguments of `deployment show <service> <id> --wait`. Run
+`next`, again each time it returns unfinished, until the status is
+`succeeded` or `failed`. The deployment keeps going meanwhile.
 
 - A change to a running service's variables or tier already starts a
   deployment. Follow it instead of starting another.

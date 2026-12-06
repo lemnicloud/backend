@@ -703,12 +703,7 @@ func (x *ctx) followRun(service, id string, generated map[string]string) error {
 		return err
 	}
 	if !finished {
-		var r map[string]any
-		_ = json.Unmarshal(final, &r)
-		r["next"] = "abcli action result <service> " + id + " --wait"
-		x.note("Still running. Follow it with abcli action result <service> %s --wait", id)
-		raw, _ := json.Marshal(r)
-		return x.printRun(raw, generated)
+		return x.stillRunning("run", final, "succeeded, failed, or unknown", []string{"action", "result", x.arg(0), id, "--wait"}, generated)
 	}
 	if err := x.printRun(final, generated); err != nil {
 		return err

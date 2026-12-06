@@ -91,8 +91,11 @@ user, also list the defaults you're keeping, so they can change them.
 ```
 
 The run ends `succeeded`, `failed`, or `unknown`. Through MCP the command
-returns after about 40 seconds with the run so far. Run
-`action result <service> <run> --wait` to keep following it. `unknown` means
+waits about 40 seconds. If the run is still going, such as a long install, it
+returns `finished: false` and `next`: the arguments of
+`action result <service> <run> --wait`. Run `next`, again each time it returns
+unfinished, until the run ends. Passwords abcli generated for the run are in
+`generated` right away; show them then, since they aren't shown again. `unknown` means
 the outcome isn't confirmed: check the app, through its tables or the app
 itself, before retrying.
 
