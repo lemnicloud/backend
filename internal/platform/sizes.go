@@ -39,7 +39,7 @@ type sizeGroup struct {
 type sizeRegion struct {
 	Name, DisplayName string
 	// Country is the region's ISO 3166-1 alpha-2 code, uppercase, for its flag at
-	// /app/flags/<code>.svg (the console's copy of country-flag-icons), or "".
+	// /app/assets/flags/<code>.svg (the console's copy of country-flag-icons), or "".
 	Country string
 }
 
@@ -127,7 +127,7 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	// With several regions, a switch between them; the frontend shows the chosen region's groups.
 	`{{if .Regions}}<div class="sizes-regions mt-10 inline-flex flex-wrap border bg-card p-0.5" role="radiogroup" aria-label="Region">` +
 	`{{range $i, $r := .Regions}}<button type="button" role="radio" class="sizes-region inline-flex h-8 items-center gap-2 px-3 text-sm" data-region="{{.Name}}" aria-checked="{{if eq $i 0}}true{{else}}false{{end}}" tabindex="{{if eq $i 0}}0{{else}}-1{{end}}">` +
-	`{{if .Country}}<img class="sizes-flag" src="/app/flags/{{.Country}}.svg" alt="" width="21" height="14">{{end}}{{.DisplayName}}</button>{{end}}</div>{{end}}` +
+	`{{if .Country}}<img class="sizes-flag" src="/app/assets/flags/{{.Country}}.svg" alt="" width="21" height="14">{{end}}{{.DisplayName}}</button>{{end}}</div>{{end}}` +
 	`<div class="sizes-scroll {{if .Regions}}mt-4{{else}}mt-10{{end}} overflow-x-auto"><table class="sizes-table w-full border-collapse text-sm">` +
 	`<caption class="sr-only">Cell sizes and prices. Monthly prices assume 720 hours.</caption>` +
 	`<thead><tr><th scope="col">Name</th><th scope="col">vCPU</th><th scope="col">Memory</th><th scope="col">Disk read/write</th><th scope="col">Network out/in</th><th scope="col">$/hour</th><th scope="col">$/month</th></tr></thead>` +
