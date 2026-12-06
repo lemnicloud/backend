@@ -452,7 +452,9 @@ paths:
       operationId: createNetwork
       x-access-level: write
       summary: Create a network
-      description: Creates a private network. Attach a service by updating its `network` field.
+      description: >-
+        Creates a private network in a region. Only services in that region can join it;
+        attach one by updating its `network` field. The region can't change later.
       tags: [networks]
       requestBody:
         required: true
@@ -461,12 +463,13 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [namespace, name, ip_range]
+              required: [namespace, name, ip_range, region]
               properties:
                 namespace: { type: string, description: The key's namespace ID. }
                 name: { type: string, description: DNS label within the namespace. }
                 ip_range: { type: string, description: IPv4 CIDR range. }
-            example: { namespace: ns0000000000001, name: backend, ip_range: 10.51.0.0/24 }
+                region: { type: string, description: "Region ID, from GET /api/platform/regions." }
+            example: { namespace: ns0000000000001, name: backend, ip_range: 10.51.0.0/24, region: rg0000000000001 }
       responses:
         "200": &record
           description: Saved record.
@@ -1003,10 +1006,28 @@ paths:
       operationId: listModels
       x-access-level: read
       summary: List deployable models
-      description: Lists tier groups, tiers, and runtimes available for new services and volumes.
+      description: >-
+        Lists tier groups, tiers, and runtimes available for new services and volumes, in
+        region order. Each group carries its region (id, name, display_name, country,
+        services_domain); tier and group names are unique only within a region.
       tags: [Platform]
       responses:
         "200": &json { $ref: '#/components/responses/Json' }
+        "401": *unauthorized
+        "403": *forbidden
+  /api/platform/regions:
+    get:
+      operationId: listRegions
+      x-access-level: read
+      summary: List regions
+      description: >-
+        Lists the enabled regions that have tiers on offer, in display order: each region's
+        id, name, display_name, country (ISO 3166-1 alpha-2), services_domain, s3_domain,
+        and whether On-demand services can sleep and wake there (ondemand_available). A
+        service runs in its tier's region; a network belongs to one region.
+      tags: [Platform]
+      responses:
+        "200": *json
         "401": *unauthorized
         "403": *forbidden
   /api/platform/runtimes:

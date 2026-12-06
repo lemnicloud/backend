@@ -140,8 +140,8 @@ func (p *Platform) sleepIdleService(id, allocation string) (bool, error) {
 		if allocation == "" || strings.Join(ids, ",") != allocation {
 			return nil
 		}
-		// A single edge owns the v1 idle timer. Other edges may still have active streams.
-		edges, err := tx.CountRecords("edges", dbx.NewExp("length(token_hash)=64"))
+		// A single edge in the service's region owns the v1 idle timer. Other edges may still have active streams.
+		edges, err := tx.CountRecords("edges", dbx.NewExp("length(token_hash)=64"), dbx.HashExp{"region": serviceRegionID(tx, svc)})
 		if err != nil || edges != 1 {
 			return err
 		}

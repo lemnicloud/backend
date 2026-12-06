@@ -425,7 +425,7 @@ func certificateFingerprint(cert *x509.Certificate) string {
 
 // Readiness for an uploaded certificate only requires the edge to serve exactly
 // that leaf, plus the binding's marker. Trust and validity are the user's concern.
-func probeUploadedDomainHTTPS(ctx context.Context, d *core.Record) error {
+func probeUploadedDomainHTTPS(ctx context.Context, d *core.Record, edge string) error {
 	host := d.GetString("hostname")
 	config := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}
 	config.VerifyConnection = func(state tls.ConnectionState) error {
@@ -435,7 +435,7 @@ func probeUploadedDomainHTTPS(ctx context.Context, d *core.Record) error {
 		return nil
 	}
 	transport := &http.Transport{TLSClientConfig: config, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:443")
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", edge)
 	}}
 	return probeDomainHTTPSWithTransport(ctx, host, d.Id, transport)
 }

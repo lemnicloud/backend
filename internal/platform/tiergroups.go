@@ -88,10 +88,13 @@ func publicTier(app core.App, id string) bool {
 	return err == nil && tier.GetBool("enabled") && tier.GetBool("public")
 }
 
-// publicPool reports whether users may place volumes in the pool: it has an enabled
-// public tier.
+// publicPool reports whether users may place volumes in the pool: it's in an enabled region
+// and has an enabled public tier.
 func publicPool(app core.App, poolID string) bool {
 	if poolID == "" {
+		return false
+	}
+	if region := findRegion(app, poolRegionID(app, poolID)); region == nil || !region.GetBool("enabled") {
 		return false
 	}
 	tiers, err := app.FindAllRecords("tiers", dbx.HashExp{"enabled": true, "public": true})

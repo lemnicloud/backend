@@ -45,7 +45,14 @@ func (p *Platform) bindNetworks() {
 					return validation.Errors{f: validation.NewError("validation_immutable", "A network's name and IP range can't change. Create a new network instead.")}
 				}
 			}
+			// A network made before regions takes its first service's region, once.
+			if orig.GetString("region") != "" && orig.GetString("region") != r.GetString("region") {
+				return validation.Errors{"region": validation.NewError("validation_immutable", "A network's region can't change. Create a new network instead.")}
+			}
 			return e.Next()
+		}
+		if region := findRegion(e.App, r.GetString("region")); region == nil || !region.GetBool("enabled") {
+			return validation.Errors{"region": validation.NewError("validation_region", "Choose an available region.")}
 		}
 		if err := checkNetworkLimits(e.App, r); err != nil {
 			return err

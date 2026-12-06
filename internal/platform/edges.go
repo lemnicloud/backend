@@ -7,6 +7,7 @@ import (
 	"ganigeorgiev.com/pocketbase/dbx"
 	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"net"
 	"slices"
 	"strings"
 )
@@ -17,7 +18,7 @@ var (
 )
 
 var (
-	edgePlatformConfigKeys = []string{"services.domain", "storage.domain", "storage.direct_namespaces", "edge.acme_ca", onDemandIdleTimeoutKey, onDemandWakeTimeoutKey}
+	edgePlatformConfigKeys = []string{"storage.direct_namespaces", "edge.acme_ca", onDemandIdleTimeoutKey, onDemandWakeTimeoutKey}
 	edgeConfigFields       = map[string][]string{
 		"edges":          {"certificate_file", "private_key_file", "dns_provider", "dns_token_env", "acme_email", "token_hash", "trusted_proxy_cidrs", "client_ip_headers"},
 		"domains":        {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
@@ -26,10 +27,14 @@ var (
 		"cells":          {"service", "desired_state", "actual_state", "ip", "ready_at", "release"},
 		"namespaces":     {"slug", "logs_account_id"},
 		"volumes":        {"namespace", "name", "s3", "public", "status", "runner", "desired_state"},
-		"runners":        {"grpc_endpoint", "storage_instance", "storage_revision"},
 		"kproxy_assets":  {"scope", "path", "ciphertext"},
 		"service_routes": {"service", "namespace", "path", "target", "strip_path", "exact", "target_port"},
 		"runtimes":       {"client_ip_header"},
+		"regions":        {"services_domain", "s3_domain"},
+		"runner_pools":   {"region"},
+		"tiers":          {"group"},
+		"tier_groups":    {"pool"},
+		"runners":        {"grpc_endpoint", "storage_instance", "storage_revision", "pool"},
 	}
 )
 
@@ -41,6 +46,10 @@ func (p *Platform) bindEdges() {
 		}
 		if value := e.Record.GetString("dns_token_env"); value != "" && !envNameRe.MatchString(value) {
 			return validation.Errors{"dns_token_env": validation.NewError("validation_env", "Enter an environment variable name.")}
+		}
+		// Where the backend reaches the edge's HTTPS listener: an IP address or a hostname, no port.
+		if value := e.Record.GetString("private_address"); value != "" && net.ParseIP(value) == nil && !hostnameRe.MatchString(value) {
+			return validation.Errors{"private_address": validation.NewError("validation_address", "Enter an IP address or a hostname, without a port.")}
 		}
 		return e.Next()
 	})
@@ -85,7 +94,7 @@ func (p *Platform) bindEdges() {
 		}
 		return e.Next()
 	}
-	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs", "volumes", "service_routes", "kproxy_assets", "runtimes"}
+	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs", "volumes", "service_routes", "kproxy_assets", "runtimes", "regions", "runner_pools", "tiers", "tier_groups"}
 	p.app.OnRecordAfterCreateSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterDeleteSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterUpdateSuccess(collections...).BindFunc(updated)
@@ -96,7 +105,7 @@ func edgeRecordAffectsConfig(app core.App, r *core.Record) bool {
 	switch r.Collection().Name {
 	case "platform_config":
 		return edgePlatformConfigRecord(r) || edgePlatformConfigRecord(orig)
-	case "edges", "namespaces", "domains", "edge_configs", "service_routes":
+	case "edges", "namespaces", "domains", "edge_configs", "service_routes", "regions", "runner_pools", "tiers", "tier_groups":
 		return true
 	case "kproxy_assets":
 		// CertMagic also stores accounts, locks and challenge tokens here. Only the files
@@ -163,16 +172,10 @@ func fieldsChanged(r *core.Record, fields ...string) bool {
 	return false
 }
 
-// info gives the console what it needs to show service URLs.
+// info gives the console the platform's settings. Each region's domains and whether On-demand
+// works there are in /api/platform/regions.
 func (p *Platform) info(e *core.RequestEvent) error {
-	supported, err := trafficAvailability(e.App)
-	if err != nil {
-		return err
-	}
 	return e.JSON(200, map[string]any{
-		"ondemand_available":    supported["ondemand_wake"],
-		"services_domain":       configString(e.App, "services.domain"),
-		"storage_domain":        configString(e.App, "storage.domain"),
 		"namespace_creation":    isUser(e.Auth) && userMayCreateNamespaces(e.App, e.Auth),
 		"monitoring_url":        configString(e.App, "monitoring.public_url"),
 		"file_upload_chunk_mb":  fileUploadChunkMB(e.App),
@@ -180,11 +183,6 @@ func (p *Platform) info(e *core.RequestEvent) error {
 		// Billionths of a dollar per MB of file data an export archives. 0 is free.
 		"export_per_mb": ExportPrice(e.App),
 	})
-}
-
-// ServicesDomain is the global platform_config value services.domain, or "" when it is unset.
-func ServicesDomain(app core.App) string {
-	return configString(app, "services.domain")
 }
 
 func attachDefaultEdgeConfigs(app core.App, rec *core.Record) error {
@@ -209,7 +207,7 @@ func attachDefaultEdgeConfigs(app core.App, rec *core.Record) error {
 		if !nativeTrafficKind(cfg.GetString("kind")) {
 			continue
 		}
-		available, err := trafficAvailability(app)
+		available, err := trafficAvailability(app, serviceRegionID(app, rec))
 		if err != nil {
 			return err
 		}

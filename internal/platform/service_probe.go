@@ -41,15 +41,15 @@ type probeResult struct {
 	Error      string            `json:"error,omitempty"`
 }
 
-// probeClient sends every request to the edge on this host and never follows redirects.
-func probeClient() *http.Client {
+// probeClient sends every request to the edge at edge (host:port) and never follows redirects.
+func probeClient(edge string) *http.Client {
 	return &http.Client{
 		Timeout: probeTimeout,
 		Transport: &http.Transport{
 			// Loopback only: see localEdgeClient.
 			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, //nolint:gosec
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:443")
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", edge)
 			},
 			DisableKeepAlives: true,
 		},
@@ -85,27 +85,31 @@ func (p *Platform) probeService(e *core.RequestEvent) error {
 	if svc.GetString("type") != "web" {
 		return e.BadRequestError("Only web services have a public URL to probe.", nil)
 	}
-	domain := ServicesDomain(e.App)
-	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
-	if domain == "" || err != nil {
-		return e.Error(http.StatusServiceUnavailable, "Service URLs aren't configured on this platform.", nil)
+	host := serviceHostOf(e.App, svc)
+	if host == "" {
+		return e.Error(http.StatusServiceUnavailable, "Service URLs aren't configured in this service's region.", nil)
 	}
 	if wait := p.probeLimits.take(svc.Id); wait > 0 {
 		e.Response.Header().Set("Retry-After", strconv.Itoa(int(wait.Round(time.Second)/time.Second)+1))
 		return e.TooManyRequestsError("Too many probes of this service. Try again shortly.", nil)
 	}
-	target := "https://" + serviceHost(svc.GetString("name"), ns.GetString("slug"), domain) + path
+	target := "https://" + host + path
 	e.Response.Header().Set("Cache-Control", "no-store")
-	return e.JSON(http.StatusOK, p.probe(e.Request.Context(), target))
+	return e.JSON(http.StatusOK, p.probe(e.Request.Context(), target, edgeDialAddress(e.App, serviceRegionID(e.App, svc))))
 }
 
 // probe sends the request and describes the outcome. A failure to connect is a result, not an
 // error: it is what the caller wants to know.
-func (p *Platform) probe(ctx context.Context, target string) probeResult {
+// edge is the region edge's address to connect to; without one, the edge on this host.
+func (p *Platform) probe(ctx context.Context, target string, edge ...string) probeResult {
 	result := probeResult{URL: target}
 	base := p.probeClient
 	if base == nil {
-		base = probeClient()
+		addr := "127.0.0.1:443"
+		if len(edge) > 0 && edge[0] != "" {
+			addr = edge[0]
+		}
+		base = probeClient(addr)
 		defer base.CloseIdleConnections()
 	}
 	// Whatever client is used, a redirect is reported, never followed off the service.

@@ -178,7 +178,7 @@ func TestFetchServiceIconFollowsOwnDomain(t *testing.T) {
 func TestServiceFaviconOnDemand(t *testing.T) {
 	app := newApp(t)
 	p := &Platform{app: app}
-	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.test"})
+	setConfig(t, app, "services.domain", "apps.test")
 	svc, rel, _ := deployFixture(t, app, 1)
 	pngData := testPNG(t, color.White)
 	var hosts []string

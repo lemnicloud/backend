@@ -68,7 +68,7 @@ func validateNativeTraffic(app core.App, r *core.Record) error {
 		return validation.Errors{"config": validation.NewError("validation_traffic", err.Error())}
 	}
 	if r.GetBool("default_enabled") {
-		available, err := trafficAvailability(app)
+		available, err := trafficAvailability(app, "")
 		if err != nil {
 			return err
 		}
@@ -85,9 +85,19 @@ func validateNativeTraffic(app core.App, r *core.Record) error {
 	}
 	return nil
 }
-func trafficAvailability(app core.App) (map[string]bool, error) {
+
+// trafficAvailability reports which traffic capabilities every serving edge of a region has.
+// An empty region means every edge, for platform-wide defaults. On-demand wake needs exactly
+// one edge in the region, which owns the idle timer.
+func trafficAvailability(app core.App, region string) (map[string]bool, error) {
 	available := map[string]bool{"crowdsec_ip": true, "appsec": true, "anubis": true, "ondemand_wake": true}
-	edges, err := app.FindAllRecords("edges")
+	var edges []*core.Record
+	var err error
+	if region == "" {
+		edges, err = app.FindAllRecords("edges")
+	} else {
+		edges, err = app.FindAllRecords("edges", dbx.HashExp{"region": region})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +151,7 @@ func serviceTrafficPolicy(app core.App, svc *core.Record, validateSelection bool
 				return nil, errors.New("Traffic configurations require a public web service.")
 			}
 			if available == nil {
-				available, err = trafficAvailability(app)
+				available, err = trafficAvailability(app, serviceRegionID(app, svc))
 				if err != nil {
 					return nil, err
 				}
@@ -195,7 +205,7 @@ func (p *Platform) serviceTrafficConfigs(e *core.RequestEvent) error {
 	if svc.GetString("type") != "web" {
 		return e.BadRequestError("Traffic configurations require a public web service.", nil)
 	}
-	available, err := trafficAvailability(e.App)
+	available, err := trafficAvailability(e.App, serviceRegionID(e.App, svc))
 	if err != nil {
 		return err
 	}

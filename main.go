@@ -164,7 +164,7 @@ func serveLanding(e *core.RequestEvent, consoleDir string) error {
 	if err != nil {
 		return e.Redirect(http.StatusFound, "/app/")
 	}
-	page := fillDomain(string(raw), platform.ServicesDomain(e.App))
+	page := fillDomain(string(raw), platform.DefaultServicesDomain(e.App))
 	page, err = fillDemo(page, e.App)
 	if err != nil {
 		return err
@@ -238,7 +238,7 @@ func serveConsole(e *core.RequestEvent, consoleDir string) error {
 		return err
 	}
 	e.Response.Header().Set("Cache-Control", "no-cache")
-	return e.HTML(http.StatusOK, fillDomain(string(raw), platform.ServicesDomain(e.App)))
+	return e.HTML(http.StatusOK, fillDomain(string(raw), platform.DefaultServicesDomain(e.App)))
 }
 
 // fillDomain writes the services domain after the sample name my-app.angel.

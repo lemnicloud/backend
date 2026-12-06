@@ -52,8 +52,8 @@ func TestServiceResponsesCarryPublicURL(t *testing.T) {
 		}
 		return *got.URL
 	}
-	if got := url(); got != "" {
-		t.Fatalf("url without a services domain = %q", got)
+	if got, want := url(), "https://hello."+ns.GetString("slug")+".apps.test"; got != want {
+		t.Fatalf("url in the test region = %q, want %q", got, want)
 	}
 	setConfig(t, app, "services.domain", "apps.example.net")
 	if got, want := url(), "https://hello."+ns.GetString("slug")+".apps.example.net"; got != want {

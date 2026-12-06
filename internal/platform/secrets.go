@@ -233,7 +233,7 @@ func (p *Platform) createSecret(e *core.RequestEvent) error {
 	if err != nil {
 		return e.BadRequestError(err.Error(), nil)
 	}
-	if body.Kind == secretS3 && configString(e.App, storageDomainKey) == "" {
+	if body.Kind == secretS3 && !anyStorageDomain(e.App) {
 		return e.BadRequestError("S3 isn't set up on this platform.", nil)
 	}
 	col, err := e.App.FindCollectionByNameOrId("secrets")

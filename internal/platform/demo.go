@@ -41,7 +41,7 @@ type Demo struct {
 	Code        string `json:"source_code"`
 	BuildScript string `json:"build_script"`
 	Entrypoint  string `json:"entrypoint"`
-	// Domain is services.domain, for the address the demo would get. Empty leaves it out.
+	// Domain is the first region's services domain, for the address the demo would get. Empty leaves it out.
 	Domain string `json:"domain"`
 }
 
@@ -53,7 +53,7 @@ func LoadDemo(app core.App) (Demo, bool) {
 		Code:        configString(app, demoCodeKey),
 		BuildScript: configString(app, demoBuildKey),
 		Entrypoint:  configString(app, demoEntrypointKey),
-		Domain:      ServicesDomain(app),
+		Domain:      DefaultServicesDomain(app),
 	}
 	if d.Filename == "" || d.Code == "" || strings.TrimSpace(d.Entrypoint) == "" {
 		return d, false
@@ -204,7 +204,7 @@ func (p *Platform) bindDemo() {
 		e.App.Store().Remove(demoCacheKey)
 		return e.Next()
 	}
-	for _, name := range []string{"platform_config", "runtimes", "tier_groups", "tiers"} {
+	for _, name := range []string{"platform_config", "runtimes", "tier_groups", "tiers", "regions", "runner_pools"} {
 		p.app.OnRecordAfterCreateSuccess(name).BindFunc(clear)
 		p.app.OnRecordAfterUpdateSuccess(name).BindFunc(clear)
 		p.app.OnRecordAfterDeleteSuccess(name).BindFunc(clear)

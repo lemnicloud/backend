@@ -14,6 +14,15 @@ import (
 
 func setConfig(t testing.TB, app core.App, key string, value any) {
 	t.Helper()
+	// The service and S3 domains are the test region's now.
+	if field := map[string]string{"services.domain": "services_domain", "storage.domain": "s3_domain"}[key]; field != "" {
+		r := testRegion(t, app)
+		r.Set(field, value)
+		if err := app.Save(r); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if rec, err := app.FindFirstRecordByFilter("platform_config", "key = {:k} && scope = 'global'", map[string]any{"k": key}); err == nil {
 		rec.Set("value", value)
 		if err := app.Save(rec); err != nil {

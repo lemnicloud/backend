@@ -13,7 +13,10 @@ import (
 // S3PerMBHour is storage.s3_per_mb_hour. S3Month is what a volume with S3 on costs instead, or ""
 // when that's the same price.
 type sizePage struct {
-	Groups      []sizeGroup
+	Groups []sizeGroup
+	// Regions are the regions with tier groups, in order, when there are several: the table
+	// gets a switch between them, and shows the first one's groups at first.
+	Regions     []sizeRegion
 	PerMBHour   float64
 	S3PerMBHour float64
 	Free        bool
@@ -27,7 +30,29 @@ type sizePage struct {
 type sizeGroup struct {
 	Name        string
 	Description string
-	Tiers       []ModelTier
+	Region      string
+	// Hidden is true for a region the switch doesn't show at first.
+	Hidden bool
+	Tiers  []ModelTier
+}
+
+type sizeRegion struct {
+	Name, DisplayName, Flag string
+}
+
+// countryFlag is a country's flag emoji, from its ISO 3166-1 alpha-2 code.
+func countryFlag(code string) string {
+	if len(code) != 2 {
+		return ""
+	}
+	var b strings.Builder
+	for _, c := range strings.ToUpper(code) {
+		if c < 'A' || c > 'Z' {
+			return ""
+		}
+		b.WriteRune(0x1F1E6 + c - 'A')
+	}
+	return b.String()
 }
 
 // RenderSizes writes the landing's sizes table, a header row per tier group (its name and
@@ -49,8 +74,16 @@ func RenderSizes(models []Model, perMBHour, s3PerMBHour, exportPerMB float64) (s
 			page.S3Month = "$" + formatDollars(perGBHour(s3PerMBHour)*24*30) + "/GB/month"
 		}
 	}
+	seen := map[string]bool{}
 	for _, m := range models {
-		page.Groups = append(page.Groups, sizeGroup{Name: m.Name, Description: m.Description, Tiers: m.Tiers})
+		if !seen[m.Region.Name] {
+			seen[m.Region.Name] = true
+			page.Regions = append(page.Regions, sizeRegion{Name: m.Region.Name, DisplayName: m.Region.DisplayName, Flag: countryFlag(m.Region.Country)})
+		}
+		page.Groups = append(page.Groups, sizeGroup{Name: m.Name, Description: m.Description, Region: m.Region.Name, Hidden: m.Region.Name != page.Regions[0].Name, Tiers: m.Tiers})
+	}
+	if len(page.Regions) < 2 {
+		page.Regions = nil
 	}
 	var buf bytes.Buffer
 	if err := sizesTmpl.Execute(&buf, page); err != nil {
@@ -94,10 +127,14 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 }).Parse(`{{if not .Groups}}<p class="mt-8 text-muted-foreground">No sizes are offered yet.</p>{{else}}` +
 	// One table: a header row per tier group, then a row per tier. It scrolls in its own box on
 	// a narrow screen.
-	`<div class="sizes-scroll mt-10 overflow-x-auto"><table class="sizes-table w-full border-collapse text-sm">` +
+	// With several regions, a switch between them; the frontend shows the chosen region's groups.
+	`{{if .Regions}}<div class="sizes-regions mt-10 inline-flex flex-wrap border bg-card p-0.5" role="radiogroup" aria-label="Region">` +
+	`{{range $i, $r := .Regions}}<button type="button" role="radio" class="sizes-region inline-flex h-8 items-center gap-2 px-3 text-sm" data-region="{{.Name}}" aria-checked="{{if eq $i 0}}true{{else}}false{{end}}" tabindex="{{if eq $i 0}}0{{else}}-1{{end}}">` +
+	`{{if .Flag}}<span aria-hidden="true">{{.Flag}}</span>{{end}}{{.DisplayName}}</button>{{end}}</div>{{end}}` +
+	`<div class="sizes-scroll {{if .Regions}}mt-4{{else}}mt-10{{end}} overflow-x-auto"><table class="sizes-table w-full border-collapse text-sm">` +
 	`<caption class="sr-only">Cell sizes and prices. Monthly prices assume 720 hours.</caption>` +
 	`<thead><tr><th scope="col">Name</th><th scope="col">vCPU</th><th scope="col">Memory</th><th scope="col">Disk read/write</th><th scope="col">Network out/in</th><th scope="col">$/hour</th><th scope="col">$/month</th></tr></thead>` +
-	`{{range .Groups}}{{$groupName := .Name}}<tbody>` +
+	`{{range .Groups}}{{$groupName := .Name}}<tbody data-region="{{.Region}}"{{if .Hidden}} hidden{{end}}>` +
 	`<tr class="sizes-group"><th scope="rowgroup" colspan="7"><span class="sizes-label"><span class="font-medium">{{.Name}}</span>{{if .Description}}<span class="text-muted-foreground">{{.Description}}</span>{{end}}</span></th></tr>` +
 	`{{range .Tiers}}<tr data-tier-name="{{.Name}}" data-model-name="{{$groupName}}" data-cpu="{{cpu .CPU}}" data-memory-mb="{{.MemoryMB}}" data-per-hour="{{rate .CreditsPerHour}}">` +
 	`<th scope="row">{{.Name}}</th><td>{{cpu .CPU}}</td><td>{{memoryValue .MemoryMB}} {{memoryUnit .MemoryMB}}</td>` +

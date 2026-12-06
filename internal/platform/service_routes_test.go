@@ -13,7 +13,7 @@ import (
 func TestNormalizeRoutePath(t *testing.T) {
 	for raw, want := range map[string]string{"/api": "/api", "api": "/api", "/api/": "/api", " /api/v1/ ": "/api/v1", "/a.b_c-d~e": "/a.b_c-d~e",
 		"/.well-known/apple-developer-merchantid-domain-association": "/.well-known/apple-developer-merchantid-domain-association",
-		"/.well-known/angelbaseish":                                 "/.well-known/angelbaseish", "/.well-known/acme-challenges": "/.well-known/acme-challenges"} {
+		"/.well-known/angelbaseish":                                  "/.well-known/angelbaseish", "/.well-known/acme-challenges": "/.well-known/acme-challenges"} {
 		if got, err := normalizeRoutePath(raw, false); err != nil || got != want {
 			t.Errorf("%q = %q, %v", raw, got, err)
 		}

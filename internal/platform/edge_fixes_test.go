@@ -66,9 +66,9 @@ func TestKproxyAssetServed(t *testing.T) {
 		"certificates/acme/wildcard_.a.example.com/wildcard_.a.example.com.key":  true,
 		"certificates/acme/wildcard_.a.example.com/wildcard_.a.example.com.json": false,
 		"storage-certificates/a.s3.example.com.json":                             true,
-		"imported/edge1.crt":                                                     true,
-		"acme/acme-v02/users/ops/ops.json":                                       false,
-		"locks/issue_cert_a.example.com.lock":                                    false,
+		"imported/edge1.crt":                  true,
+		"acme/acme-v02/users/ops/ops.json":    false,
+		"locks/issue_cert_a.example.com.lock": false,
 	} {
 		if kproxyAssetServed(path) != want {
 			t.Errorf("%s: want %v", path, want)

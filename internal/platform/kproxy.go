@@ -189,10 +189,17 @@ func (s *edgeServer) GetACMEChallenge(ctx context.Context, req *edgev1.ACMEChall
 	return &edgev1.ACMEChallengeResponse{KeyAuthorization: challenge.KeyAuthorization}, nil
 }
 
+// renderKproxySnapshot is what an edge serves: its region's web services, custom domains,
+// routes and S3 buckets, on that region's domains.
 func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, error) {
-	domain := configString(app, "services.domain")
-	if domain == "" {
-		return nil, fmt.Errorf("services.domain is not configured")
+	region := findRegion(app, edge.GetString("region"))
+	if region == nil {
+		return nil, fmt.Errorf("the edge has no region")
+	}
+	domain := region.GetString("services_domain")
+	regions, err := loadRegionIndex(app)
+	if err != nil {
+		return nil, err
 	}
 	snap := &edgev1.Snapshot{ProtocolVersion: 1, OndemandIdleTimeoutSec: onDemandSeconds(app, onDemandIdleTimeoutKey, 300), OndemandWakeTimeoutSec: onDemandSeconds(app, onDemandWakeTimeoutKey, 60)}
 	var capabilities []string
@@ -214,9 +221,15 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 	for _, ns := range namespaces {
 		nsByID[ns.Id] = ns
 	}
-	services, err := app.FindAllRecords("services", dbx.HashExp{"type": "web"})
+	allServices, err := app.FindAllRecords("services", dbx.HashExp{"type": "web"})
 	if err != nil {
 		return nil, err
+	}
+	services := allServices[:0]
+	for _, svc := range allServices {
+		if regions.service(svc) == region.Id {
+			services = append(services, svc)
+		}
 	}
 	byID := map[string]*core.Record{}
 	wakeable := map[string]bool{}

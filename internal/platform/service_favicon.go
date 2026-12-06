@@ -72,16 +72,18 @@ type serviceIcon struct {
 	ext  string
 }
 
-// localEdgeClient sends every request to the edge on this host, whatever the URL's host.
+// edgeClient sends every request to the edge at addr (host:port), whatever the URL's host: the
+// edge of the service's region.
 //
-// It doesn't verify certificates. The connection never leaves this machine, so there is nothing to
-// authenticate, and a custom domain behind a proxy often has a certificate only that proxy trusts
-// (a Cloudflare Origin certificate, for one). Checking that HTTPS works is the domain probe's job.
-func localEdgeClient() *http.Client {
+// It doesn't verify certificates. The connection goes to the platform's own edge over its private
+// address, so there is nothing to authenticate, and a custom domain behind a proxy often has a
+// certificate only that proxy trusts (a Cloudflare Origin certificate, for one). Checking that
+// HTTPS works is the domain probe's job.
+func edgeClient(edge string) *http.Client {
 	return serviceIconClient(&http.Transport{
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}, //nolint:gosec // loopback only, see above
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:443")
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", edge)
 		},
 		MaxIdleConnsPerHost: 1,
 	})
@@ -497,17 +499,16 @@ func (p *Platform) refetchFavicon(ctx context.Context, id string, now time.Time)
 	if faviconFresh(svc, now) {
 		return faviconKey(svc), nil
 	}
-	domain := configString(p.app, "services.domain")
-	ns, err := p.app.FindRecordById("namespaces", svc.GetString("namespace"))
-	if domain == "" || err != nil {
-		return faviconKey(svc), err
+	host := serviceHostOf(p.app, svc)
+	if host == "" {
+		return faviconKey(svc), nil
 	}
 	client := p.favicons.client
 	if client == nil {
-		client = localEdgeClient()
+		client = edgeClient(edgeDialAddress(p.app, serviceRegionID(p.app, svc)))
 		defer client.CloseIdleConnections()
 	}
-	icon, err := fetchServiceIcon(ctx, client, serviceIconHosts(p.app, svc, serviceHost(svc.GetString("name"), ns.GetString("slug"), domain)))
+	icon, err := fetchServiceIcon(ctx, client, serviceIconHosts(p.app, svc, host))
 	if err != nil {
 		p.setFaviconFailed(svc.Id, now, true)
 		if errors.Is(err, errIconUnreachable) {

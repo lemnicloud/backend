@@ -32,6 +32,17 @@ func TestRemoveCaddyEdgeFieldsPreservesTLS(t *testing.T) {
 	edge.Set("tls_dns_provider", map[string]any{"name": "cloudflare", "api_token": "{env.CLOUDFLARE_API_TOKEN}"})
 	edge.Set("token_hash", "retained-hash")
 	edge.Set("applied_config", "retained-revision")
+	// Edges have a region since 1763711000_regions, which this test's database already has.
+	regions, err := app.FindCollectionByNameOrId("regions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	region := core.NewRecord(regions)
+	region.Load(map[string]any{"name": "test1", "display_name": "Test", "country": "SG", "services_domain": "apps.test", "enabled": true})
+	if err = app.Save(region); err != nil {
+		t.Fatal(err)
+	}
+	edge.Set("region", region.Id)
 	if err = app.Save(edge); err != nil {
 		t.Fatal(err)
 	}

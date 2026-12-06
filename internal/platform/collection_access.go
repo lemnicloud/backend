@@ -42,7 +42,7 @@ var collectionPolicies = map[string]collectionAccess{
 		expand: map[string]string{"runtime": "name", "tier": "name", "release": "version", "network": "name", "edge_configs": "name", "git_secret": "name", "parent": "name"}},
 	"releases":    {namespaceField: "namespace", read: true, expand: map[string]string{"service": "name", "runtime": "name"}},
 	"deployments": {namespaceField: "namespace", read: true, expand: map[string]string{"service": "name", "release": "version", "from_release": "version"}},
-	"networks":    {namespaceField: "namespace", read: true, create: []string{"namespace", "name", "ip_range"}, delete: true},
+	"networks":    {namespaceField: "namespace", read: true, create: []string{"namespace", "name", "ip_range", "region"}, delete: true},
 	"volumes": {namespaceField: "namespace", read: true, create: append([]string{"namespace", "name", "pool"}, volumeUpdateFields...), update: volumeUpdateFields, delete: true,
 		expand: map[string]string{"service": "name"}},
 	// Members are added by handle through POST /api/namespaces/{id}/members.
@@ -58,7 +58,7 @@ var keyClosedCollections = []string{
 	"_authOrigins", "_externalAuths", "_mfas", "_otps", "_superusers", "users", "api_keys",
 	"activity_events", "backup_connections", "cells", "credit_codes", "credit_redemptions",
 	"oauth_clients", "oauth_connections", "oauth_requests", "oauth_sessions", "oauth_tokens", "oauth_subjects", "oauth_signing_keys",
-	"domain_targets", "edge_configs", "edges", "env_vars", "kproxy_assets", "platform_config",
+	"domain_targets", "edge_configs", "edges", "env_vars", "kproxy_assets", "platform_config", "regions",
 	"pool_join_tokens", "runner_pools", "runners", "runtime_versions", "runtimes",
 	"scheduled_job_runs", "scheduled_jobs", "secrets", "service_operation_runs", "tier_groups",
 	"tiers", "volume_backups", "volume_snapshots", "webhook_deliveries", "webhooks",

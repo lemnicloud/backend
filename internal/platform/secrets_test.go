@@ -35,7 +35,7 @@ func testSSHKey(t *testing.T, passphrase string) (private, fingerprint string) {
 
 func TestSecretsAPI(t *testing.T) {
 	app, svc, _ := domainFixture(t)
-	mustCreate(t, app, "platform_config", map[string]any{"key": storageDomainKey, "scope": "global", "value": "s3.test"})
+	setConfig(t, app, storageDomainKey, "s3.test")
 	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
 	writer, err := app.FindRecordById("users", ns.GetStringSlice("writers")[0])
 	if err != nil {

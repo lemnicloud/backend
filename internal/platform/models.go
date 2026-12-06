@@ -16,12 +16,23 @@ import (
 // operators; the pool's id is there because a volume can only attach to a service whose
 // tier runs on the volume's pool.
 type Model struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Pool        string         `json:"pool"`
-	Tiers       []ModelTier    `json:"tiers"`
-	Runtimes    []ModelRuntime `json:"runtimes"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Pool        string `json:"pool"`
+	// Region is where the group's tiers run.
+	Region   ModelRegion    `json:"region"`
+	Tiers    []ModelTier    `json:"tiers"`
+	Runtimes []ModelRuntime `json:"runtimes"`
+}
+
+// ModelRegion is the region a tier group runs in.
+type ModelRegion struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	DisplayName    string `json:"display_name"`
+	Country        string `json:"country"`
+	ServicesDomain string `json:"services_domain"`
 }
 
 type ModelTier struct {
@@ -172,10 +183,34 @@ func ListModels(app core.App) ([]Model, error) {
 		return a.GetString("name") < b.GetString("name")
 	})
 
+	// Only groups on a pool in an enabled region are offered, in the regions' order.
+	regionRecords, err := app.FindRecordsByFilter("regions", "enabled = true", "sort_order,name", 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	regionOrder := map[string]int{}
+	regionByID := map[string]ModelRegion{}
+	for i, r := range regionRecords {
+		regionOrder[r.Id] = i
+		regionByID[r.Id] = ModelRegion{ID: r.Id, Name: r.GetString("name"), DisplayName: r.GetString("display_name"), Country: r.GetString("country"), ServicesDomain: r.GetString("services_domain")}
+	}
+	pools, err := app.FindAllRecords("runner_pools")
+	if err != nil {
+		return nil, err
+	}
+	poolRegion := map[string]string{}
+	for _, p := range pools {
+		poolRegion[p.Id] = p.GetString("region")
+	}
+
 	out := []Model{}
 	for _, g := range groups {
 		pool := g.GetString("pool")
-		m := Model{ID: g.Id, Name: g.GetString("display_name"), Description: g.GetString("description"), Pool: pool, Tiers: []ModelTier{}, Runtimes: []ModelRuntime{}}
+		region, ok := regionByID[poolRegion[pool]]
+		if !ok {
+			continue
+		}
+		m := Model{ID: g.Id, Name: g.GetString("display_name"), Description: g.GetString("description"), Pool: pool, Region: region, Tiers: []ModelTier{}, Runtimes: []ModelRuntime{}}
 		if m.Name == "" {
 			m.Name = g.GetString("name")
 		}
@@ -201,6 +236,7 @@ func ListModels(app core.App) ([]Model, error) {
 			out = append(out, m)
 		}
 	}
+	sort.SliceStable(out, func(i, j int) bool { return regionOrder[out[i].Region.ID] < regionOrder[out[j].Region.ID] })
 	return out, nil
 }
 
@@ -224,6 +260,7 @@ type RuntimeSummary struct {
 type RuntimeModel struct {
 	ID           string      `json:"id"`
 	Name         string      `json:"name"`
+	Region       string      `json:"region"`
 	SmallestTier *ModelTier  `json:"smallest_tier,omitempty"`
 	Tiers        []ModelTier `json:"tiers,omitempty"`
 }
@@ -288,7 +325,7 @@ func (p *Platform) runtimes(e *core.RequestEvent) error {
 			if len(tiers) == 0 {
 				continue
 			}
-			detail.Models = append(detail.Models, RuntimeModel{ID: model.ID, Name: model.Name, Tiers: tiers})
+			detail.Models = append(detail.Models, RuntimeModel{ID: model.ID, Name: model.Name, Region: model.Region.Name, Tiers: tiers})
 		}
 	}
 	if want != "" {
@@ -308,7 +345,7 @@ func (p *Platform) runtimes(e *core.RequestEvent) error {
 			Application: detail.Application, MinCPU: detail.MinCPU, MinMemoryMB: detail.MinMemoryMB, Skill: detail.Skill, Models: []RuntimeModel{}}
 		for _, model := range detail.Models {
 			smallest := model.Tiers[0]
-			summary.Models = append(summary.Models, RuntimeModel{ID: model.ID, Name: model.Name, SmallestTier: &smallest})
+			summary.Models = append(summary.Models, RuntimeModel{ID: model.ID, Name: model.Name, Region: model.Region, SmallestTier: &smallest})
 		}
 		out = append(out, summary)
 	}

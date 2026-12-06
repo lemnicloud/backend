@@ -206,7 +206,7 @@ func TestAPIKeyLevelsAndNamespaceScope(t *testing.T) {
 	// Write: create, update and deploy, but not delete.
 	activityCall(t, app, writeKey.Token, "POST", deploy, "{}", 200)
 	activityCall(t, app, writeKey.Token, "POST", networks+"?expand=namespace", fmt.Sprintf(`{"namespace":%q,"name":"a","ip_range":"10.51.0.0/24"}`, namespace), 400)
-	raw := activityCall(t, app, writeKey.Token, "POST", networks, fmt.Sprintf(`{"namespace":%q,"name":"backend","ip_range":"10.51.0.0/24"}`, namespace), 200)
+	raw := activityCall(t, app, writeKey.Token, "POST", networks, fmt.Sprintf(`{"namespace":%q,"name":"backend","ip_range":"10.51.0.0/24","region":%q}`, namespace, testRegion(t, app).Id), 200)
 	var network struct{ ID string }
 	if err := json.Unmarshal(raw, &network); err != nil || network.ID == "" {
 		t.Fatalf("invalid created network: %s", raw)

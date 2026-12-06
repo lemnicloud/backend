@@ -232,4 +232,3 @@ func (p *Platform) getScheduledJob(e *core.RequestEvent) error {
 	}
 	return e.JSON(http.StatusOK, job)
 }
-

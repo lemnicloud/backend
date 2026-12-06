@@ -26,8 +26,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const storageDomainKey = "storage.domain"
-
 func onlyPresignQuery(values url.Values) bool {
 	for key := range values {
 		if !strings.HasPrefix(key, "X-Amz-") {
@@ -80,10 +78,19 @@ func storageEndpoint(endpoint, private string) error {
 }
 
 // renderStoragePolicy builds one runner's S3 policy: the buckets, keys and edges of the
-// namespaces with a bucket on that runner. It reads outside any transaction, so a large
-// platform doesn't hold the write lock; the result is hashed, and a change sends it again.
+// namespaces with a bucket on that runner, within the runner's region, on that region's S3
+// domain. It reads outside any transaction, so a large platform doesn't hold the write lock;
+// the result is hashed, and a change sends it again.
 func renderStoragePolicy(app core.App, runner, instance, session string) (*storagev1.PolicyState, error) {
-	p := &storagev1.PolicyState{RunnerId: runner, InstanceId: instance, SessionId: session, StorageDomain: configString(app, "storage.domain"), ProtocolVersion: 1}
+	region := ""
+	if r, err := app.FindRecordById("runners", runner); err == nil {
+		region = runnerRegionID(app, r)
+	}
+	p := &storagev1.PolicyState{RunnerId: runner, InstanceId: instance, SessionId: session, StorageDomain: storageDomain(app, region), ProtocolVersion: 1}
+	regions, err := loadRegionIndex(app)
+	if err != nil {
+		return nil, err
+	}
 	direct := directS3Namespaces(app)
 	local, err := app.FindRecordsByFilter("volumes", "s3=true && status='ready' && desired_state!='deleted' && runner={:runner}", "", 0, 0, dbx.Params{"runner": runner})
 	if err != nil {
@@ -106,6 +113,9 @@ func renderStoragePolicy(app core.App, runner, instance, session string) (*stora
 		namespaces := map[string]*core.Record{}
 		runners := map[string]*core.Record{}
 		for _, v := range volumes {
+			if regions.pool[v.GetString("pool")] != region {
+				continue
+			}
 			ns := namespaces[v.GetString("namespace")]
 			if ns == nil {
 				if ns, err = app.FindRecordById("namespaces", v.GetString("namespace")); err != nil {
@@ -135,12 +145,13 @@ func renderStoragePolicy(app core.App, runner, instance, session string) (*stora
 			p.Credentials = append(p.Credentials, &storagev1.Credential{AccessKeyId: secret.GetString("access_key_id"), NamespaceId: secret.GetString("namespace"), Secret: value})
 		}
 	}
-	edges, err := app.FindRecordsByFilter("edges", "", "id", 0, 0)
+	// Only the region's edges may reach this runner's buckets.
+	edges, err := app.FindRecordsByFilter("edges", "region = {:region}", "id", 0, 0, dbx.Params{"region": region})
 	if err != nil {
 		return nil, err
 	}
 	for _, edge := range edges {
-		if len(edge.GetString("token_hash")) != 64 {
+		if region == "" || len(edge.GetString("token_hash")) != 64 {
 			continue
 		}
 		token, err := storageToken(app, runner, instance, edge)
@@ -176,18 +187,20 @@ func directS3Namespaces(app core.App) map[string]bool {
 // Fields whose change can alter a storage policy, per collection. Any create or delete in
 // these collections counts too.
 var storagePolicyFields = map[string][]string{
-	"volumes":    {"namespace", "runner", "name", "public", "s3", "status", "desired_state"},
-	"secrets":    {"namespace", "kind", "access_key_id", "secret_sealed"},
-	"runners":    {"grpc_endpoint", "storage_instance"},
-	"edges":      {"token_hash"},
-	"namespaces": {"slug", "logs_account_id", "kind"},
+	"volumes":      {"namespace", "runner", "name", "public", "s3", "status", "desired_state"},
+	"secrets":      {"namespace", "kind", "access_key_id", "secret_sealed"},
+	"runners":      {"grpc_endpoint", "storage_instance", "pool"},
+	"edges":        {"token_hash", "region"},
+	"regions":      {"s3_domain"},
+	"runner_pools": {"region"},
+	"namespaces":   {"slug", "logs_account_id", "kind"},
 }
 
 // storagePolicyChanged reports whether a record change can alter a storage policy.
 func storagePolicyChanged(r *core.Record) bool {
 	name := r.Collection().Name
 	if name == "platform_config" {
-		key := func(k string) bool { return k == storageDomainKey || k == "storage.direct_namespaces" }
+		key := func(k string) bool { return k == "storage.direct_namespaces" }
 		return key(r.GetString("key")) || (!r.IsNew() && key(r.Original().GetString("key")))
 	}
 	if r.IsNew() {
@@ -206,7 +219,7 @@ func storagePolicyChanged(r *core.Record) bool {
 }
 
 func (p *Platform) bindStorageRevision() {
-	collections := []string{"volumes", "secrets", "runners", "edges", "namespaces", "platform_config"}
+	collections := []string{"volumes", "secrets", "runners", "edges", "namespaces", "platform_config", "regions", "runner_pools"}
 	bump := func(always bool) func(e *core.RecordEvent) error {
 		return func(e *core.RecordEvent) error {
 			changed := always || storagePolicyChanged(e.Record)
@@ -345,17 +358,23 @@ func (s *storageControl) Watch(stream grpc.BidiStreamingServer[storagev1.PolicyA
 	}
 }
 
+// appendStorageRoutes adds the S3 buckets of the edge's region, on that region's S3 domain.
 func appendStorageRoutes(app core.App, edge *core.Record, snap *edgev1.Snapshot) error {
-	snap.StorageDomain = configString(app, "storage.domain")
+	region := edge.GetString("region")
+	snap.StorageDomain = storageDomain(app, region)
 	if snap.StorageDomain == "" {
 		return nil
+	}
+	regions, err := loadRegionIndex(app)
+	if err != nil {
+		return err
 	}
 	volumes, err := app.FindRecordsByFilter("volumes", "s3=true && status='ready' && desired_state!='deleted'", "id", 0, 0)
 	if err != nil {
 		return err
 	}
 	for _, v := range volumes {
-		if !directS3Enabled(app, v.GetString("namespace")) {
+		if regions.pool[v.GetString("pool")] != region || !directS3Enabled(app, v.GetString("namespace")) {
 			continue
 		}
 		ns, err := app.FindRecordById("namespaces", v.GetString("namespace"))
@@ -379,9 +398,11 @@ func appendStorageRoutes(app core.App, edge *core.Record, snap *edgev1.Snapshot)
 }
 
 func (s *edgeServer) ListStorageBuckets(ctx context.Context, req *edgev1.StorageListRequest) (*edgev1.StorageListResponse, error) {
-	if _, err := s.authenticate(ctx, req.EdgeId); err != nil {
+	edge, err := s.authenticate(ctx, req.EdgeId)
+	if err != nil {
 		return nil, err
 	}
+	region := edge.GetString("region")
 	fail := func(status int, code string) (*edgev1.StorageListResponse, error) {
 		return &edgev1.StorageListResponse{Status: int32(status), Code: code}, nil
 	}
@@ -393,7 +414,7 @@ func (s *edgeServer) ListStorageBuckets(ctx context.Context, req *edgev1.Storage
 	if err != nil {
 		return fail(400, "InvalidRequest")
 	}
-	slug, bucket, virtual, ok := s3auth.Host(r.Host, configString(s.p.app, "storage.domain"))
+	slug, bucket, virtual, ok := s3auth.Host(r.Host, storageDomain(s.p.app, region))
 	if !ok || virtual || bucket != "" || r.URL.Path != "/" || r.Method != "GET" || !onlyPresignQuery(r.URL.Query()) {
 		return fail(400, "InvalidRequest")
 	}
@@ -419,6 +440,9 @@ func (s *edgeServer) ListStorageBuckets(ctx context.Context, req *edgev1.Storage
 	}
 	out := &edgev1.StorageListResponse{Status: 200, NamespaceId: ns.Id, LogsAccountId: fmt.Sprint(ns.GetInt("logs_account_id"))}
 	for _, v := range rows {
+		if volumeRegionID(s.p.app, v) != region {
+			continue
+		}
 		out.Buckets = append(out.Buckets, &edgev1.StorageBucket{Name: v.GetString("name"), CreatedUnixMs: v.GetDateTime("created").Time().UnixMilli()})
 	}
 	return out, nil

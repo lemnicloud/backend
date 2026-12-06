@@ -13,15 +13,15 @@ func (p *Platform) latestDeployments(e *core.RequestEvent) error {
 	}
 	sourceOnly := e.Request.URL.Query().Get("source_only") == "true"
 	var rows []struct {
-		ID        string `db:"id" json:"id"`
-		Service   string `db:"service" json:"service"`
+		ID      string `db:"id" json:"id"`
+		Service string `db:"service" json:"service"`
 		// The name saves clients a lookup per row.
 		ServiceName string `db:"service_name" json:"service_name"`
-		Release   string `db:"release" json:"release"`
-		Kind      string `db:"kind" json:"kind"`
-		Status    string `db:"status" json:"status"`
-		Created   string `db:"created" json:"created"`
-		CommitSHA string `db:"commit_sha" json:"commit_sha"`
+		Release     string `db:"release" json:"release"`
+		Kind        string `db:"kind" json:"kind"`
+		Status      string `db:"status" json:"status"`
+		Created     string `db:"created" json:"created"`
+		CommitSHA   string `db:"commit_sha" json:"commit_sha"`
 	}
 	err = e.App.DB().NewQuery(`SELECT d.id,d.service,COALESCE(s.name,'') AS service_name,d.release,d.kind,d.status,d.created,COALESCE(r.commit_sha,'') AS commit_sha
  FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY service ORDER BY created DESC,id DESC) AS position

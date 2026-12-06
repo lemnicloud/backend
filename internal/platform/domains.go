@@ -72,9 +72,8 @@ func domainActive(app core.App, d *core.Record) bool {
 type domainLookup struct {
 	app        core.App
 	configRead bool
-	domain     string
+	regions    []string
 	console    string
-	storage    string
 	monitoring string
 	services   map[string]*core.Record
 	namespaces map[string]*core.Record
@@ -91,9 +90,8 @@ func (l *domainLookup) readConfig() {
 	}
 	l.configRead = true
 	clean := func(s string) string { return strings.ToLower(strings.TrimSuffix(s, ".")) }
-	l.domain = configString(l.app, "services.domain")
+	l.regions = regionDomains(l.app)
 	l.console = clean(configString(l.app, "console.host"))
-	l.storage = clean(configString(l.app, "storage.domain"))
 	l.monitoring = clean(publicURLHost(configString(l.app, "monitoring.public_url")))
 }
 
@@ -112,10 +110,11 @@ func publicURLHost(raw string) string {
 	return u.Hostname()
 }
 
-// platformHosts are the names users' certificates and domains must stay off.
+// platformHosts are the names users' certificates and domains must stay off: every region's
+// service and S3 domains, the console and monitoring.
 func (l *domainLookup) platformHosts() []string {
 	l.readConfig()
-	return []string{strings.ToLower(strings.TrimSuffix(l.domain, ".")), l.console, l.storage, l.monitoring}
+	return append([]string{l.console, l.monitoring}, l.regions...)
 }
 
 func (l *domainLookup) hostnameAllowed(host string) bool {
@@ -159,11 +158,11 @@ func (l *domainLookup) target(svc *core.Record) string {
 	if ns == nil {
 		return ""
 	}
-	l.readConfig()
-	if l.domain == "" {
+	domain := serviceDomain(l.app, svc)
+	if domain == "" {
 		return ""
 	}
-	return serviceHost(svc.GetString("name"), ns.GetString("slug"), l.domain)
+	return serviceHost(svc.GetString("name"), ns.GetString("slug"), domain)
 }
 
 func (l *domainLookup) active(d *core.Record) bool {
@@ -483,13 +482,17 @@ func saveDomainVerification(app core.App, id, target, method, token string, matc
 // Invalidation is transactional with the rename/type change; render and ask also
 // check the current target so no stale verification can authorize a changed service.
 func (p *Platform) bindDomains() {
-	p.app.OnRecordUpdate("services", "namespaces", "platform_config").BindFunc(func(e *core.RecordEvent) error {
-		changed := fieldsChanged(e.Record, "name", "namespace", "type")
-		if e.Record.Collection().Name == "namespaces" {
+	p.app.OnRecordUpdate("services", "namespaces", "regions").BindFunc(func(e *core.RecordEvent) error {
+		changed := false
+		switch e.Record.Collection().Name {
+		case "services":
+			// A new tier in another region gives the service another hostname.
+			changed = fieldsChanged(e.Record, "name", "namespace", "type") ||
+				(fieldsChanged(e.Record, "tier") && tierRegionID(e.App, e.Record.GetString("tier")) != tierRegionID(e.App, e.Record.Original().GetString("tier")))
+		case "namespaces":
 			changed = fieldsChanged(e.Record, "slug")
-		}
-		if e.Record.Collection().Name == "platform_config" {
-			changed = (e.Record.GetString("key") == "services.domain" || e.Record.Original().GetString("key") == "services.domain") && fieldsChanged(e.Record, "key", "scope", "value")
+		case "regions":
+			changed = fieldsChanged(e.Record, "services_domain")
 		}
 		if !changed {
 			return e.Next()
@@ -503,10 +506,10 @@ func (p *Platform) bindDomains() {
 			if e.Record.Collection().Name == "namespaces" {
 				field = "namespace"
 			}
-			// services.domain changes every service's hostname. An empty HashExp builds an
-			// invalid WHERE (), so all domains are read without one.
+			// A region's services domain changes the hostname of every service in it. An empty
+			// HashExp builds an invalid WHERE (), so all domains are read without one.
 			var filters []dbx.Expression
-			if e.Record.Collection().Name != "platform_config" {
+			if e.Record.Collection().Name != "regions" {
 				filters = append(filters, dbx.HashExp{field: e.Record.Id})
 			}
 			domains, err := tx.FindAllRecords("domains", filters...)
@@ -514,6 +517,12 @@ func (p *Platform) bindDomains() {
 				return err
 			}
 			for _, d := range domains {
+				if e.Record.Collection().Name == "regions" {
+					svc, err := tx.FindRecordById("services", d.GetString("service"))
+					if err != nil || serviceRegionID(tx, svc) != e.Record.Id {
+						continue
+					}
+				}
 				if d.GetString("verification_method") == "txt" && domainActive(tx, d) {
 					continue
 				}
@@ -573,11 +582,11 @@ func (p *Platform) recheckDomains(ctx context.Context) {
 	}
 }
 
-// Probe the local edge, not arbitrary DNS destinations. A valid certificate and
-// our domain-specific marker prove both HTTPS and the applied route. No redirects.
-func probeDomainHTTPS(ctx context.Context, host, id string) error {
+// Probe the service's region edge at edge (host:port), not arbitrary DNS destinations. A valid
+// certificate and our domain-specific marker prove both HTTPS and the applied route. No redirects.
+func probeDomainHTTPS(ctx context.Context, host, id, edge string) error {
 	transport := &http.Transport{TLSClientConfig: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", "127.0.0.1:443")
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", edge)
 	}}
 	return probeDomainHTTPSWithTransport(ctx, host, id, transport)
 }
@@ -627,14 +636,18 @@ func (p *Platform) checkDomainHTTPS(ctx context.Context) {
 		// The edge skips an uploaded certificate that overlaps other hostnames, so say why.
 		var conflict string
 		var probeErr error
+		edge := "127.0.0.1:443"
+		if svc := lookup.service(d.GetString("service")); svc != nil {
+			edge = edgeDialAddress(p.app, serviceRegionID(p.app, svc))
+		}
 		if d.GetString("certificate_mode") == "uploaded" {
 			if conflict = uploadedCertificateConflict(p.app, d); conflict != "" {
 				probeErr = errors.New(conflict)
 			} else {
-				probeErr = probeUploadedDomainHTTPS(ctx, d)
+				probeErr = probeUploadedDomainHTTPS(ctx, d, edge)
 			}
 		} else {
-			probeErr = probeDomainHTTPS(ctx, d.GetString("hostname"), d.Id)
+			probeErr = probeDomainHTTPS(ctx, d.GetString("hostname"), d.Id, edge)
 		}
 		_ = p.app.RunInTransaction(func(tx core.App) error {
 			fresh, err := tx.FindRecordById("domains", d.Id)
@@ -667,7 +680,7 @@ func (p *Platform) checkDomainHTTPS(ctx context.Context) {
 				fresh.Set("last_error", "Waiting for the edge to serve the uploaded certificate and domain route.")
 			default:
 				fresh.Set("status", "configuring")
-				fresh.Set("last_error", "Waiting for the edge route and a trusted HTTPS certificate. Check that DNS points to this edge and ports 80 and 443 are reachable.")
+				fresh.Set("last_error", "Waiting for the edge route and a trusted HTTPS certificate. Check that DNS points to the service hostname and ports 80 and 443 are reachable.")
 			}
 			return tx.Save(fresh)
 		})

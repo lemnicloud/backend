@@ -72,3 +72,22 @@ func TestRenderRuntimes(t *testing.T) {
 		t.Fatalf("an empty row was written: %s, %v", html, err)
 	}
 }
+
+// With several regions, the table gets a switch, and only the first region's groups show.
+func TestRenderSizesRegionSwitch(t *testing.T) {
+	sgp := ModelRegion{ID: "r1", Name: "sgp1", DisplayName: "Singapore", Country: "SG"}
+	jkt := ModelRegion{ID: "r2", Name: "jkt1", DisplayName: "Jakarta", Country: "ID"}
+	tier := []ModelTier{{ID: "t", Name: "x1", CPU: 0.5, MemoryMB: 512}}
+	html, err := RenderSizes([]Model{{Name: "X", Region: sgp, Tiers: tier}, {Name: "X", Region: jkt, Tiers: tier}}, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`class="sizes-regions`, `data-region="sgp1" aria-checked="true"`, `data-region="jkt1" aria-checked="false"`, "\U0001F1F8\U0001F1EC", `<tbody data-region="jkt1" hidden>`, `<tbody data-region="sgp1">`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %q in %s", want, html)
+		}
+	}
+	if html, _ := RenderSizes([]Model{{Name: "X", Region: sgp, Tiers: tier}}, 0, 0, 0); strings.Contains(html, "sizes-regions") {
+		t.Error("one region needs no switch")
+	}
+}

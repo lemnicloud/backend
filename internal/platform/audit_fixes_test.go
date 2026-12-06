@@ -89,6 +89,7 @@ func TestPrivateTiersAndPoolsAreRefused(t *testing.T) {
 	hidden.Set("name", "hidden")
 	hidden.Set("cpu_overcommit", 1)
 	hidden.Set("memory_overcommit", 1)
+	hidden.Set("region", testRegion(t, f.app).Id)
 	if err := f.app.Save(hidden); err != nil {
 		t.Fatal(err)
 	}
@@ -191,9 +192,7 @@ func TestStoragePolicySkipsOtherRunners(t *testing.T) {
 // B3: a namespace can have at most maxS3KeysPerNamespace S3 keys.
 func TestS3KeyCap(t *testing.T) {
 	f := newWebhookFixture(t)
-	if _, err := f.app.FindFirstRecordByFilter("platform_config", "key='storage.domain'"); err != nil {
-		mustCreate(t, f.app, "platform_config", map[string]any{"scope": "global", "key": "storage.domain", "value": "s3.example.com"})
-	}
+	setConfig(t, f.app, storageDomainKey, "s3.example.com")
 	nsID := f.svc.GetString("namespace")
 	for i := 0; i < maxS3KeysPerNamespace; i++ {
 		mustCreate(t, f.app, "secrets", map[string]any{"namespace": nsID, "name": fmt.Sprintf("key %d", i), "kind": "s3", "access_key_id": fmt.Sprintf("ac%018d", i), "secret": "x"})

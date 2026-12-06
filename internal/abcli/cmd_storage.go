@@ -2,11 +2,13 @@ package abcli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 )
 
 func init() {
@@ -50,7 +52,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			return x.print(raw, view{Columns: []string{"name", "service", "mount_path", "size_mb", "used_bytes", "status", "s3"}, Expand: map[string]string{"service": "name"}})
+			return x.print(raw, view{Columns: []string{"name", "region_name", "service", "mount_path", "size_mb", "used_bytes", "status", "s3"}, Expand: map[string]string{"service": "name"}})
 		},
 	})
 	addCommand(&command{
@@ -71,10 +73,11 @@ func init() {
 	})
 	addCommand(&command{
 		Noun: "volume", Verb: "create", Short: "Create a volume", Level: LevelWrite,
-		Long:     "Create a volume, attached to a service at a mount path under /srv. A service with a volume runs one cell.",
+		Long: "Create a volume, attached to a service at a mount path under /srv, in the service's region. A service with a volume runs one cell. " +
+			"Without --service, the volume is created in --region, which defaults to the only region when there is one.",
 		Args:     []arg{{Name: "name", Help: "Volume name."}},
-		Flags:    volumeFlags,
-		Examples: []string{"volume create data --service db --mount data --size 1024"},
+		Flags:    append([]flag{{Name: "region", Kind: kindString, Help: "Region for a volume without --service, such as sgp1. abcli region list shows them."}}, volumeFlags...),
+		Examples: []string{"volume create data --service db --mount data --size 1024", "volume create files --region sgp1 --size 1024"},
 		Run: func(x *ctx) error {
 			body, err := volumeBody(x)
 			if err != nil {
@@ -91,7 +94,16 @@ func init() {
 				}
 			}
 			if service, _ := body["service"].(string); service != "" {
+				if x.changed("region") {
+					return usage("a volume for a service is in the service's region; leave out --region")
+				}
 				pool, err := x.servicePool(service)
+				if err != nil {
+					return err
+				}
+				body["pool"] = pool
+			} else {
+				pool, err := x.regionPool(x.str("region"))
 				if err != nil {
 					return err
 				}
@@ -243,7 +255,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			return x.print(raw, view{Columns: []string{"name", "ip_range", "created"}})
+			return x.print(raw, view{Columns: []string{"name", "region_name", "ip_range", "created"}})
 		},
 	})
 	addCommand(&command{
@@ -264,15 +276,23 @@ func init() {
 	})
 	addCommand(&command{
 		Noun: "network", Verb: "create", Short: "Create a private network", Level: LevelWrite,
-		Args:     []arg{{Name: "name", Help: "Network name."}},
-		Flags:    []flag{{Name: "ip-range", Kind: kindString, Help: "IPv4 CIDR range. Chosen for you when left out."}},
-		Examples: []string{"network create backend"},
+		Args: []arg{{Name: "name", Help: "Network name."}},
+		Long: "Create a private network in a region. Only services in that region can join it, and its region can't change later.",
+		Flags: []flag{
+			{Name: "ip-range", Kind: kindString, Help: "IPv4 CIDR range. Chosen for you when left out."},
+			{Name: "region", Kind: kindString, Help: "Region, such as sgp1. Defaults to the only region when there is one. abcli region list shows them."},
+		},
+		Examples: []string{"network create backend", "network create backend --region sgp1"},
 		Run: func(x *ctx) error {
 			ns, err := x.namespace()
 			if err != nil {
 				return err
 			}
-			body := map[string]any{"name": x.arg(0), "namespace": ns}
+			region, err := x.region(x.str("region"))
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"name": x.arg(0), "namespace": ns, "region": region.ID}
 			x.set(body, map[string]string{"ip-range": "ip_range"})
 			if body["ip_range"] == nil {
 				free, err := x.freeNetworkRange(ns)
@@ -420,6 +440,59 @@ func (x *ctx) servicePool(service string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// platformRegion is a region from /api/platform/regions.
+type platformRegion struct {
+	ID, Name    string
+	DisplayName string `json:"display_name"`
+}
+
+// region finds a region by name or ID. Empty is the only region, when there is one.
+func (x *ctx) region(ref string) (platformRegion, error) {
+	raw, err := x.get("/api/platform/regions", nil)
+	if err != nil {
+		return platformRegion{}, err
+	}
+	var list struct{ Items []platformRegion }
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return platformRegion{}, errors.New("could not read the platform's regions")
+	}
+	var names []string
+	for _, r := range list.Items {
+		if ref != "" && (strings.EqualFold(r.Name, ref) || r.ID == ref) {
+			return r, nil
+		}
+		names = append(names, r.Name)
+	}
+	switch {
+	case len(list.Items) == 0:
+		return platformRegion{}, errors.New("no region has tiers on offer yet")
+	case ref == "" && len(list.Items) == 1:
+		return list.Items[0], nil
+	case ref == "":
+		return platformRegion{}, usage("--region is required. Regions: %s", strings.Join(names, ", "))
+	}
+	return platformRegion{}, usage("no region %q. Regions: %s", ref, strings.Join(names, ", "))
+}
+
+// regionPool is the runner pool a volume without a service goes in, in a region: the pool of the
+// region's first tier group.
+func (x *ctx) regionPool(ref string) (string, error) {
+	region, err := x.region(ref)
+	if err != nil {
+		return "", err
+	}
+	models, err := x.models()
+	if err != nil {
+		return "", err
+	}
+	for _, m := range models {
+		if m.Region.ID == region.ID {
+			return m.Pool, nil
+		}
+	}
+	return "", fmt.Errorf("region %s has no tiers on offer", region.Name)
 }
 
 // freeNetworkRange picks a 10.x.0.0/24 range that no network in the namespace overlaps.

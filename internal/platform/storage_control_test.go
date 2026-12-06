@@ -43,7 +43,7 @@ func directStorageFixture(t *testing.T) (core.App, *core.Record, *core.Record, *
 	}
 	encoded, _ := json.Marshal([]string{ns.Id})
 	mustCreate(t, app, "platform_config", map[string]any{"scope": "global", "key": "storage.direct_namespaces", "value": json.RawMessage(encoded)})
-	mustCreate(t, app, "platform_config", map[string]any{"scope": "global", "key": "storage.domain", "value": "s3.example.com"})
+	setConfig(t, app, storageDomainKey, "s3.example.com")
 	secret := mustCreate(t, app, "secrets", map[string]any{"namespace": ns.Id, "name": "S3 test", "kind": "s3", "access_key_id": "ac123456789012345678", "secret": "HIGH_ENTROPY_TEST_SECRET"})
 	return app, ns, runner, volume, secret
 }

@@ -11,22 +11,58 @@ func (p *Platform) bindServiceLabels() {
 		e.Record.SetRaw("runtime_name", relationName(e.App, "runtimes", e.Record.GetString("runtime")))
 		e.Record.SetRaw("tier_name", relationName(e.App, "tiers", e.Record.GetString("tier")))
 		e.Record.SetRaw("url", serviceURL(e.App, e.Record))
+		region := findRegion(e.App, serviceRegionID(e.App, e.Record))
+		e.Record.SetRaw("region_name", recordString(region, "name"))
+		return e.Next()
+	})
+	// A network and a volume carry their region's name; a volume also its region's S3 domain,
+	// for its endpoint.
+	p.app.OnRecordEnrich("networks").BindFunc(func(e *core.RecordEnrichEvent) error {
+		e.Record.WithCustomData(true)
+		e.Record.SetRaw("region_name", recordString(findRegion(e.App, e.Record.GetString("region")), "name"))
+		return e.Next()
+	})
+	p.app.OnRecordEnrich("volumes").BindFunc(func(e *core.RecordEnrichEvent) error {
+		e.Record.WithCustomData(true)
+		region := findRegion(e.App, volumeRegionID(e.App, e.Record))
+		e.Record.SetRaw("region", recordString(region, "id"))
+		e.Record.SetRaw("region_name", recordString(region, "name"))
+		e.Record.SetRaw("s3_domain", recordString(region, "s3_domain"))
 		return e.Next()
 	})
 }
 
-// serviceURL is a web service's public platform URL, or "" for other services and when the
-// platform has no services domain.
+// serviceURL is a web service's public platform URL, or "" for other services and when its
+// region has no services domain.
 func serviceURL(app core.App, svc *core.Record) string {
-	domain := ServicesDomain(app)
-	if svc.GetString("type") != "web" || domain == "" {
+	if svc.GetString("type") != "web" {
+		return ""
+	}
+	if host := serviceHostOf(app, svc); host != "" {
+		return "https://" + host
+	}
+	return ""
+}
+
+// serviceHostOf is a service's platform hostname in its region's services domain, or "" when
+// the region or the namespace is missing.
+func serviceHostOf(app core.App, svc *core.Record) string {
+	domain := serviceDomain(app, svc)
+	if domain == "" {
 		return ""
 	}
 	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))
 	if err != nil {
 		return ""
 	}
-	return "https://" + serviceHost(svc.GetString("name"), ns.GetString("slug"), domain)
+	return serviceHost(svc.GetString("name"), ns.GetString("slug"), domain)
+}
+
+func recordString(r *core.Record, field string) string {
+	if r == nil {
+		return ""
+	}
+	return r.GetString(field)
 }
 
 func relationName(app core.App, collection, id string) string {

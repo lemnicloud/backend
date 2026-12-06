@@ -68,10 +68,23 @@ repository, no editor code, and no start command or build script. When it has
 a `required_mount_path`, attach a volume after create (step 4) so its data
 persists.
 
-## 2. Choose the tier
+## 2. Choose the region and tier
+
+A service runs in its tier's region, such as `sgp1` (Singapore), and its URL
+uses that region's domain. `region list` shows the regions. With one region,
+there's nothing to choose. With several:
+
+- By default, use the first region, or the one closest to where the user says
+  their visitors are. For a technical user, name the region and ask, since a
+  service with a volume can't move to another region later.
+- Tier names are unique only within a region: pass `--region` with `--tier`
+  when several regions have that tier. `tier list --region <region>` lists one
+  region's tiers.
+- A network belongs to one region, and only services in that region can join
+  it. Create the network in the service's region.
 
 **Unless the user explicitly asks for a tier, use the smallest one:** the
-first tier `runtime show <runtime>` lists.
+first tier `runtime show <runtime>` lists for the region.
 
 - Don't size up for expected traffic or "to be safe". A request like "a
   bigger tier", "2 GB of memory", or a tier name is explicit: pick the

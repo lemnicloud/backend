@@ -28,15 +28,23 @@ func (n certificateNeed) names() []string {
 	return []string{n.subject}
 }
 
-// certificateNeeds lists the certificates an edge should hold, from what exists, not from
-// what is running. A namespace gets its services wildcard once it has a web service and
-// its S3 certificate (endpoint and bucket wildcard) once it has an S3 volume. Changing
-// services.domain or storage.domain changes every subject, and the next certificate pass
-// issues the new ones.
+// certificateNeeds lists the certificates an edge should hold, from what exists in its region,
+// not from what is running. A namespace gets its services wildcard on the region's services
+// domain once it has a web service there, and its S3 certificate (endpoint and bucket
+// wildcard) on the region's S3 domain once it has an S3 volume there. Changing a region's
+// domains changes every subject, and the next certificate pass issues the new ones.
 //
 // Platform names are always issued with DNS-01, never HTTP-01: an edge without a DNS
 // provider gets none. Active custom domains without an uploaded certificate use HTTP-01.
 func certificateNeeds(app core.App, edge *core.Record) ([]certificateNeed, error) {
+	region := findRegion(app, edge.GetString("region"))
+	if region == nil {
+		return nil, nil
+	}
+	regions, err := loadRegionIndex(app)
+	if err != nil {
+		return nil, err
+	}
 	namespaces, err := app.FindAllRecords("namespaces")
 	if err != nil {
 		return nil, err
@@ -54,11 +62,17 @@ func certificateNeeds(app core.App, edge *core.Record) ([]certificateNeed, error
 		}
 	}
 
-	services, err := app.FindAllRecords("services", dbx.HashExp{"type": "web"})
+	allServices, err := app.FindAllRecords("services", dbx.HashExp{"type": "web"})
 	if err != nil {
 		return nil, err
 	}
-	if domain := configString(app, "services.domain"); domain != "" {
+	services := allServices[:0]
+	for _, svc := range allServices {
+		if regions.service(svc) == region.Id {
+			services = append(services, svc)
+		}
+	}
+	if domain := region.GetString("services_domain"); domain != "" {
 		for _, svc := range services {
 			ns := svc.GetString("namespace")
 			slug := slugs[ns]
@@ -69,7 +83,7 @@ func certificateNeeds(app core.App, edge *core.Record) ([]certificateNeed, error
 		}
 	}
 
-	if domain := configString(app, storageDomainKey); domain != "" {
+	if domain := region.GetString("s3_domain"); domain != "" {
 		volumes, err := app.FindRecordsByFilter("volumes", "s3=true && desired_state!='deleted'", "id", 0, 0)
 		if err != nil {
 			return nil, err
@@ -78,7 +92,7 @@ func certificateNeeds(app core.App, edge *core.Record) ([]certificateNeed, error
 		for _, v := range volumes {
 			ns := v.GetString("namespace")
 			slug := slugs[ns]
-			if slug == "" || !direct[ns] {
+			if slug == "" || !direct[ns] || regions.pool[v.GetString("pool")] != region.Id {
 				continue
 			}
 			add(certificateNeed{subject: slug + "." + domain, scope: ns, dns: true, storage: true})

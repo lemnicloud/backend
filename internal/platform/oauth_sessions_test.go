@@ -115,7 +115,7 @@ func TestOAuthSessionsShareConnectionChoices(t *testing.T) {
 	}
 	usage := func(ns *core.Record) string { return "/api/namespaces/" + ns.Id + "/usage" }
 	network := func(ns *core.Record, name, cidr string) string {
-		return fmt.Sprintf(`{"namespace":%q,"name":%q,"ip_range":%q}`, ns.Id, name, cidr)
+		return fmt.Sprintf(`{"namespace":%q,"name":%q,"ip_range":%q,"region":%q}`, ns.Id, name, cidr, testRegion(t, app).Id)
 	}
 
 	laptop := connect([]string{"namespaces:read"}, `{"namespaces":["`+personal.Id+`"]}`)

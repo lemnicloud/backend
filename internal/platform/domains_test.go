@@ -20,7 +20,7 @@ func domainFixture(t testing.TB) (*tests.TestApp, *core.Record, *core.Record) {
 	t.Helper()
 	app := newApp(t)
 	svc, _, _ := deployFixture(t, app, 1)
-	mustCreate(t, app, "platform_config", map[string]any{"key": "services.domain", "scope": "global", "value": "apps.example.com"})
+	setConfig(t, app, "services.domain", "apps.example.com")
 	mustCreate(t, app, "platform_config", map[string]any{"key": "edge.tls_ask_url", "scope": "global", "value": "http://127.0.0.1:3000/internal/tls/ask"})
 	mustCreate(t, app, "domain_targets", map[string]any{"hostname": domainTarget(app, svc), "service_id": svc.Id})
 	d := mustCreate(t, app, "domains", map[string]any{"hostname": "app.customer.com", "namespace": svc.GetString("namespace"), "service": svc.Id, "status": "pending", "last_checked_at": types.NowDateTime()})
@@ -180,12 +180,5 @@ func TestDomainHTTPSProbe(t *testing.T) {
 // can't be renamed, so this is how a hostname changes.
 func moveServicesDomain(t testing.TB, app core.App, domain string) {
 	t.Helper()
-	cfg, err := app.FindFirstRecordByData("platform_config", "key", "services.domain")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Set("value", domain)
-	if err := app.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
+	setConfig(t, app, "services.domain", domain)
 }

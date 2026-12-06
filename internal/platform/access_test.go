@@ -156,5 +156,3 @@ func TestAPIReferenceMatchesRouteLevels(t *testing.T) {
 		}
 	}
 }
-
-

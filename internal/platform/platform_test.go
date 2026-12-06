@@ -40,6 +40,11 @@ func create(t testing.TB, app core.App, collection string, fields map[string]any
 		delete(fields, "pool")
 		fields["group"] = poolGroup(t, app, pool).Id
 	}
+	// Pools, edges and networks are in the test region unless a test names one.
+	if _, ok := fields["region"]; !ok && (collection == "runner_pools" || collection == "edges" || collection == "networks") {
+		fields = maps.Clone(fields)
+		fields["region"] = testRegion(t, app).Id
+	}
 	col, err := app.FindCollectionByNameOrId(collection)
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +54,32 @@ func create(t testing.TB, app core.App, collection string, fields map[string]any
 		r.Set(k, v)
 	}
 	return r, app.Save(r)
+}
+
+// storageDomainKey is what tests call the S3 domain in setConfig; it's the test region's.
+const storageDomainKey = "storage.domain"
+
+// testRegion is the region tests' pools, edges and networks are in, created on first use.
+func testRegion(t testing.TB, app core.App) *core.Record {
+	t.Helper()
+	if r, err := app.FindFirstRecordByData("regions", "name", "test1"); err == nil {
+		return r
+	}
+	col, err := app.FindCollectionByNameOrId("regions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := core.NewRecord(col)
+	r.Load(map[string]any{"name": "test1", "display_name": "Test", "country": "SG", "services_domain": "apps.test", "enabled": true})
+	if err := app.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	// Read back, so the record's original is the saved one.
+	saved, err := app.FindRecordById("regions", r.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
 }
 
 // poolGroup is the tier group tests use for a runner pool's tiers, created on first use.

@@ -535,9 +535,23 @@ func init() {
 		},
 	})
 
+	addNoun(noun{Name: "region", Short: "See the regions services can run in", Group: "platform"})
 	addNoun(noun{Name: "runtime", Short: "See the runtimes services can use", Group: "platform"})
 	addNoun(noun{Name: "tier", Short: "See the sizes services can run at", Group: "platform"})
 	addNoun(noun{Name: "platform", Short: "See platform settings", Group: "platform"})
+	addCommand(&command{
+		Noun: "region", Verb: "list", Short: "List regions with their domains",
+		Long:     "List the regions with tiers on offer. A service runs in its tier's region, and a network belongs to one region. A region's services domain is where its services get their URLs.",
+		Examples: []string{"region list"},
+		Intents:  []string{"location", "where", "datacenter", "country"},
+		Run: func(x *ctx) error {
+			raw, err := x.get("/api/platform/regions", nil)
+			if err != nil {
+				return err
+			}
+			return x.print(raw, view{Columns: []string{"name", "display_name", "country", "services_domain", "s3_domain", "ondemand_available"}})
+		},
+	})
 	addCommand(&command{
 		Noun: "runtime", Verb: "list", Short: "List runtimes with their minimum size and smallest tier",
 		Examples: []string{"runtime list"},
@@ -563,9 +577,10 @@ func init() {
 		},
 	})
 	addCommand(&command{
-		Noun: "tier", Verb: "list", Short: "List tiers by model",
+		Noun: "tier", Verb: "list", Short: "List tiers by region and model",
 		Args:     []arg{{Name: "runtime", Help: "Only tiers this runtime can use.", Optional: true}},
-		Examples: []string{"tier list", "tier list node-24"},
+		Flags:    []flag{{Name: "region", Kind: kindString, Help: "Only tiers in this region, such as sgp1."}},
+		Examples: []string{"tier list", "tier list node-24", "tier list --region sgp1"},
 		Run: func(x *ctx) error {
 			models, err := x.models()
 			if err != nil {
@@ -581,6 +596,9 @@ func init() {
 			}
 			var rows []map[string]any
 			for i, m := range full {
+				if r := x.str("region"); r != "" && !strings.EqualFold(models[i].Region.Name, r) && models[i].Region.ID != r {
+					continue
+				}
 				if x.arg(0) != "" {
 					match := false
 					for _, r := range models[i].Runtimes {
@@ -595,14 +613,14 @@ func init() {
 				tiers, _ := m["tiers"].([]any)
 				for _, t := range tiers {
 					tier, _ := t.(map[string]any)
-					row := map[string]any{"model": m["name"]}
+					row := map[string]any{"region": models[i].Region.Name, "model": m["name"]}
 					for _, k := range []string{"name", "cpu", "memory_mb", "credits_per_hour"} {
 						row[k] = tier[k]
 					}
 					rows = append(rows, row)
 				}
 			}
-			return x.printValue(rows, view{Columns: []string{"model", "name", "cpu", "memory_mb", "credits_per_hour"}})
+			return x.printValue(rows, view{Columns: []string{"region", "model", "name", "cpu", "memory_mb", "credits_per_hour"}})
 		},
 	})
 	addCommand(&command{

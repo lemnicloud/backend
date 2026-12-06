@@ -20,6 +20,7 @@ var serviceArg = arg{Name: "service", Help: "Service name."}
 var serviceFlags = []flag{
 	{Name: "type", Kind: kindString, Help: "web (public), private (private network only), or worker (no port)."},
 	{Name: "tier", Kind: kindString, Help: "Tier name, such as x1. abcli tier list shows them."},
+	{Name: "region", Kind: kindString, Help: "Region the tier is in, such as sgp1. Needed only when several regions have a tier of that name. abcli region list shows them."},
 	{Name: "repo", Kind: kindString, Help: "Git repository URL to deploy from."},
 	{Name: "ref", Kind: kindString, Help: "Git branch, tag, or commit to deploy."},
 	{Name: "root-dir", Kind: kindString, Help: "Directory in the repository to build and run from."},
@@ -64,7 +65,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			return x.print(sortItems(raw, "name", false), view{Columns: []string{"name", "type", "desired_state", "runtime_name", "tier_name", "cell_count", "url"}})
+			return x.print(sortItems(raw, "name", false), view{Columns: []string{"name", "type", "desired_state", "runtime_name", "region_name", "tier_name", "cell_count", "url"}})
 		},
 	})
 	addCommand(&command{
@@ -246,6 +247,7 @@ func init() {
 		Flags: []flag{
 			{Name: "ref", Kind: kindString, Help: "Git ref the branch deploys."},
 			{Name: "tier", Kind: kindString, Help: "Tier name. Defaults to the service's tier."},
+			{Name: "region", Kind: kindString, Help: "Region of --tier. Defaults to the service's region."},
 			{Name: "join-network", Kind: kindBool, Help: "Join the service's private network."},
 			{Name: "env", Kind: kindStrings, Help: "KEY=VALUE variable for the branch. Repeat for more; given at all, replaces the copied variables."},
 		},
@@ -456,6 +458,7 @@ type platformModel struct {
 	ID       string
 	Name     string
 	Pool     string
+	Region   struct{ ID, Name string }
 	Tiers    []struct{ ID, Name string }
 	Runtimes []struct {
 		ID, Name, Slug           string
@@ -479,14 +482,21 @@ func (x *ctx) models() ([]platformModel, error) {
 	return models, nil
 }
 
-// runtimeAndTier finds a runtime by slug and a tier by name in the same model.
-func (x *ctx) runtimeAndTier(runtime, tier string) (runtimeID, tierID string, err error) {
+// runtimeAndTier finds a runtime by slug and a tier by name in the same model. Tier names are
+// unique within a region, so region (a name or ID) picks between regions that share one; empty
+// accepts any region as long as only one has the tier.
+func (x *ctx) runtimeAndTier(runtime, tier, region string) (runtimeID, tierID string, err error) {
 	models, err := x.models()
 	if err != nil {
 		return "", "", err
 	}
 	var tiers []string
+	type match struct{ runtime, tier, region string }
+	var matches []match
 	for _, m := range models {
+		if region != "" && !strings.EqualFold(m.Region.Name, region) && m.Region.ID != region {
+			continue
+		}
 		var rt string
 		for _, r := range m.Runtimes {
 			if r.Slug == runtime || r.ID == runtime || r.Name == runtime {
@@ -502,15 +512,26 @@ func (x *ctx) runtimeAndTier(runtime, tier string) (runtimeID, tierID string, er
 				continue
 			}
 			if t.Name == tier || t.ID == tier {
-				return rt, t.ID, nil
+				matches = append(matches, match{rt, t.ID, m.Region.Name})
 			}
 			tiers = append(tiers, t.Name)
 		}
-		if tier == "" {
-			continue
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0].runtime, matches[0].tier, nil
+	case 0:
+	default:
+		var regions []string
+		for _, m := range matches {
+			regions = append(regions, m.region)
 		}
+		return "", "", usage("several regions have tier %q: %s. Pass --region", tier, strings.Join(uniqueStrings(regions), ", "))
 	}
 	if len(tiers) == 0 {
+		if region != "" {
+			return "", "", usage("no runtime %q in region %q. abcli runtime show %s lists its regions", runtime, region, runtime)
+		}
 		return "", "", usage("no runtime %q. abcli runtime list shows them", runtime)
 	}
 	if tier == "" {
@@ -519,9 +540,10 @@ func (x *ctx) runtimeAndTier(runtime, tier string) (runtimeID, tierID string, er
 	return "", "", usage("no tier %q for %s. Tiers: %s", tier, runtime, strings.Join(uniqueStrings(tiers), ", "))
 }
 
-// tierID finds a tier by name in the model of the service's runtime.
-func (x *ctx) tierID(runtimeID, tier string) (string, error) {
-	_, id, err := x.runtimeAndTier(runtimeID, tier)
+// tierID finds a tier by name in the model of the service's runtime, in region (empty: any
+// region that alone has the tier).
+func (x *ctx) tierID(runtimeID, tier, region string) (string, error) {
+	_, id, err := x.runtimeAndTier(runtimeID, tier, region)
 	return id, err
 }
 
@@ -584,8 +606,17 @@ func (x *ctx) serviceBody(runtimeID string, current map[string]any) (map[string]
 			body["network"] = id
 		}
 	}
-	if x.changed("tier") {
-		id, err := x.tierID(runtimeID, x.str("tier"))
+	if x.changed("tier") || x.changed("region") {
+		// A new tier stays in the service's region unless --region moves it.
+		region := x.str("region")
+		if region == "" && current != nil {
+			region, _ = current["region_name"].(string)
+		}
+		tier := x.str("tier")
+		if tier == "" && current != nil {
+			tier, _ = current["tier_name"].(string)
+		}
+		id, err := x.tierID(runtimeID, tier, region)
 		if err != nil {
 			return nil, err
 		}
@@ -747,8 +778,9 @@ func serviceCreate(x *ctx) error {
 		}
 	}
 	tier := x.str("tier")
+	region := x.str("region")
 	if tier == "" && x.interactive {
-		if _, _, err := x.runtimeAndTier(runtime, ""); err != nil {
+		if _, _, err := x.runtimeAndTier(runtime, "", region); err != nil {
 			x.note("%s", strings.TrimPrefix(err.Error(), ErrUsage.Error()+": "))
 		}
 		var err error
@@ -756,7 +788,7 @@ func serviceCreate(x *ctx) error {
 			return err
 		}
 	}
-	runtimeID, tierID, err := x.runtimeAndTier(runtime, tier)
+	runtimeID, tierID, err := x.runtimeAndTier(runtime, tier, region)
 	if err != nil {
 		return err
 	}
@@ -1070,13 +1102,20 @@ func serviceBranch(x *ctx) error {
 	body := map[string]any{"name": x.arg(1)}
 	x.set(body, map[string]string{"ref": "ref", "join-network": "join_network"})
 	if x.changed("tier") {
-		raw, err := x.get("/api/collections/services/records/"+pathID(id), url.Values{"fields": {"runtime"}})
+		raw, err := x.get("/api/collections/services/records/"+pathID(id), nil)
 		if err != nil {
 			return err
 		}
-		var svc struct{ Runtime string }
+		var svc struct {
+			Runtime    string
+			RegionName string `json:"region_name"`
+		}
 		_ = json.Unmarshal(raw, &svc)
-		tier, err := x.tierID(svc.Runtime, x.str("tier"))
+		region := svc.RegionName
+		if x.changed("region") {
+			region = x.str("region")
+		}
+		tier, err := x.tierID(svc.Runtime, x.str("tier"), region)
 		if err != nil {
 			return err
 		}

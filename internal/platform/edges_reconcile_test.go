@@ -60,9 +60,7 @@ func TestOnlyEdgeRelevantChangesWakeEdgeReconciler(t *testing.T) {
 		t.Fatal("monitoring-only config woke the edge reconciler")
 	default:
 	}
-	mustCreate(t, app, "platform_config", map[string]any{
-		"key": "services.domain", "scope": "global", "value": "apps.example",
-	})
+	setConfig(t, app, "services.domain", "apps.example")
 	select {
 	case <-edgeChanged:
 	default:

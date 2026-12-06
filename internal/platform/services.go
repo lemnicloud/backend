@@ -148,8 +148,9 @@ func (p *Platform) bindServices() {
 			return err
 		}
 
+		var network *core.Record
 		if id := r.GetString("network"); id != "" {
-			network, err := e.App.FindRecordById("networks", id)
+			network, err = e.App.FindRecordById("networks", id)
 			if err != nil || network.GetString("namespace") != r.GetString("namespace") {
 				return validation.Errors{"network": validation.NewError("validation_network", "Pick a network in this service's namespace.")}
 			}
@@ -174,6 +175,18 @@ func (p *Platform) bindServices() {
 		tier, err := e.App.FindRecordById("tiers", r.GetString("tier"))
 		if err != nil || !tier.GetBool("enabled") {
 			return validation.Errors{"tier": validation.NewError("validation_unavailable", "This tier isn't available.")}
+		}
+		// A service runs in its tier's region; a new one, or one moving, needs an enabled region.
+		region := findRegion(e.App, tierRegionID(e.App, tier.Id))
+		if region == nil || ((r.IsNew() || fieldsChanged(r, "tier")) && !region.GetBool("enabled")) {
+			return validation.Errors{"tier": validation.NewError("validation_unavailable", "This tier's region isn't available.")}
+		}
+		// Its network must be in the same region. A network made before regions has none yet,
+		// and takes this service's when it's saved (see bindServiceNetworkRegion).
+		if network != nil && network.GetString("region") != "" && network.GetString("region") != region.Id {
+			other := findRegion(e.App, network.GetString("region"))
+			return validation.Errors{"network": validation.NewError("validation_network_region",
+				"Network "+network.GetString("name")+" is in "+recordString(other, "display_name")+", and this service runs in "+region.GetString("display_name")+". Pick a network in the service's region.")}
 		}
 		runtime, err = e.App.FindRecordById("runtimes", r.GetString("runtime"))
 		if err != nil || !runtime.GetBool("enabled") || runtime.GetBool("base") {
