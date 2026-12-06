@@ -77,16 +77,16 @@ func (p *Provider) authorizeClient(e *core.RequestEvent, id, callback string) (*
 	return client, err
 }
 
-// cimdURL parses a client ID as a metadata document URL on an allowed host.
+// cimdURL parses a client ID as a metadata document URL. Any host may publish one; fetchCIMD
+// refuses addresses that aren't public.
 func (p *Provider) cimdURL(app core.App, id string) (*url.URL, bool) {
-	if p.config.CIMDHosts == nil || len(id) > 512 {
+	if len(id) > 512 {
 		return nil, false
 	}
 	u, err := url.Parse(id)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
 		strings.Contains(id, "#") || u.EscapedPath() == "" || u.EscapedPath() == "/" || (u.Port() != "" && u.Port() != "443") ||
-		slices.ContainsFunc(strings.Split(u.Path, "/"), func(part string) bool { return part == "." || part == ".." }) ||
-		!slices.Contains(p.config.CIMDHosts(app), strings.ToLower(u.Hostname())) {
+		slices.ContainsFunc(strings.Split(u.Path, "/"), func(part string) bool { return part == "." || part == ".." }) {
 		return nil, false
 	}
 	return u, true

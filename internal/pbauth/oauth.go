@@ -46,14 +46,13 @@ type Config struct {
 	Approved   func(*core.Record) bool
 	// Approve runs in the approval transaction for namespace access. The connection's choices
 	// apply to every session of the connection, so it keeps no per-session state.
-	Approve   func(core.App, *core.Record, *core.Record, *core.Record, Decision) error
-	Choices   func(core.App, *core.Record, *core.Record) (any, error)
-	Claims    func(*core.Record, []string) map[string]any
-	CIMDHosts func(core.App) []string
-	// DCRClients lists the callbacks clients may register for themselves. Without entries,
-	// dynamic registration is off.
-	DCRClients func(core.App) []DCREntry
-	// RegisterLimit rate limits registrations by key: "address:<ip>", then "entry:<name>".
+	Approve func(core.App, *core.Record, *core.Record, *core.Record, Decision) error
+	Choices func(core.App, *core.Record, *core.Record) (any, error)
+	Claims  func(*core.Record, []string) map[string]any
+	// VerifiedClients lists the callbacks the operator has checked, with the app each belongs
+	// to. It doesn't limit who may connect: the consent page warns about the rest.
+	VerifiedClients func(core.App) []VerifiedClient
+	// RegisterLimit rate limits registrations by key: "address:<ip>", then "host:<callback host>".
 	RegisterLimit   func(key string) time.Duration
 	IdentityEnabled func(core.App) bool
 	Limit           func(address, client string) time.Duration
@@ -201,12 +200,8 @@ func (p *Provider) Metadata(e *core.RequestEvent) error {
 		"token_endpoint_auth_methods_supported":          []string{"none", "client_secret_basic", "client_secret_post"},
 		"revocation_endpoint_auth_methods_supported":     []string{"none", "client_secret_basic", "client_secret_post"},
 		"authorization_response_iss_parameter_supported": true,
-	}
-	if p.config.CIMDHosts != nil && len(p.config.CIMDHosts(e.App)) != 0 {
-		metadata["client_id_metadata_document_supported"] = true
-	}
-	if len(p.dcrEntries(e.App)) != 0 {
-		metadata["registration_endpoint"] = p.config.Issuer + "/oauth/register"
+		"client_id_metadata_document_supported":          true,
+		"registration_endpoint":                          p.config.Issuer + "/oauth/register",
 	}
 	return e.JSON(http.StatusOK, metadata)
 }

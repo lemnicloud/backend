@@ -248,26 +248,14 @@ func (p *Platform) oauthIdentityClaims(user *core.Record, scopes []string) map[s
 	return claims
 }
 
-func oauthCIMDHosts(app core.App) []string {
-	record, err := app.FindFirstRecordByFilter("platform_config", "scope = 'global' && key = 'oauth.cimd_hosts'")
+// oauthVerifiedClients reads oauth.verified_callbacks: the callbacks the operator has checked,
+// and the app each belongs to.
+func oauthVerifiedClients(app core.App) []pbauth.VerifiedClient {
+	record, err := app.FindFirstRecordByFilter("platform_config", "scope = 'global' && key = 'oauth.verified_callbacks'")
 	if err != nil {
 		return nil
 	}
-	var hosts []string
-	if err := record.UnmarshalJSONField("value", &hosts); err != nil {
-		return nil
-	}
-	return hosts
-}
-
-// oauthDCRClients reads oauth.dcr_clients: who may register as an OAuth client by itself, and
-// for which callbacks.
-func oauthDCRClients(app core.App) []pbauth.DCREntry {
-	record, err := app.FindFirstRecordByFilter("platform_config", "scope = 'global' && key = 'oauth.dcr_clients'")
-	if err != nil {
-		return nil
-	}
-	var entries []pbauth.DCREntry
+	var entries []pbauth.VerifiedClient
 	if err := record.UnmarshalJSONField("value", &entries); err != nil {
 		return nil
 	}

@@ -89,8 +89,7 @@ func Register(app core.App) *Platform {
 		Approve:         approveOAuthKey,
 		Choices:         oauthNamespaceChoices,
 		Claims:          p.oauthIdentityClaims,
-		CIMDHosts:       oauthCIMDHosts,
-		DCRClients:      oauthDCRClients,
+		VerifiedClients: oauthVerifiedClients,
 		RegisterLimit:   registerLimits.take,
 		IdentityEnabled: oauthIdentityEnabled,
 		Limit: func(address, client string) time.Duration {

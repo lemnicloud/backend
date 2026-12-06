@@ -88,19 +88,45 @@ func TestCleanupRegisteredClients(t *testing.T) {
 	}
 }
 
-func TestDCRPrefixes(t *testing.T) {
-	for prefix, valid := range map[string]bool{
-		"https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-": true,
-		"https://oauth-redirect.googleusercontent.com/":                          false,
-		"https://oauth-redirect.googleusercontent.com":                           false,
-		"http://oauth-redirect.googleusercontent.com/r/":                         false,
-		"https://oauth-redirect.googleusercontent.com/r/?x=":                     false,
-		"https://oauth-redirect.googleusercontent.com/r/%2e":                     false,
-		"https://oauth-redirect.googleusercontent.com/r/./x":                     false,
-		"https://user@oauth-redirect.googleusercontent.com/r/":                   false,
+func TestVerifiedCallbacks(t *testing.T) {
+	const gemini = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-"
+	for callback, valid := range map[string]bool{
+		gemini + "*": true,
+		"https://grok.com/connectors-oauth-exchange-code/":      true,
+		"http://127.0.0.1/callback":                             true,
+		"https://oauth-redirect.googleusercontent.com/*":        false,
+		"https://oauth-redirect.googleusercontent.com*":         false,
+		"http://oauth-redirect.googleusercontent.com/r/*":       false,
+		"https://oauth-redirect.googleusercontent.com/r/?x=*":   false,
+		"https://oauth-redirect.googleusercontent.com/r/%2e*":   false,
+		"https://oauth-redirect.googleusercontent.com/r/./x*":   false,
+		"https://user@oauth-redirect.googleusercontent.com/r/*": false,
+		"https://oauth-redirect.googleusercontent.com/*/r/":     false,
+		"https://oauth-redirect.googleusercontent.com/r/**":     false,
+		"http://evil.example/callback":                          false,
+		"https://grok.com/connectors-oauth-exchange-code/#x":    false,
 	} {
-		if validDCRPrefix(prefix) != valid {
-			t.Errorf("validDCRPrefix(%q) = %v, want %v", prefix, !valid, valid)
+		if validVerifiedCallback(callback) != valid {
+			t.Errorf("validVerifiedCallback(%q) = %v, want %v", callback, !valid, valid)
+		}
+	}
+	for _, test := range []struct {
+		pattern, callback string
+		match             bool
+	}{
+		{gemini + "*", gemini + "b8f94dcf8a92c256", true},
+		{gemini + "*", gemini, false},
+		{gemini + "*", gemini + "x/../../r/attacker", false},
+		{gemini + "*", gemini + "x?next=https://evil.example", false},
+		{gemini + "*", "https://oauth-redirect.googleusercontent.com/r/attacker-project", false},
+		{"https://grok.com/connectors-oauth-exchange-code/", "https://grok.com/connectors-oauth-exchange-code/", true},
+		{"https://grok.com/connectors-oauth-exchange-code/", "https://grok.com/connectors-oauth-exchange-code/x", false},
+		{"https://grok.com/connectors-oauth-exchange-code/", "https://grok.com/connectors-oauth-exchange-code", false},
+		{"http://127.0.0.1/callback", "http://127.0.0.1:5555/callback", true},
+		{"http://127.0.0.1/callback", "http://127.0.0.1:5555/other", false},
+	} {
+		if got := verifiedCallback(test.pattern, test.callback); got != test.match {
+			t.Errorf("verifiedCallback(%q, %q) = %v, want %v", test.pattern, test.callback, got, test.match)
 		}
 	}
 }

@@ -25,8 +25,7 @@ func TestCIMDClientRefresh(t *testing.T) {
 	const id = "https://client.example/oauth/metadata.json"
 	callbacks := []string{"https://client.example/callback"}
 	fetches := 0
-	p := Register(app, Config{Scopes: []string{"namespaces:read", "namespaces:write"},
-		CIMDHosts: func(core.App) []string { return []string{"client.example"} }})
+	p := Register(app, Config{Scopes: []string{"namespaces:read", "namespaces:write"}})
 	p.fetch = func(context.Context, *url.URL) (clientDocument, error) {
 		fetches++
 		return clientDocument{ID: id, Name: "Example agent", Callbacks: slices.Clone(callbacks), AuthMethod: "none"}, nil
@@ -95,8 +94,7 @@ func TestCIMDLoopbackCallback(t *testing.T) {
 	}
 	t.Cleanup(app.Cleanup)
 	const id = "https://claude.example/oauth/claude-code-client-metadata"
-	p := Register(app, Config{Scopes: []string{"namespaces:read"},
-		CIMDHosts: func(core.App) []string { return []string{"claude.example"} }})
+	p := Register(app, Config{Scopes: []string{"namespaces:read"}})
 	p.fetch = func(context.Context, *url.URL) (clientDocument, error) {
 		return clientDocument{ID: id, Name: "Claude Code", AuthMethod: "none",
 			Callbacks: []string{"http://localhost/callback", "http://127.0.0.1/callback"}}, nil

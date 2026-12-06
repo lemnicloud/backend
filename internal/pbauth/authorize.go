@@ -198,7 +198,9 @@ func (p *Provider) Consent(e *core.RequestEvent) error {
 			if prompt == "none" {
 				return reject("login_required")
 			}
-			return e.JSON(http.StatusOK, map[string]any{"client_name": client.GetString("name"), "login_required": true})
+			out := p.consentClient(e.App, client, record.GetString("redirect_uri"))
+			out["login_required"] = true
+			return e.JSON(http.StatusOK, out)
 		}
 		auto := false
 		if identity {
@@ -221,9 +223,10 @@ func (p *Provider) Consent(e *core.RequestEvent) error {
 				return oauthError(e, err)
 			}
 		}
-		return e.JSON(http.StatusOK, map[string]any{"choices": choices, "client_name": client.GetString("name"),
-			"scopes":    intersect(scopes, client.GetStringSlice("scopes")),
-			"resources": intersect(resources, client.GetStringSlice("resources")), "can_approve": p.accountActive(e.Auth), "auto_approve": auto})
+		out := p.consentClient(e.App, client, record.GetString("redirect_uri"))
+		out["choices"], out["scopes"], out["resources"] = choices, intersect(scopes, client.GetStringSlice("scopes")), intersect(resources, client.GetStringSlice("resources"))
+		out["can_approve"], out["auto_approve"] = p.accountActive(e.Auth), auto
+		return e.JSON(http.StatusOK, out)
 	}
 
 	if e.Auth == nil || e.Auth.Collection().Name != p.config.Users {

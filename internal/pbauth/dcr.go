@@ -7,25 +7,15 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
-
-// DCREntry lets clients register themselves for callbacks that start with one of its prefixes,
-// or that equal one of its exact callbacks. The registered client takes the entry's name,
-// whatever name the request gives.
-type DCREntry struct {
-	Name             string   `json:"name"`
-	CallbackPrefixes []string `json:"callback_prefixes,omitempty"`
-	// Callbacks are matched whole, for a client with one fixed callback, such as Grok's.
-	Callbacks []string `json:"callbacks,omitempty"`
-}
 
 const (
 	// maxDCRCallbacks bounds a registration's callbacks. Gemini sends six.
@@ -35,59 +25,8 @@ const (
 	dcrIdle = 7 * 24 * time.Hour
 )
 
-// dcrSuffix is what may follow a prefix: an ID, with nothing that could leave the prefix's path
-// once a browser normalizes the URL.
-var dcrSuffix = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-
-// dcrEntries returns the configured entries, skipping malformed ones.
-func (p *Provider) dcrEntries(app core.App) []DCREntry {
-	if p.config.DCRClients == nil {
-		return nil
-	}
-	var entries []DCREntry
-	for _, entry := range p.config.DCRClients(app) {
-		name := strings.TrimSpace(entry.Name)
-		if name == "" || len(name) > 100 || len(entry.CallbackPrefixes)+len(entry.Callbacks) == 0 ||
-			slices.ContainsFunc(entry.CallbackPrefixes, func(prefix string) bool { return !validDCRPrefix(prefix) }) ||
-			slices.ContainsFunc(entry.Callbacks, func(callback string) bool { return !validDCRPrefix(callback) }) {
-			continue
-		}
-		entries = append(entries, DCREntry{Name: name, CallbackPrefixes: entry.CallbackPrefixes, Callbacks: entry.Callbacks})
-	}
-	return entries
-}
-
-// validDCRPrefix accepts an HTTPS URL with a host and a path, and nothing after the path. Exact
-// callbacks follow the same rule.
-func validDCRPrefix(prefix string) bool {
-	u, err := url.Parse(prefix)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Opaque == "" &&
-		strings.Trim(u.Path, "/") != "" && !strings.ContainsAny(prefix, "?#%\\") && !strings.Contains(u.Path, "/.")
-}
-
-// dcrEntryFor returns the entry that every callback matches.
-func dcrEntryFor(entries []DCREntry, callbacks []string) (DCREntry, bool) {
-	for _, entry := range entries {
-		if !slices.ContainsFunc(callbacks, func(callback string) bool { return !entry.matches(callback) }) {
-			return entry, true
-		}
-	}
-	return DCREntry{}, false
-}
-
-func (entry DCREntry) matches(callback string) bool {
-	if slices.Contains(entry.Callbacks, callback) {
-		return true
-	}
-	for _, prefix := range entry.CallbackPrefixes {
-		if rest, ok := strings.CutPrefix(callback, prefix); ok && dcrSuffix.MatchString(rest) {
-			return true
-		}
-	}
-	return false
-}
-
 type registrationRequest struct {
+	Name          string   `json:"client_name"`
 	Callbacks     []string `json:"redirect_uris"`
 	AuthMethod    *string  `json:"token_endpoint_auth_method"`
 	GrantTypes    []string `json:"grant_types"`
@@ -98,16 +37,12 @@ type registrationError struct{ code, description string }
 
 func (err registrationError) Error() string { return err.description }
 
-// RegisterClient implements dynamic client registration (RFC 7591) for callbacks that match an
-// entry of the DCRClients setting. A public client is an mcp-preset client; a confidential one
-// is a web-preset client with a generated secret. A repeated registration returns the client
-// it created before.
+// RegisterClient implements dynamic client registration (RFC 7591). Anyone may register; the
+// consent page warns about a client unless the request's callback is verified. A public client
+// is an mcp-preset client; a confidential one is a web-preset client with a generated secret. A
+// repeated registration returns the client it created before.
 func (p *Provider) RegisterClient(e *core.RequestEvent) error {
 	e.Response.Header().Set("Cache-Control", "no-store")
-	entries := p.dcrEntries(e.App)
-	if len(entries) == 0 {
-		return e.JSON(http.StatusNotFound, map[string]string{"error": "not_found"})
-	}
 	if p.config.RegisterLimit != nil {
 		if wait := p.config.RegisterLimit("address:" + e.RealIP()); wait != 0 {
 			return rateLimited(e, wait)
@@ -134,17 +69,12 @@ func (p *Provider) RegisterClient(e *core.RequestEvent) error {
 	if err != nil {
 		return p.refuseRegistration(e, names, hosts, err)
 	}
-	entry, ok := dcrEntryFor(entries, request.Callbacks)
-	if !ok {
-		// TEMPORARY: the full callbacks, to read Grok's exact callback. Remove after one attempt.
-		e.App.Logger().Info("OAuth client registration callbacks", "callbacks", request.Callbacks)
-		return p.refuseRegistration(e, names, hosts, registrationError{"invalid_redirect_uri", "This server accepts registrations only for the callbacks of the clients it allows."})
-	}
 	if p.config.RegisterLimit != nil {
-		if wait := p.config.RegisterLimit("entry:" + entry.Name); wait != 0 {
+		if wait := p.config.RegisterLimit("host:" + hosts[0]); wait != 0 {
 			return rateLimited(e, wait)
 		}
 	}
+	name := p.registeredName(e.App, request)
 	callbacks := slices.Clone(request.Callbacks)
 	slices.Sort(callbacks)
 	callbacks = slices.Compact(callbacks)
@@ -152,8 +82,8 @@ func (p *Provider) RegisterClient(e *core.RequestEvent) error {
 	var client *core.Record
 	reused := false
 	err = e.App.RunInTransaction(func(tx core.App) error {
-		existing, err := tx.FindFirstRecordByFilter(clientCollection, "source = 'dcr' && preset = {:preset} && redirect_uris = {:callbacks}",
-			dbx.Params{"preset": preset, "callbacks": strings.Join(callbacks, "\n")})
+		existing, err := tx.FindFirstRecordByFilter(clientCollection, "source = 'dcr' && preset = {:preset} && name = {:name} && redirect_uris = {:callbacks}",
+			dbx.Params{"preset": preset, "name": name, "callbacks": strings.Join(callbacks, "\n")})
 		if err == nil {
 			if existing.GetBool("disabled") {
 				return registrationError{"invalid_client_metadata", "This client is disabled."}
@@ -169,7 +99,7 @@ func (p *Provider) RegisterClient(e *core.RequestEvent) error {
 			return err
 		}
 		client.Set("client_id", "dcr-"+randomValue()[:32])
-		client.Set("name", entry.Name)
+		client.Set("name", name)
 		client.Set("preset", preset)
 		client.Set("source", "dcr")
 		client.Set("redirect_uris", strings.Join(callbacks, "\n"))
@@ -198,7 +128,7 @@ func (p *Provider) RegisterClient(e *core.RequestEvent) error {
 		response["client_secret"] = secret
 		response["client_secret_expires_at"] = 0
 	}
-	e.App.Logger().Info("OAuth client registered", "entry", entry.Name, "client", client.Id, "reused", reused,
+	e.App.Logger().Info("OAuth client registered", "name", name, "client", client.Id, "reused", reused,
 		"auth_method", method, "grant_types", request.GrantTypes, "response_types", request.ResponseTypes,
 		"callback_hosts", hosts, "fields", names)
 	return e.JSON(http.StatusCreated, response)
@@ -209,11 +139,6 @@ func (p *Provider) RegisterClient(e *core.RequestEvent) error {
 func checkRegistration(request registrationRequest) (string, string, error) {
 	if len(request.Callbacks) == 0 || len(request.Callbacks) > maxDCRCallbacks {
 		return "", "", registrationError{"invalid_redirect_uri", "Send 1 to 10 redirect_uris."}
-	}
-	for _, callback := range request.Callbacks {
-		if !validCallback("web", callback) {
-			return "", "", registrationError{"invalid_redirect_uri", "Each redirect URI must be an HTTPS URL."}
-		}
 	}
 	for _, grant := range request.GrantTypes {
 		if grant != "authorization_code" && grant != "refresh_token" {
@@ -232,13 +157,54 @@ func checkRegistration(request registrationRequest) (string, string, error) {
 	if request.AuthMethod != nil {
 		method = *request.AuthMethod
 	}
+	preset := ""
 	switch method {
 	case "none":
-		return "mcp", method, nil
+		preset = "mcp"
 	case "client_secret_basic", "client_secret_post":
-		return "web", method, nil
+		preset = "web"
+	default:
+		return "", "", registrationError{"invalid_client_metadata", "token_endpoint_auth_method must be none, client_secret_basic, or client_secret_post."}
 	}
-	return "", "", registrationError{"invalid_client_metadata", "token_endpoint_auth_method must be none, client_secret_basic, or client_secret_post."}
+	// A public client may also use a loopback callback; a confidential one only HTTPS.
+	for _, callback := range request.Callbacks {
+		if !validCallback(preset, callback) || strings.ContainsAny(callback, "\n\r\t ") {
+			if preset == "mcp" {
+				return "", "", registrationError{"invalid_redirect_uri", "Each redirect URI must be an HTTPS URL or a loopback address."}
+			}
+			return "", "", registrationError{"invalid_redirect_uri", "Each redirect URI must be an HTTPS URL."}
+		}
+	}
+	return preset, method, nil
+}
+
+// registeredName is a verified entry's name when every callback matches that entry, and the
+// client's own name otherwise. A missing name takes the first callback's host.
+func (p *Provider) registeredName(app core.App, request registrationRequest) string {
+	verified := ""
+	for i, callback := range request.Callbacks {
+		name, ok := p.verifiedName(app, callback)
+		if !ok || (i > 0 && name != verified) {
+			verified = ""
+			break
+		}
+		verified = name
+	}
+	if verified != "" {
+		return verified
+	}
+	name := strings.Join(strings.FieldsFunc(request.Name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
+	if name == "" {
+		if u, err := url.Parse(request.Callbacks[0]); err == nil && u.Hostname() != "" {
+			name = u.Hostname()
+		} else {
+			name = "Unnamed app"
+		}
+	}
+	if runes := []rune(name); len(runes) > 100 {
+		name = string(runes[:100])
+	}
+	return name
 }
 
 // refuseRegistration answers a refused registration and logs which fields the client sent, so
