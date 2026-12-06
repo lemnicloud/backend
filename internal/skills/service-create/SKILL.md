@@ -13,6 +13,34 @@ command with `discover_abcli_commands`.
 To change an existing service, run `service show <service>`, then skip to
 step 3 or 5.
 
+## Match the user
+
+Decide how much to involve the user from how they talk, and keep that for the
+rest of the conversation.
+
+**By default, the user wants only the result,** such as a running site.
+
+- Choose service names, the tier, volume sizes, networks, and supporting
+  services such as a database yourself, from the defaults in this skill and
+  the runtime's skill. Name things after what the user asked for, such as
+  `blog` and `blog-db`. Don't ask about these or explain them.
+- Ask only what only the user can decide, such as a site title or an admin
+  email, all in one message. Keep creating what doesn't depend on the answer
+  meanwhile.
+- When done, say what works and how to use it: the URL, logins, and generated
+  passwords (once). Don't list the services, volumes, or networks you made.
+
+**Once the user shows technical skill, be explicit.** Signs: they name a
+tier, volume, network, port, variable, branch, runtime version, or command;
+give a repository and build details; or ask how something works.
+
+- Before creating, list what you'll use: names, runtime, tier, volume size,
+  network, and database, with a default for each.
+- Ask before choices that cost money or are hard to change: the tier, volume
+  size, runtime, database engine, and names that appear in URLs. Other
+  choices can be stated and made.
+- Report exact names, the tier, and the commands that matter.
+
 ## 1. Choose the runtime
 
 The runtime is the language or application the service runs, such as a
@@ -50,7 +78,8 @@ first tier `runtime show <runtime>` lists.
   smallest tier that meets it.
 - Don't change an existing service's tier unless asked. It redeploys the
   service.
-- Tell the user which tier you chose and that they can change it.
+- For a technical user, name the tier and ask before going bigger.
+  Otherwise, say in a few words that it can grow later.
 
 ## 3. Create or update it
 
@@ -105,8 +134,9 @@ Fix code that breaks these, and tell the user:
 
 `volume create <name> --service <service> --size <MB>` adds persistent
 storage. `--mount` is filled in when the runtime requires a path; otherwise
-pass it. Tell the user that a service with a volume runs one cell and is
-briefly unavailable on each deploy.
+pass it. A service with a volume runs one cell and is briefly unavailable
+on each deploy: tell a technical user, and anyone who asks about scaling or
+downtime.
 
 ## 5. Environment variables
 
@@ -124,8 +154,7 @@ redeploys it; follow that with `deployment show <service> --wait`.
 ## 6. Deploy
 
 Deploy and follow it with the `service-deploy` skill, loading it only if it
-isn't already in this conversation. Tell the user what you chose, such as the
-runtime and tier. If `load_abcli_skill` lists a `use-runtime-<name>` skill for
+isn't already in this conversation. If `load_abcli_skill` lists a `use-runtime-<name>` skill for
 the runtime, load it and follow it. Application runtimes often need first-time
 setup: follow the `service-operations` skill after the deploy.
 

@@ -62,11 +62,15 @@ Each field is a flag named after it in kebab case, such as `--site-url` for
 `site_url`. A field you leave out keeps the action's current value, then its
 default. Pass only what the user chose or what has no usable default.
 
+Ask the user only for fields only they can know, such as a title, username,
+or email, all at once. Leave the rest at their defaults. For a technical
+user, also list the defaults you're keeping, so they can change them.
+
 - **Generated passwords**: leave out a required generated password, and abcli
   generates one and prints it once. Show it to the user once. Don't print it
   again or put a real password in examples.
-- **Other passwords**: ask the user, or choose one that fits the field's rules
-  and show it to the user once. Password values are never shown back.
+- **Other passwords**: choose one that fits the field's rules and show it to
+  the user once. A technical user may want to pick it: offer. Password values are never shown back.
 - **Service**: pass a service name on the same private network. To list
   choices:
 

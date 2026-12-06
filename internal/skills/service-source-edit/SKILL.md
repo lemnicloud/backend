@@ -73,7 +73,8 @@ check returns 502.
   replaced.
 
 Keep these rules when you write new code or change how the server starts.
-When you find code that breaks them, fix that first and tell the user.
+When you find code that breaks them, fix that first and say so: in plain
+words by default, and with the exact change for a technical user.
 
 ## 3. Deploy
 
@@ -84,5 +85,6 @@ only asked to edit, say the edit is saved and ask before deploying.
 
 ## Report
 
-Summarize what you changed, which lines, and whether it is deployed. Show the
-changed code in the reply when it's short.
+Say what changed and whether it is live. By default, describe it in plain
+words, such as "the page now shows the date". For a technical user, name the
+lines and show the changed code when it's short.

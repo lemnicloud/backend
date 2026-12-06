@@ -36,7 +36,7 @@ to keep following it, as often as needed.
 - A change to a running service's variables or tier already starts a
   deployment. Follow it instead of starting another.
 - A service with a volume runs one cell and is briefly unavailable during each
-  deploy. Tell the user before deploying a live one.
+  deploy. Before redeploying a live one, say the site is briefly down.
 - Stay Current, on by default, redeploys on runtime upgrades, which explains
   a deployment nobody started. `--stay-current=false` opts out.
 
@@ -73,7 +73,9 @@ change.
 1. `release show <service> latest` shows the release's `status` and `error`.
 2. `release log <service>` shows the end of the build output. Add a version,
    such as `v12`, for an older release.
-3. Report the cause in plain words and the fix. Common causes:
+3. Report the cause and the fix: in plain words by default, with the
+   failing log lines for a technical user. Fix what's yours to fix, such as
+   a build script or start command, then say what you changed. Common causes:
    - A missing variable, a wrong start command, port, or build script, or
      dependencies installed at start instead of in the build script.
    - A build over its 5-minute default limit, or one that starts a
@@ -93,8 +95,8 @@ Don't delete or recreate the service to fix a deployment.
 
 ## 6. Report
 
-Tell the user the outcome, the release version, and for a `web` service its
-`url` and what the health check returned.
+By default, say whether it works and give the `url`. For a technical user,
+add the release version, the commit, and what the health check returned.
 
 ## 7. First-time setup
 

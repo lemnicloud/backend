@@ -59,8 +59,10 @@ narrowing the time range before asking for more pages.
 
 ## Report what the evidence supports
 
-Give a short timeline, the leading explanation, why it fits, and what isn't
-proven. Say when the query found no matching logs vs. when data was missing,
+Give the leading explanation, why it fits, and what isn't proven. By
+default, say it in plain words with what the user can do next. For a
+technical user, add a short timeline with timestamps, status codes, metrics,
+and the releases involved. Say when the query found no matching logs vs. when data was missing,
 not configured, unavailable, or truncated. An On-demand service may lack CPU
 and memory samples while sleeping; this alone is not an outage. Do not treat
 correlation with a deployment as proof of cause.
