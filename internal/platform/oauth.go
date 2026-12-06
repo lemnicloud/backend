@@ -121,10 +121,16 @@ func (p *Platform) bindOAuthResources(se *core.ServeEvent) {
 			ResourceDocumentation: p.oauthIssuer + "/api/",
 			ResourcePolicyURI:     p.oauthIssuer + "/privacy", ResourceTOSURI: p.oauthIssuer + "/tos",
 		})
-		r.GET(oauthResourceMetadata+"/"+resource, func(e *core.RequestEvent) error {
+		serve := func(e *core.RequestEvent) error {
 			metadata.ServeHTTP(e.Response, e.Request)
 			return nil
-		}, publicAccess())
+		}
+		r.GET(oauthResourceMetadata+"/"+resource, serve, publicAccess())
+		// Some clients look for metadata at the root before the resource's path. MCP is the
+		// resource they connect to, so the root describes it.
+		if resource == "mcp" {
+			r.GET(oauthResourceMetadata, serve, publicAccess())
+		}
 	}
 	se.Router.Bind(&hook.Handler[*core.RequestEvent]{
 		Id: "oauthResource", Priority: apis.DefaultLoadAuthTokenMiddlewarePriority - 2,

@@ -187,3 +187,81 @@ func TestOAuthDynamicRegistration(t *testing.T) {
 		t.Fatalf("metadata advertises registration without entries: %v", meta)
 	}
 }
+
+// Grok registers one fixed callback. An entry's exact callbacks match it whole, and nothing
+// that only starts with it.
+func TestOAuthDynamicRegistrationExactCallback(t *testing.T) {
+	app := newApp(t)
+	router, err := apis.NewRouter(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.OnServe().Trigger(&core.ServeEvent{App: app, Router: router}); err != nil {
+		t.Fatal(err)
+	}
+	mux, err := router.BuildMux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path, contentType, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", contentType)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	const callback = "https://grok.com/connectors-oauth-exchange-code/"
+	setting, err := app.FindFirstRecordByFilter("platform_config", "scope = 'global' && key = 'oauth.dcr_clients'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setting.Set("value", []any{
+		map[string]any{"name": "Grok", "callbacks": []string{callback}},
+		// A malformed exact callback drops its whole entry.
+		map[string]any{"name": "Broken", "callbacks": []string{"http://evil.example/callback"}},
+	})
+	if err := app.Save(setting); err != nil {
+		t.Fatal(err)
+	}
+	register := func(callbacks []string) (int, map[string]any) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"client_name": "Grok", "redirect_uris": callbacks,
+			"grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"},
+			"scope": "namespaces:read namespaces:write", "token_endpoint_auth_method": "none"})
+		rec := call("POST", "/oauth/register", "application/json", string(raw))
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	status, client := register([]string{callback})
+	if status != 201 || client["client_name"] != "Grok" || client["token_endpoint_auth_method"] != "none" {
+		t.Fatalf("Grok registration: %d %v", status, client)
+	}
+	for _, refused := range [][]string{
+		{callback + "x"}, {strings.TrimSuffix(callback, "/")}, {callback + "?next=https://evil.example"},
+		{"https://grok.com.evil.example/connectors-oauth-exchange-code/"}, {"http://evil.example/callback"},
+	} {
+		if status, out := register(refused); status != 400 || out["error"] != "invalid_redirect_uri" {
+			t.Fatalf("%v: %d %v", refused, status, out)
+		}
+	}
+	verifier := oauth2.GenerateVerifier()
+	authorize := url.Values{"client_id": {client["client_id"].(string)}, "redirect_uri": {callback}, "response_type": {"code"},
+		"code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "code_challenge_method": {"S256"},
+		"scope": {"namespaces:read"}, "state": {"s"}, "resource": {"https://angelbase.ai.id/mcp"}}
+	if rec := call("GET", "/oauth/authorize?"+authorize.Encode(), "", ""); rec.Code != 302 {
+		t.Fatalf("authorize status %d: %s", rec.Code, rec.Body)
+	}
+
+	// The root protected resource metadata describes MCP, for clients that look there first.
+	var root, mcp map[string]any
+	if err := json.Unmarshal(call("GET", "/.well-known/oauth-protected-resource", "", "").Body.Bytes(), &root); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(call("GET", "/.well-known/oauth-protected-resource/mcp", "", "").Body.Bytes(), &mcp); err != nil {
+		t.Fatal(err)
+	}
+	if root["resource"] != "https://angelbase.ai.id/mcp" || len(root) != len(mcp) {
+		t.Fatalf("root metadata %v, MCP metadata %v", root, mcp)
+	}
+}

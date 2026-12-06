@@ -17,11 +17,14 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
-// DCREntry lets clients register themselves for callbacks that start with one of its prefixes.
-// The registered client takes the entry's name, whatever name the request gives.
+// DCREntry lets clients register themselves for callbacks that start with one of its prefixes,
+// or that equal one of its exact callbacks. The registered client takes the entry's name,
+// whatever name the request gives.
 type DCREntry struct {
 	Name             string   `json:"name"`
-	CallbackPrefixes []string `json:"callback_prefixes"`
+	CallbackPrefixes []string `json:"callback_prefixes,omitempty"`
+	// Callbacks are matched whole, for a client with one fixed callback, such as Grok's.
+	Callbacks []string `json:"callbacks,omitempty"`
 }
 
 const (
@@ -44,23 +47,25 @@ func (p *Provider) dcrEntries(app core.App) []DCREntry {
 	var entries []DCREntry
 	for _, entry := range p.config.DCRClients(app) {
 		name := strings.TrimSpace(entry.Name)
-		if name == "" || len(name) > 100 || len(entry.CallbackPrefixes) == 0 ||
-			slices.ContainsFunc(entry.CallbackPrefixes, func(prefix string) bool { return !validDCRPrefix(prefix) }) {
+		if name == "" || len(name) > 100 || len(entry.CallbackPrefixes)+len(entry.Callbacks) == 0 ||
+			slices.ContainsFunc(entry.CallbackPrefixes, func(prefix string) bool { return !validDCRPrefix(prefix) }) ||
+			slices.ContainsFunc(entry.Callbacks, func(callback string) bool { return !validDCRPrefix(callback) }) {
 			continue
 		}
-		entries = append(entries, DCREntry{Name: name, CallbackPrefixes: entry.CallbackPrefixes})
+		entries = append(entries, DCREntry{Name: name, CallbackPrefixes: entry.CallbackPrefixes, Callbacks: entry.Callbacks})
 	}
 	return entries
 }
 
-// validDCRPrefix accepts an HTTPS URL with a host and a path, and nothing after the path.
+// validDCRPrefix accepts an HTTPS URL with a host and a path, and nothing after the path. Exact
+// callbacks follow the same rule.
 func validDCRPrefix(prefix string) bool {
 	u, err := url.Parse(prefix)
 	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Opaque == "" &&
 		strings.Trim(u.Path, "/") != "" && !strings.ContainsAny(prefix, "?#%\\") && !strings.Contains(u.Path, "/.")
 }
 
-// dcrEntryFor returns the entry whose prefixes every callback matches.
+// dcrEntryFor returns the entry that every callback matches.
 func dcrEntryFor(entries []DCREntry, callbacks []string) (DCREntry, bool) {
 	for _, entry := range entries {
 		if !slices.ContainsFunc(callbacks, func(callback string) bool { return !entry.matches(callback) }) {
@@ -71,6 +76,9 @@ func dcrEntryFor(entries []DCREntry, callbacks []string) (DCREntry, bool) {
 }
 
 func (entry DCREntry) matches(callback string) bool {
+	if slices.Contains(entry.Callbacks, callback) {
+		return true
+	}
 	for _, prefix := range entry.CallbackPrefixes {
 		if rest, ok := strings.CutPrefix(callback, prefix); ok && dcrSuffix.MatchString(rest) {
 			return true
