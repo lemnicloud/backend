@@ -303,10 +303,26 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 	}
 	// A saved runtime change isn't deployed yet, so the routes keep the header of the runtime
 	// the cells run (releases.runtime), like Stay Current does.
+	headerReleaseIDs := make([]string, 0, len(allServices))
+	for _, svc := range allServices {
+		if id := svc.GetString("release"); id != "" {
+			headerReleaseIDs = append(headerReleaseIDs, id)
+		}
+	}
+	headerReleaseRuntime := map[string]string{}
+	if len(headerReleaseIDs) > 0 {
+		releases, err := app.FindRecordsByIds("releases", headerReleaseIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, rel := range releases {
+			headerReleaseRuntime[rel.Id] = rel.GetString("runtime")
+		}
+	}
 	clientIPHeader := func(svc *core.Record) string {
 		runtimeID := svc.GetString("runtime")
-		if rel, err := app.FindRecordById("releases", svc.GetString("release")); err == nil && rel.GetString("runtime") != "" {
-			runtimeID = rel.GetString("runtime")
+		if id := headerReleaseRuntime[svc.GetString("release")]; id != "" {
+			runtimeID = id
 		}
 		return clientIPHeaders[runtimeID]
 	}

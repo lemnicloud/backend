@@ -113,30 +113,28 @@ func TestServiceRuntimeOnDemandNeedsSupport(t *testing.T) {
 	}
 }
 
-func TestServiceRuntimeKeepsVolumeMountPath(t *testing.T) {
+func TestServiceRuntimeNeverNeedsAVolume(t *testing.T) {
 	app, svc, _, _, pool := runtimeChangeFixture(t)
-	vol := mustCreate(t, app, "volumes", map[string]any{
-		"namespace": svc.GetString("namespace"), "pool": pool.Id, "name": "data", "size_mb": 1024,
-		"service": svc.Id, "mount_path": "data",
-	})
+	original := svc.GetString("runtime")
 	workerd := mustCreate(t, app, "runtimes", map[string]any{
-		"name": "workerd", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id},
+		"name": "workerd", "display_name": "Workerd", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id},
 		"enabled": true, "required_mount_path": ".wrangler",
 	})
 
 	svc, _ = app.FindRecordById("services", svc.Id)
 	svc.Set("runtime", workerd.Id)
-	if err := app.Save(svc); err == nil || !strings.Contains(err.Error(), "mounts data at /srv/.wrangler") {
-		t.Fatalf("the volume stayed outside the new runtime's mount path: %v", err)
+	if err := app.Save(svc); err == nil || !strings.Contains(err.Error(), "can't change to it") {
+		t.Fatalf("a service changed to a runtime that needs a volume: %v", err)
 	}
 
-	vol, _ = app.FindRecordById("volumes", vol.Id)
-	vol.Set("mount_path", ".wrangler")
-	if err := app.Save(vol); err != nil {
+	// A service already on it can't leave.
+	if _, err := app.DB().NewQuery("UPDATE services SET runtime = {:r} WHERE id = {:id}").Bind(map[string]any{"r": workerd.Id, "id": svc.Id}).Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.Save(svc); err != nil {
-		t.Fatalf("the runtime change was refused with the volume in place: %v", err)
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("runtime", original)
+	if err := app.Save(svc); err == nil || !strings.Contains(err.Error(), "can't change runtime") {
+		t.Fatalf("a service left a runtime that needs a volume: %v", err)
 	}
 }
 

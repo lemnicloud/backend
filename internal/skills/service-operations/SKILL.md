@@ -142,7 +142,8 @@ such as Node.js 24 to Bun. The name, address, domains, variables, volumes and
 history stay. The change applies on the next deploy, which builds the service
 from scratch on the new runtime; until then the running cells keep the old one.
 A service that is an application stays one, and an application's runtime can't
-change.
+change. Runtimes that keep their data on a volume, such as workerd, can't be
+changed to or from either; create a new service on one instead.
 
 The start command and build script usually need updating for the new runtime, and
 the build cache still holds the old runtime's files. Ask before changing a

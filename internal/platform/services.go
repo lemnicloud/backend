@@ -320,9 +320,9 @@ func belowRuntimeMinimum(runtime, tier *core.Record) string {
 }
 
 // checkRuntimeChange applies the rules that only matter when a saved service moves to
-// another runtime: neither runtime may be an application, and a volume it has must
-// already be where the new runtime mounts it. The rest of the save already checks the
-// new runtime, like it does for a new service.
+// another runtime: neither runtime may be an application or one that keeps its data on a
+// volume at a fixed path. The rest of the save already checks the new runtime, like it does
+// for a new service.
 func checkRuntimeChange(app core.App, r, next *core.Record) error {
 	// An unknown runtime is reported by the save's own check.
 	if next == nil {
@@ -331,23 +331,30 @@ func checkRuntimeChange(app core.App, r, next *core.Record) error {
 	if next.GetBool("application") {
 		return validation.Errors{"runtime": validation.NewError("validation_immutable", "A service can't change to an application.")}
 	}
-	if current, err := app.FindRecordById("runtimes", r.Original().GetString("runtime")); err == nil && current.GetBool("application") {
+	current, err := app.FindRecordById("runtimes", r.Original().GetString("runtime"))
+	if err == nil && current.GetBool("application") {
 		return validation.Errors{"runtime": validation.NewError("validation_immutable", "An application's runtime can't be changed.")}
 	}
-	required := requiredMountPath(app, r)
-	if required == "" {
-		return nil
+	// A runtime that keeps its state on a volume at a fixed path (workerd's .wrangler) is
+	// chosen when the service is created, with its volume; a service can't move to or from it.
+	if err == nil && strings.TrimSpace(current.GetString("required_mount_path")) != "" {
+		return validation.Errors{"runtime": validation.NewError("validation_immutable", current.GetString("display_name")+" keeps its data on a volume, so a service on it can't change runtime.")}
 	}
-	vols, err := app.FindAllRecords("volumes", dbx.HashExp{"service": r.Id, "desired_state": "present"})
-	if err != nil {
-		return err
-	}
-	for _, v := range vols {
-		if mount, msg := cleanMountPath(v.GetString("mount_path")); msg == "" && mount != required {
-			return validation.Errors{"runtime": validation.NewError("validation_mount_path", "This runtime mounts "+v.GetString("name")+" at /srv/"+required+". Move the volume there first.")}
-		}
+	if strings.TrimSpace(next.GetString("required_mount_path")) != "" {
+		return validation.Errors{"runtime": validation.NewError("validation_immutable", next.GetString("display_name")+" keeps its data on a volume, so a service can't change to it. Create a new service on it instead.")}
 	}
 	return nil
+}
+
+// deployedRuntimeID is the runtime a service's cells run: its current release's, or the saved
+// one before the first deploy. A saved runtime change waits for its deploy.
+func deployedRuntimeID(app core.App, svc *core.Record) string {
+	if rel, err := app.FindRecordById("releases", svc.GetString("release")); err == nil {
+		if id := rel.GetString("runtime"); id != "" {
+			return id
+		}
+	}
+	return svc.GetString("runtime")
 }
 
 // hasPort reports whether a service type listens on a port: web services publicly, private

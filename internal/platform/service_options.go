@@ -63,7 +63,8 @@ func (p *Platform) serviceOptions(e *core.RequestEvent) error {
 	}
 	items := make([]serviceOption, 0, len(rows))
 	for _, s := range rows {
-		rt, err := e.App.FindRecordById("runtimes", s.GetString("runtime"))
+		// The label names what the service runs: a saved runtime change waits for its deploy.
+		rt, err := e.App.FindRecordById("runtimes", deployedRuntimeID(e.App, s))
 		if err != nil {
 			continue
 		}
