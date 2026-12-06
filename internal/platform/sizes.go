@@ -37,22 +37,19 @@ type sizeGroup struct {
 }
 
 type sizeRegion struct {
-	Name, DisplayName, Flag string
+	Name, DisplayName string
+	// Country is the region's ISO 3166-1 alpha-2 code, uppercase, for its flag at
+	// /app/flags/<code>.svg (the console's copy of country-flag-icons), or "".
+	Country string
 }
 
-// countryFlag is a country's flag emoji, from its ISO 3166-1 alpha-2 code.
-func countryFlag(code string) string {
-	if len(code) != 2 {
+// countryCode is an ISO 3166-1 alpha-2 code, uppercase, or "" for anything else.
+func countryCode(code string) string {
+	code = strings.ToUpper(code)
+	if len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
 		return ""
 	}
-	var b strings.Builder
-	for _, c := range strings.ToUpper(code) {
-		if c < 'A' || c > 'Z' {
-			return ""
-		}
-		b.WriteRune(0x1F1E6 + c - 'A')
-	}
-	return b.String()
+	return code
 }
 
 // RenderSizes writes the landing's sizes table, a header row per tier group (its name and
@@ -78,7 +75,7 @@ func RenderSizes(models []Model, perMBHour, s3PerMBHour, exportPerMB float64) (s
 	for _, m := range models {
 		if !seen[m.Region.Name] {
 			seen[m.Region.Name] = true
-			page.Regions = append(page.Regions, sizeRegion{Name: m.Region.Name, DisplayName: m.Region.DisplayName, Flag: countryFlag(m.Region.Country)})
+			page.Regions = append(page.Regions, sizeRegion{Name: m.Region.Name, DisplayName: m.Region.DisplayName, Country: countryCode(m.Region.Country)})
 		}
 		page.Groups = append(page.Groups, sizeGroup{Name: m.Name, Description: m.Description, Region: m.Region.Name, Hidden: m.Region.Name != page.Regions[0].Name, Tiers: m.Tiers})
 	}
@@ -130,7 +127,7 @@ var sizesTmpl = template.Must(template.New("sizes").Funcs(template.FuncMap{
 	// With several regions, a switch between them; the frontend shows the chosen region's groups.
 	`{{if .Regions}}<div class="sizes-regions mt-10 inline-flex flex-wrap border bg-card p-0.5" role="radiogroup" aria-label="Region">` +
 	`{{range $i, $r := .Regions}}<button type="button" role="radio" class="sizes-region inline-flex h-8 items-center gap-2 px-3 text-sm" data-region="{{.Name}}" aria-checked="{{if eq $i 0}}true{{else}}false{{end}}" tabindex="{{if eq $i 0}}0{{else}}-1{{end}}">` +
-	`{{if .Flag}}<span aria-hidden="true">{{.Flag}}</span>{{end}}{{.DisplayName}}</button>{{end}}</div>{{end}}` +
+	`{{if .Country}}<img class="sizes-flag" src="/app/flags/{{.Country}}.svg" alt="" width="21" height="14">{{end}}{{.DisplayName}}</button>{{end}}</div>{{end}}` +
 	`<div class="sizes-scroll {{if .Regions}}mt-4{{else}}mt-10{{end}} overflow-x-auto"><table class="sizes-table w-full border-collapse text-sm">` +
 	`<caption class="sr-only">Cell sizes and prices. Monthly prices assume 720 hours.</caption>` +
 	`<thead><tr><th scope="col">Name</th><th scope="col">vCPU</th><th scope="col">Memory</th><th scope="col">Disk read/write</th><th scope="col">Network out/in</th><th scope="col">$/hour</th><th scope="col">$/month</th></tr></thead>` +

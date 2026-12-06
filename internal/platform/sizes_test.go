@@ -82,7 +82,7 @@ func TestRenderSizesRegionSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`class="sizes-regions`, `data-region="sgp1" aria-checked="true"`, `data-region="jkt1" aria-checked="false"`, "\U0001F1F8\U0001F1EC", `<tbody data-region="jkt1" hidden>`, `<tbody data-region="sgp1">`} {
+	for _, want := range []string{`class="sizes-regions`, `data-region="sgp1" aria-checked="true"`, `data-region="jkt1" aria-checked="false"`, `<img class="sizes-flag" src="/app/flags/SG.svg"`, `<tbody data-region="jkt1" hidden>`, `<tbody data-region="sgp1">`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("missing %q in %s", want, html)
 		}
