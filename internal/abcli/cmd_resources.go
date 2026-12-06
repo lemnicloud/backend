@@ -136,8 +136,7 @@ func init() {
 	jobFlags := []flag{
 		{Name: "kind", Kind: kindString, Help: "snapshot or export. Can't change later."},
 		{Name: "volume", Kind: kindString, Help: "Volume the job runs on. Can't change later."},
-		{Name: "schedule", Kind: kindString, Help: "Five-field cron expression, such as \"0 3 * * *\"."},
-		{Name: "timezone", Kind: kindString, Help: "Time zone of the schedule, such as UTC or Asia/Jakarta."},
+		{Name: "schedule", Kind: kindString, Help: "Five-field cron expression in UTC, such as \"0 3 * * *\"."},
 		{Name: "keep-last", Kind: kindInt, Help: "How many snapshots or exports to keep."},
 		{Name: "config", Kind: kindStrings, Help: "Other KEY=VALUE setting for the kind. Repeat for more."},
 		{Name: "disabled", Kind: kindBool, Help: "Pause the job."},
@@ -150,7 +149,7 @@ func init() {
 				body[k] = v
 			}
 		}
-		x.set(body, map[string]string{"schedule": "expression", "timezone": "timezone"})
+		x.set(body, map[string]string{"schedule": "expression"})
 		if x.changed("kind") {
 			kind := x.str("kind")
 			if !strings.Contains(kind, ".") {
@@ -199,7 +198,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			return x.print(raw, view{Columns: []string{"name", "kind", "expression", "timezone", "enabled", "next_run", "last_status"}})
+			return x.print(raw, view{Columns: []string{"name", "kind", "expression", "enabled", "next_run", "last_status"}})
 		},
 	})
 	jobByName := func(x *ctx) (string, string, error) {
@@ -230,7 +229,7 @@ func init() {
 		Noun: "job", Verb: "create", Short: "Schedule snapshots or exports of a volume", Level: LevelWrite,
 		Args:     []arg{{Name: "name", Help: "Job name."}},
 		Flags:    jobFlags,
-		Examples: []string{"job create nightly --kind snapshot --volume data --schedule \"0 3 * * *\" --timezone UTC --keep-last 7"},
+		Examples: []string{"job create nightly --kind snapshot --volume data --schedule \"0 3 * * *\" --keep-last 7"},
 		Run: func(x *ctx) error {
 			ns, err := x.namespace()
 			if err != nil {
