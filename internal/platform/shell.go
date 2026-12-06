@@ -170,7 +170,15 @@ func (p *Platform) openShellSession(ctx context.Context, app core.App, svc *core
 	serviceID := svc.Id
 	done := p.beginInteractive(serviceID)
 	defer done()
-	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	// A shell runs in a cell of the current release, so that release's runtime decides
+	// whether there is one. A saved runtime change waits for its deploy.
+	runtimeID := svc.GetString("runtime")
+	if rel, err := app.FindRecordById("releases", svc.GetString("release")); err == nil {
+		if id := rel.GetString("runtime"); id != "" {
+			runtimeID = id
+		}
+	}
+	rt, err := app.FindRecordById("runtimes", runtimeID)
 	shell := ""
 	if err == nil {
 		shell = strings.TrimSpace(rt.GetString("shell"))

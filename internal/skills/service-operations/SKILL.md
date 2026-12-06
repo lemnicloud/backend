@@ -135,6 +135,20 @@ Run a table action with `--table <table>`, and a row action with
 `--table <table> --row <row>`. Fields from the row are filled in; don't pass
 them.
 
+## Changing the runtime
+
+`service update <service> --runtime <slug>` moves a service to another runtime,
+such as Node.js 24 to Bun. The name, address, domains, variables, volumes and
+history stay. The change applies on the next deploy, which builds the service
+from scratch on the new runtime; until then the running cells keep the old one.
+A service that is an application stays one, and an application's runtime can't
+change.
+
+The start command and build script usually need updating for the new runtime, and
+the build cache still holds the old runtime's files. Ask before changing a
+runtime. When the service matters, try it on a branch first: `service branch`
+copies the runtime, and the branch changes it on its own.
+
 ## Don't
 
 - Don't run an `instructions` action.

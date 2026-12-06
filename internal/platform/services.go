@@ -107,8 +107,13 @@ func (p *Platform) bindServices() {
 		if !r.IsNew() && r.Original().GetString("namespace") != r.GetString("namespace") {
 			return validation.Errors{"namespace": validation.NewError("validation_immutable", "A service can't change namespace yet.")}
 		}
-		if !r.IsNew() && r.Original().GetString("runtime") != r.GetString("runtime") {
-			return validation.Errors{"runtime": validation.NewError("validation_immutable", "A service can't change runtime.")}
+		// A service can move to another runtime. What a new service is checked for
+		// against its runtime is checked against the new one below; checkRuntimeChange
+		// covers the rest.
+		if !r.IsNew() && fieldsChanged(r, "runtime") {
+			if err := checkRuntimeChange(e.App, r, runtime); err != nil {
+				return err
+			}
 		}
 		if len(r.GetString("repo_url")) > 2048 {
 			return validation.Errors{"repo_url": validation.NewError("validation_max_text_constraint", "Must be at most 2048 characters.")}
@@ -193,7 +198,10 @@ func (p *Platform) bindServices() {
 			return validation.Errors{"runtime": validation.NewError("validation_unavailable", "This runtime isn't available.")}
 		}
 		if r.GetBool("ondemand") {
-			if r.GetString("type") != "web" || ((r.IsNew() || !r.Original().GetBool("ondemand")) && !runtime.GetBool("ondemand")) {
+			// Turning On-demand on, or moving to another runtime, needs a runtime that
+			// supports it.
+			needsSupport := r.IsNew() || !r.Original().GetBool("ondemand") || fieldsChanged(r, "runtime")
+			if r.GetString("type") != "web" || (needsSupport && !runtime.GetBool("ondemand")) {
 				return validation.Errors{"ondemand": validation.NewError("validation_ondemand", "On-demand requires an eligible public web service.")}
 			}
 			if r.GetInt("cell_count") != 1 {
@@ -309,6 +317,37 @@ func belowRuntimeMinimum(runtime, tier *core.Record) string {
 		parts = append(parts, strconv.Itoa(minMem)+" MB")
 	}
 	return "This runtime needs at least " + strings.Join(parts, " and ") + "."
+}
+
+// checkRuntimeChange applies the rules that only matter when a saved service moves to
+// another runtime: neither runtime may be an application, and a volume it has must
+// already be where the new runtime mounts it. The rest of the save already checks the
+// new runtime, like it does for a new service.
+func checkRuntimeChange(app core.App, r, next *core.Record) error {
+	// An unknown runtime is reported by the save's own check.
+	if next == nil {
+		return nil
+	}
+	if next.GetBool("application") {
+		return validation.Errors{"runtime": validation.NewError("validation_immutable", "A service can't change to an application.")}
+	}
+	if current, err := app.FindRecordById("runtimes", r.Original().GetString("runtime")); err == nil && current.GetBool("application") {
+		return validation.Errors{"runtime": validation.NewError("validation_immutable", "An application's runtime can't be changed.")}
+	}
+	required := requiredMountPath(app, r)
+	if required == "" {
+		return nil
+	}
+	vols, err := app.FindAllRecords("volumes", dbx.HashExp{"service": r.Id, "desired_state": "present"})
+	if err != nil {
+		return err
+	}
+	for _, v := range vols {
+		if mount, msg := cleanMountPath(v.GetString("mount_path")); msg == "" && mount != required {
+			return validation.Errors{"runtime": validation.NewError("validation_mount_path", "This runtime mounts "+v.GetString("name")+" at /srv/"+required+". Move the volume there first.")}
+		}
+	}
+	return nil
 }
 
 // hasPort reports whether a service type listens on a port: web services publicly, private

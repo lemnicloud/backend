@@ -176,6 +176,65 @@ func wsURL(httpURL string) string {
 	return "ws" + strings.TrimPrefix(httpURL, "http")
 }
 
+// A saved runtime change doesn't take the shell away until its deploy: the shell comes
+// from the runtime of the release the cells run.
+func TestShellFollowsReleaseRuntime(t *testing.T) {
+	app, _ := newRPCApp(t)
+	srv := serveApp(t, app)
+	svc, rel, _ := deployFixture(t, app, 2)
+	if err := setRelease(app, svc.Id, rel); err != nil {
+		t.Fatal(err)
+	}
+	user := userToken(t, app, "erin")
+	post := func() (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/services/"+svc.Id+"/shell", nil)
+		req.Header.Set("Authorization", user)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return res.StatusCode, string(b)
+	}
+
+	tier, err := app.FindRecordById("tiers", svc.GetString("tier"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The running release keeps the runtime it was built on.
+	rel.Set("runtime", before.Id)
+	if err := app.Save(rel); err != nil {
+		t.Fatal(err)
+	}
+	withShell := mustCreate(t, app, "runtimes", map[string]any{
+		"name": "debian", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{tierPool(app, tier)},
+		"enabled": true, "shell": "/bin/sh",
+	})
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("runtime", withShell.Id)
+	if err := app.Save(svc); err != nil {
+		t.Fatalf("service didn't change runtime: %v", err)
+	}
+	// The release, and so the cells, still run the runtime without a shell.
+	if status, body := post(); status != 400 || !strings.Contains(body, "no shell") {
+		t.Fatalf("the saved runtime gave the shell: %d %s", status, body)
+	}
+	rel, _ = app.FindRecordById("releases", rel.Id)
+	rel.Set("runtime", withShell.Id)
+	if err := app.Save(rel); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := post(); status != 400 || !strings.Contains(body, "Waiting for a starting or running cell") {
+		t.Fatalf("the deployed runtime has no shell: %d %s", status, body)
+	}
+}
+
 func TestServiceInteractiveCellsCurrentReleaseAndState(t *testing.T) {
 	app, _ := newRPCApp(t)
 	svc, rel, _ := deployFixture(t, app, 2)

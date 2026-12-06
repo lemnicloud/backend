@@ -97,10 +97,13 @@ func init() {
 	})
 	addCommand(&command{
 		Noun: "service", Verb: "update", Short: "Change a service's settings", Level: LevelWrite,
-		Long:     "Change a service's settings. Only the flags you pass change. Deploy afterwards for settings that take effect on deploy.",
-		Args:     []arg{serviceArg},
-		Flags:    serviceFlags,
-		Examples: []string{"service update web --tier x2", "service update web --additional-port-1 8443:admin", "service update web --start 'node server.js'"},
+		Long: "Change a service's settings. Only the flags you pass change. Deploy afterwards for settings that take effect on deploy; " +
+			"a runtime change builds the service on the new runtime.",
+		Args: []arg{serviceArg},
+		Flags: append([]flag{
+			{Name: "runtime", Kind: kindString, Help: "Runtime slug to move the service to, such as bun. abcli runtime list shows them."},
+		}, serviceFlags...),
+		Examples: []string{"service update web --tier x2", "service update web --runtime bun", "service update web --additional-port-1 8443:admin", "service update web --start 'node server.js'"},
 		Run:      serviceUpdate,
 	})
 	addCommand(&command{
@@ -605,6 +608,19 @@ func (x *ctx) serviceBody(runtimeID string, current map[string]any) (map[string]
 			}
 			body["network"] = id
 		}
+	}
+	if x.changed("runtime") && current != nil {
+		// The tier and its defaults follow the new runtime, not the one it runs on now.
+		raw, err := x.get("/api/platform/runtimes", url.Values{"runtime": {x.str("runtime")}})
+		if err != nil {
+			return nil, err
+		}
+		var details struct{ ID string }
+		if err := json.Unmarshal(raw, &details); err != nil || details.ID == "" {
+			return nil, usage("no runtime %q. abcli runtime list shows them", x.str("runtime"))
+		}
+		body["runtime"] = details.ID
+		runtimeID = details.ID
 	}
 	if x.changed("tier") || x.changed("region") {
 		// A new tier stays in the service's region unless --region moves it.

@@ -184,10 +184,9 @@ func TestRuntimeInheritance(t *testing.T) {
 	})
 	svc, _ = app.FindRecordById("services", svc.Id)
 	svc.Set("runtime", legacy.Id)
-	if err := app.Save(svc); err == nil || !strings.Contains(err.Error(), "can't change runtime") {
-		t.Fatalf("service changed runtime: %v", err)
+	if err := app.Save(svc); err != nil {
+		t.Fatalf("service didn't change runtime: %v", err)
 	}
-	svc, _ = app.FindRecordById("services", svc.Id)
 	onBase := core.NewRecord(svc.Collection())
 	onBase.Set("namespace", ns.Id)
 	onBase.Set("name", "on-base")

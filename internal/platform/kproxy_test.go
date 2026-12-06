@@ -991,6 +991,51 @@ func TestKproxyCertificateChallengeSelection(t *testing.T) {
 	}
 }
 
+// A saved runtime change doesn't move the header until its deploy: the routes keep the
+// header of the runtime the current release runs.
+func TestKproxyClientIPHeaderFollowsRelease(t *testing.T) {
+	app, svc, _ := domainFixture(t)
+	edge := kproxyEdge(t, app)
+	mustCreate(t, app, "service_routes", map[string]any{"namespace": svc.GetString("namespace"), "service": svc.Id, "target": svc.Id, "path": "/api"})
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Set("client_ip_header", "CF-Connecting-IP")
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	other := mustCreate(t, app, "runtimes", map[string]any{
+		"name": "bun", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": rt.GetStringSlice("pools"), "enabled": true,
+	})
+	rel := mustCreate(t, app, "releases", map[string]any{
+		"service": svc.Id, "namespace": svc.GetString("namespace"), "version": 1, "status": "ready", "runtime": other.Id, "port": 3000,
+	})
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("release", rel.Id)
+	if err := app.Save(svc); err != nil {
+		t.Fatal(err)
+	}
+	svc, _ = app.FindRecordById("services", svc.Id)
+	svc.Set("runtime", other.Id)
+	if err := app.Save(svc); err != nil {
+		t.Fatalf("service didn't change runtime: %v", err)
+	}
+
+	snap, err := renderKproxySnapshot(app, edge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range snap.Routes {
+		if r.Identity.GetServiceId() != svc.Id || r.ResponseStatus != 0 || r.RedirectHost != "" {
+			continue
+		}
+		if r.ClientIpHeader != "" {
+			t.Fatalf("route %q took the new runtime's client_ip_header %q", r.Path, r.ClientIpHeader)
+		}
+	}
+}
+
 // Routes to a service carry its runtime's client_ip_header, and changing it refreshes the edge.
 func TestKproxyClientIPHeaderFollowsRuntime(t *testing.T) {
 	app, svc, _ := domainFixture(t)

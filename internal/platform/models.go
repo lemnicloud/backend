@@ -59,7 +59,10 @@ type ModelRuntime struct {
 	Name        string `json:"name"`
 	Slug        string `json:"slug"`
 	Description string `json:"description"`
-	Icon        string `json:"icon"` // URL path of the uploaded icon, or "" for the console's default
+	// The newest ready build for the model's pool, such as Bun's 1.4.5. Empty when the
+	// runtime has no ready build there yet.
+	Version string `json:"version,omitempty"`
+	Icon    string `json:"icon"` // URL path of the uploaded icon, or "" for the console's default
 	// A typical entrypoint on this runtime, for the Entrypoint input's placeholder.
 	ExampleEntrypoint string `json:"example_entrypoint"`
 	// Initial contents for a service created with the single-file editor.
@@ -202,6 +205,20 @@ func ListModels(app core.App) ([]Model, error) {
 	for _, p := range pools {
 		poolRegion[p.Id] = p.GetString("region")
 	}
+	// The version a new deploy would run, per runtime and pool. A runtime the pool has no
+	// ready build of yet has none.
+	versions, err := app.FindAllRecords("runtime_versions", dbx.HashExp{"status": "ready"})
+	if err != nil {
+		return nil, err
+	}
+	newest := map[string]string{}
+	newestNumber := map[string]int{}
+	for _, v := range versions {
+		key := v.GetString("runtime") + "/" + v.GetString("pool")
+		if n, ok := newestNumber[key]; !ok || v.GetInt("version") > n {
+			newest[key], newestNumber[key] = v.GetString("runtime_version"), v.GetInt("version")
+		}
+	}
 
 	out := []Model{}
 	for _, g := range groups {
@@ -229,7 +246,9 @@ func ListModels(app core.App) ([]Model, error) {
 				continue
 			}
 			if slices.Contains(r.GetStringSlice("pools"), pool) {
-				m.Runtimes = append(m.Runtimes, modelRuntime(r))
+				detail := modelRuntime(r)
+				detail.Version = newest[r.Id+"/"+pool]
+				m.Runtimes = append(m.Runtimes, detail)
 			}
 		}
 		if len(m.Tiers) > 0 && len(m.Runtimes) > 0 {

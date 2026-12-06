@@ -2578,6 +2578,7 @@ components:
       properties:
         type: { type: string, enum: [web, private, worker] }
         tier: { type: string, description: Tier record ID. }
+        runtime: { type: string, description: 'Runtime record ID. A service can move to another runtime; an application cannot.' }
         entrypoint: { type: string }
         repo_url: { type: string }
         git_secret: { type: string, description: Git credential record ID or an empty string. }
