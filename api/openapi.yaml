@@ -1998,6 +1998,64 @@ paths:
         "404": *notFound
         "429": { description: Too many probes of this service. }
         "503": { description: Service URLs aren't configured. }
+  /api/services/{id}/exec:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      operationId: execInService
+      x-access-level: write
+      summary: Run a command in a service
+      description: >-
+        Runs a command through the runtime's shell (`<shell> -c <command>`) in one starting
+        or running cell of the current release, as the service's user, in /srv (or the
+        service's root directory), with the service's variables and no terminal. A sleeping
+        On-demand service wakes first. Returns the exit code, stdout and stderr (together at
+        most 1 MB; truncated is true past that). A command still running after timeout seconds
+        is stopped: timed_out is true and exit_code is null. The command is recorded in the
+        namespace activity log. Up to 4 commands can run in a service at once.
+      tags: [Service operations]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [command]
+              properties:
+                command: { type: string, description: "Shell command, up to 16 KB, such as `php artisan migrate`." }
+                stdin: { type: string, description: "Standard input for the command, up to 1 MB." }
+                timeout: { type: integer, minimum: 1, maximum: 600, default: 60, description: Seconds before the command is stopped. }
+            example: { command: "ls -la /srv", timeout: 30 }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+        "409": { description: Too many commands are running in this service. }
+        "503": { description: No cell could run the command. }
+  /api/services/{id}/shell:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    post:
+      operationId: openServiceShell
+      x-access-level: write
+      summary: Open an interactive shell
+      description: >-
+        Opens an interactive shell on one starting or running cell and returns a one-time
+        ticket, valid for 30 seconds. Connect a WebSocket to /api/shells/{ticket}: send
+        keystrokes as binary messages and the terminal size as a text message
+        {"cols":80,"rows":24}; output comes back as binary messages, and errors as a text
+        message {"error":"..."}. One interactive shell per service at a time.
+      tags: [Service operations]
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+        "409": { description: A shell is already open for this service. }
   /api/services/{id}/build-cache/clear:
     parameters:
       - $ref: '#/components/parameters/ServiceId'

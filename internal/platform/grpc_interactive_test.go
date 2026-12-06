@@ -434,6 +434,56 @@ func TestRunnerGRPCFilesAndShell(t *testing.T) {
 			t.Fatalf("start error %q %v", data, err)
 		}
 	})
+	// A command runs without a terminal: the runner gets it with its stdin, and the caller
+	// gets stdout, stderr and the exit code, even while a console shell is open.
+	t.Run("exec", func(t *testing.T) {
+		done := make(chan fileHTTPResult, 1)
+		go func() {
+			done <- call(http.MethodPost, "/api/services/"+svc.Id+"/exec", token, strings.NewReader(`{"command":"wc -c","stdin":"hello","timeout":10}`))
+		}()
+		open := recvControl(t, ctx, stream, func(msg *runnerv1.BackendToRunner) bool { return msg.GetOpenShell() != nil }).GetOpenShell()
+		if open.GetCommand() != "wc -c" || open.GetShell() != "/bin/sh" {
+			t.Fatalf("open exec = %+v", open)
+		}
+		sh, err := client.Shell(runnerCtx(t, auth.GetAccessToken()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sh.Send(&runnerv1.ShellRunner{Body: &runnerv1.ShellRunner_Attach{Attach: &runnerv1.ShellAttach{
+			RequestId: open.GetRequestId(), SessionGeneration: welcome.GetGeneration(), Nonce: open.GetNonce(),
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		if attached, err := sh.Recv(); err != nil || attached.GetAttached() == nil {
+			t.Fatalf("attached: %v %+v", err, attached)
+		}
+		in, err := sh.Recv()
+		if err != nil || string(in.GetStdin().GetData()) != "hello" || !in.GetStdin().GetEof() {
+			t.Fatalf("stdin: %v %+v", err, in)
+		}
+		for _, msg := range []*runnerv1.ShellRunner{
+			{Body: &runnerv1.ShellRunner_Stdout{Stdout: &runnerv1.ShellStdout{Data: []byte("5\n")}}},
+			{Body: &runnerv1.ShellRunner_Stderr{Stderr: &runnerv1.ShellStderr{Data: []byte("warning\n")}}},
+			{Body: &runnerv1.ShellRunner_Exit{Exit: &runnerv1.ShellExit{Code: 2}}},
+		} {
+			if err := sh.Send(msg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res := <-done
+		var got struct {
+			ExitCode *int   `json:"exit_code"`
+			Stdout   string `json:"stdout"`
+			Stderr   string `json:"stderr"`
+			TimedOut bool   `json:"timed_out"`
+		}
+		if err := json.Unmarshal(res.body, &got); err != nil || res.status != 200 || got.ExitCode == nil || *got.ExitCode != 2 || got.Stdout != "5\n" || got.Stderr != "warning\n" || got.TimedOut {
+			t.Fatalf("exec: %+v %s", res, res.body)
+		}
+		if res := call(http.MethodPost, "/api/services/"+svc.Id+"/exec", token, strings.NewReader(`{"command":""}`)); res.status != 400 {
+			t.Fatalf("empty command: %+v", res)
+		}
+	})
 }
 
 func recvControl(t *testing.T, ctx context.Context, stream runnerv1.Runner_ConnectClient, match func(*runnerv1.BackendToRunner) bool) *runnerv1.BackendToRunner {

@@ -102,7 +102,7 @@ func TestPrivateTiersAndPoolsAreRefused(t *testing.T) {
 // B14: a ticket expires on its own, not only when another shell opens.
 func TestShellTicketExpires(t *testing.T) {
 	h := newShellHub()
-	id, err := h.open("svc", "cell", "runner", "/srv", "/bin/sh")
+	id, err := h.open("svc", "cell", "runner", "/srv", "/bin/sh", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

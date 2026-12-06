@@ -200,5 +200,15 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	return io.ReadAll(io.LimitReader(res.Body, maxResponse))
 }
 
+// callTimeout is call with its own time limit, for a request that waits on work longer than
+// the client's usual 45 seconds, such as service exec.
+func (c *Client) callTimeout(ctx context.Context, method, path string, body any, timeout time.Duration) ([]byte, error) {
+	long := *c
+	httpClient := *c.http
+	httpClient.Timeout = timeout
+	long.http = &httpClient
+	return long.call(ctx, method, path, nil, body)
+}
+
 // maxResponse caps one API response.
 const maxResponse = 32 << 20

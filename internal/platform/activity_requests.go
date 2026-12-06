@@ -336,6 +336,12 @@ func (p *Platform) commitActivity(e *core.RequestEvent, op *activityOperation, b
 			}
 		}
 		details := event.Details
+		// A handler can add details of its own, such as the command a service exec ran.
+		if extra, ok := e.Get("activity_details").(map[string]any); ok {
+			for k, v := range extra {
+				details[k] = v
+			}
+		}
 		if op.collection != "" && event.ResourceID != "" {
 			after, _ := tx.FindRecordById(op.collection, event.ResourceID)
 			if after != nil {

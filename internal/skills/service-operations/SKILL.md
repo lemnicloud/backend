@@ -21,8 +21,26 @@ If `load_abcli_skill` lists a `use-runtime-<name>` skill for this service's
 runtime, load it and follow it. It gives the setup order and field values for
 that runtime.
 
-abcli has no shell or restart command. When the user needs a shell, point them
-to the service's Shell tab in the console.
+## Running commands
+
+`service exec <service> -- <command>` runs a command in a running cell, as the
+service's user, in `/srv`, with its variables, and returns stdout, stderr and
+the exit code. Run it with `run_abcli_write_command`; through MCP it stops
+after 35 seconds. A sleeping On-demand service wakes first.
+
+```json
+["service", "exec", "blog", "--", "wp plugin list"]
+```
+
+- One argument is passed to the shell as written, so pipes and `&&` work.
+  `--stdin` gives the command input, up to 1 MB.
+- Get the user's yes before a command that deletes or overwrites data, such as
+  `rm`, `DROP`, `TRUNCATE` or a migration that drops tables.
+- Every command is recorded in the namespace's activity log. Never put a
+  password or token in a command; ask the user to run that one in the
+  console's Shell tab or with `abcli service shell`.
+- For an interactive session, point the user to the Shell tab or
+  `abcli service shell <service>`. abcli has no restart command.
 
 ## 1. List actions
 

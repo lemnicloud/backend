@@ -42,6 +42,9 @@ type shellSession struct {
 	closed   bool
 	grpc     bool
 	nonce    string
+	// exec is set for a command run without a terminal (POST /api/services/{id}/exec);
+	// it collects the output instead of a console connection.
+	exec     *execRun
 	attached chan struct{}
 	done     chan struct{}
 }
@@ -52,12 +55,20 @@ func newShellHub() *shellHub {
 
 // open starts a shell for the service. A ticket the console never connected is replaced,
 // so a cancelled open does not block the next one. A connected shell is left as it is.
-func (h *shellHub) open(service, cell, runner, workdir, shell string) (string, error) {
+func (h *shellHub) open(service, cell, runner, workdir, shell string, run *execRun) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.dropStaleLocked()
+	running := 0
 	for id, s := range h.sessions {
 		if s.service != service || s.closed {
+			continue
+		}
+		// Commands don't count against the one interactive shell, and don't stop one.
+		if s.exec != nil || run != nil {
+			if s.exec != nil {
+				running++
+			}
 			continue
 		}
 		if s.user == nil {
@@ -67,9 +78,12 @@ func (h *shellHub) open(service, cell, runner, workdir, shell string) (string, e
 		}
 		return "", errShellBusy
 	}
+	if run != nil && running >= maxExecPerService {
+		return "", errExecBusy
+	}
 	s := &shellSession{
 		id: randomHex(16), service: service, cell: cell, runner: runner, workdir: workdir, shell: shell,
-		created: time.Now(), attached: make(chan struct{}), done: make(chan struct{}),
+		created: time.Now(), attached: make(chan struct{}), done: make(chan struct{}), exec: run,
 	}
 	h.sessions[s.id] = s
 	return s.id, nil
@@ -77,13 +91,15 @@ func (h *shellHub) open(service, cell, runner, workdir, shell string) (string, e
 
 var errShellBusy = errString("A shell is already open for this service.")
 
+var errExecBusy = errString("Too many commands are running in this service. Wait for one to finish.")
+
 type errString string
 
 func (e errString) Error() string { return string(e) }
 
 func (h *shellHub) dropStaleLocked() {
 	for id, s := range h.sessions {
-		if s.user == nil && time.Since(s.created) > shellTicketTTL {
+		if s.user == nil && s.exec == nil && time.Since(s.created) > shellTicketTTL {
 			s.closed = true
 			delete(h.sessions, id)
 		}
@@ -121,18 +137,19 @@ func (h *shellHub) end(s *shellSession) {
 }
 
 func (p *Platform) openShell(e *core.RequestEvent) error {
-	ticket, err := p.openShellTicket(e.Request.Context(), e.App, e.Auth.Id, e.Request.PathValue("id"))
+	svc, err := domainService(e, "writers")
+	if err != nil {
+		return err
+	}
+	ticket, err := p.openShellSession(e.Request.Context(), e.App, svc, nil)
 	if err != nil {
 		return err
 	}
 	return e.JSON(http.StatusOK, map[string]string{"ticket": ticket})
 }
 
-// openShellTicket authorizes a shell and returns the console ticket.
+// openShellTicket authorizes a user's shell and returns the console ticket.
 func (p *Platform) openShellTicket(ctx context.Context, app core.App, userID, serviceID string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
 	svc, err := app.FindRecordById("services", serviceID)
 	if err != nil {
 		return "", apis.NewNotFoundError("Service not found.", nil)
@@ -141,6 +158,16 @@ func (p *Platform) openShellTicket(ctx context.Context, app core.App, userID, se
 	if err != nil || !hasNamespaceAccess(app, ns, userID, "writers") {
 		return "", apis.NewNotFoundError("Service not found.", nil)
 	}
+	return p.openShellSession(ctx, app, svc, nil)
+}
+
+// openShellSession picks the cell, waking an On-demand service, and registers a shell on it:
+// an interactive one for the console, or a command when run is set. It returns the session ID.
+func (p *Platform) openShellSession(ctx context.Context, app core.App, svc *core.Record, run *execRun) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	serviceID := svc.Id
 	done := p.beginInteractive(serviceID)
 	defer done()
 	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
@@ -166,8 +193,8 @@ func (p *Platform) openShellTicket(ctx context.Context, app core.App, userID, se
 	if root := strings.Trim(svc.GetString("root_dir"), "/"); root != "" {
 		dir = "/srv/" + root
 	}
-	ticket, err := p.shells.open(svc.Id, cell.Id, cell.GetString("runner"), dir, shell)
-	if err == errShellBusy {
+	ticket, err := p.shells.open(svc.Id, cell.Id, cell.GetString("runner"), dir, shell, run)
+	if err == errShellBusy || err == errExecBusy {
 		return "", apis.NewApiError(http.StatusConflict, err.Error(), nil)
 	}
 	if err != nil {

@@ -21,7 +21,7 @@ func (p *Platform) dispatchShellGRPC(s *shellSession) {
 		return
 	}
 	p.shells.mu.Lock()
-	if s.closed || s.user == nil || s.grpc || s.claimed {
+	if s.closed || (s.user == nil && s.exec == nil) || s.grpc || s.claimed {
 		p.shells.mu.Unlock()
 		return
 	}
@@ -37,7 +37,7 @@ func (p *Platform) dispatchShellGRPC(s *shellSession) {
 
 func shellPush(s *shellSession) *runnerv1.BackendToRunner {
 	return &runnerv1.BackendToRunner{Body: &runnerv1.BackendToRunner_OpenShell{OpenShell: &runnerv1.OpenShell{
-		RequestId: s.id, CellId: s.cell, Workdir: s.workdir, Shell: s.shell, Nonce: s.nonce,
+		RequestId: s.id, CellId: s.cell, Workdir: s.workdir, Shell: s.shell, Nonce: s.nonce, Command: execCommand(s),
 	}}}
 }
 
@@ -45,7 +45,7 @@ func (h *shellHub) claimGRPC(id, nonce, runner string) *shellSession {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.sessions[id]
-	if s == nil || s.closed || s.claimed || s.runnerOn || s.runner != runner || s.user == nil || !s.grpc || s.nonce == "" || s.nonce != nonce {
+	if s == nil || s.closed || s.claimed || s.runnerOn || s.runner != runner || (s.user == nil && s.exec == nil) || !s.grpc || s.nonce == "" || s.nonce != nonce {
 		return nil
 	}
 	s.claimed = true
@@ -82,6 +82,9 @@ func (s *runnerServer) Shell(stream runnerv1.Runner_ShellServer) error {
 	case <-sh.attached:
 	default:
 		close(sh.attached)
+	}
+	if sh.exec != nil {
+		return bridgeExecGRPC(sh.exec, sh.done, stream)
 	}
 	return bridgeShellGRPC(sh.user, stream)
 }

@@ -179,3 +179,20 @@ func TestStillRunningGivesNext(t *testing.T) {
 		t.Fatalf("%s", out)
 	}
 }
+
+// One argument reaches the shell as written; several are quoted one by one.
+func TestExecCommandLine(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"ls -la | wc -l"}, "ls -la | wc -l"},
+		{[]string{"php", "artisan", "migrate", "--force"}, "php artisan migrate --force"},
+		{[]string{"echo", "it's here", "$HOME"}, `echo 'it'\''s here' '$HOME'`},
+		{[]string{"printf", ""}, "printf ''"},
+	} {
+		if got := execCommandLine(tc.args); got != tc.want {
+			t.Errorf("%q = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+}

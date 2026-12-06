@@ -185,6 +185,11 @@ func TestAPIKeyLevelsAndNamespaceScope(t *testing.T) {
 	// Read: view only, inside the key's namespace.
 	activityCall(t, app, readKey.Token, "GET", usage, "", 200)
 	activityCall(t, app, readKey.Token, "GET", service, "", 200)
+	// Running a command in a service, or opening a shell, needs Write.
+	activityCall(t, app, readKey.Token, "POST", "/api/services/"+svc.Id+"/exec", `{"command":"true"}`, 403)
+	activityCall(t, app, readKey.Token, "POST", "/api/services/"+svc.Id+"/shell", "", 403)
+	// A Write key gets past access; this fixture has no running cell to run it in.
+	activityCall(t, app, writeKey.Token, "POST", "/api/services/"+svc.Id+"/exec", `{"command":"true"}`, 400)
 	list := activityCall(t, app, readKey.Token, "GET", namespaces+"?page=1&perPage=100", "", 200)
 	var page struct{ Items []struct{ ID string } }
 	if err := json.Unmarshal(list, &page); err != nil || len(page.Items) != 1 || page.Items[0].ID != namespace {
@@ -235,7 +240,6 @@ func TestAPIKeyLevelsAndNamespaceScope(t *testing.T) {
 
 	// Routes that only accept users refuse every key.
 	for _, call := range [][2]string{
-		{"POST", "/api/services/" + svc.Id + "/shell"},
 		{"POST", "/api/volumes/volume000000001/files"},
 		{"PUT", "/api/volumes/volume000000001/files/upload"},
 		{"POST", "/api/volumes/volume000000001/files/download"},

@@ -641,6 +641,10 @@ message OpenShell {
   string workdir = 4;
   string shell = 5;
   string nonce = 6;
+  // A command for the runtime's shell to run (`<shell> -c <command>`), with pipes and no
+  // terminal: stdout and stderr come back separately, then the exit code. Empty is an
+  // interactive shell on a pty.
+  string command = 7;
 }
 
 message TransferRunner {
@@ -707,6 +711,8 @@ message ShellRunner {
     ShellStdout stdout = 2;
     ShellExit exit = 3;
     ShellStartError start_error = 4;
+    // A command's standard error; an interactive shell has only stdout (the pty).
+    ShellStderr stderr = 5;
   }
 }
 
@@ -729,6 +735,12 @@ message ShellAttached {
 }
 
 message ShellStdin {
+  bytes data = 1;
+  // For a command: no more input, so its standard input is closed.
+  bool eof = 2;
+}
+
+message ShellStderr {
   bytes data = 1;
 }
 

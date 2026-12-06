@@ -225,7 +225,8 @@ func Register(app core.App) *Platform {
 		r.PUT("/api/services/{id}/env", requireApproved(p.putEnv), writeAccess(svc).logs("environment.updated"))
 		r.PATCH("/api/services/{id}/env", requireApproved(p.patchEnv), writeAccess(svc).logs("environment.updated"))
 		// The shell runs commands in the service's cells.
-		r.POST("/api/services/{id}/shell", requireApproved(p.openShell), userOnly())
+		r.POST("/api/services/{id}/shell", requireApproved(p.openShell), writeAccess(svc).logs("service.shell"))
+		r.POST("/api/services/{id}/exec", requireApproved(p.execCommand), writeAccess(svc).logs("service.exec"))
 		r.GET("/api/shells/{ticket}", p.shellUser, publicAccess())
 		r.GET("/api/namespaces/{id}/service-options", p.serviceOptions, readAccess(ns))
 		r.GET("/api/namespaces/{id}/resolve", p.resolve, readAccess(ns))

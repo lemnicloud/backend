@@ -26,6 +26,11 @@ func run() int {
 	if err == nil {
 		return 0
 	}
+	// A command's own exit status, from service exec: its output already explains it.
+	var exit abcli.ExitError
+	if errors.As(err, &exit) {
+		return exit.Code
+	}
 	fmt.Fprintln(os.Stderr, "abcli:", err)
 	if errors.Is(err, abcli.ErrUsage) {
 		return 2
