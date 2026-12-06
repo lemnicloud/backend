@@ -725,7 +725,7 @@ paths:
                   used: { $ref: '#/components/schemas/Usage' }
               example:
                 limits: { limit_build_seconds: 300, limit_build_mb: 1024 }
-                used: { cpu: 0.25, memory_mb: 256, storage_mb: 0, volume_used_bytes: 0, volume_snapshot_used_bytes: 0, networks: 0, credits_per_hour: 0, storage_credits_per_hour: 0, repo_mb: 0 }
+                used: { cpu: 0.25, memory_mb: 256, storage_mb: 0, volume_used_bytes: 0, volume_snapshot_used_bytes: 0, networks: 0, credits_per_hour: 0, storage_credits_per_hour: 0, ondemand_estimated_credits_per_hour: 0, repo_mb: 0 }
         "401": *unauthorized
         "404": *notFound
   /api/namespaces/{id}/activity:
@@ -2756,6 +2756,7 @@ components:
         networks: { type: integer, description: Private network count. }
         credits_per_hour: { type: number, description: Estimated total cost per hour in billionths of a US dollar. }
         storage_credits_per_hour: { type: number, description: Estimated storage cost per hour in billionths of a US dollar. }
+        ondemand_estimated_credits_per_hour: { type: number, description: "Planning estimate for running on-demand services, in billionths of a US dollar per hour: one cell of each at its tier's rate, awake 25% of the time. Not part of credits_per_hour; billing charges the minutes a cell is awake." }
         repo_mb: { type: integer, description: Repository bytes rounded up to MB. }
         repos:
           type: array

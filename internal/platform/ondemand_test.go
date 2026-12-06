@@ -165,3 +165,35 @@ func TestOnDemandLifecycleAndMinimumCharge(t *testing.T) {
 		t.Fatal("disabled runtime accepted new on-demand mode")
 	}
 }
+
+func TestOnDemandUsageEstimate(t *testing.T) {
+	app := newApp(t)
+	svc, _, _ := deployFixture(t, app, 1)
+	enableOnDemand(t, app, svc)
+	svc, _ = app.FindRecordById("services", svc.Id)
+	tier, err := app.FindRecordById("tiers", svc.GetString("tier"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier.Set("credits_per_hour", 4000)
+	if err := app.Save(tier); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.DB().Update("services", dbx.Params{"desired_state": "running"}, dbx.HashExp{"id": svc.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	u, err := namespaceUsage(app, svc.GetString("namespace"), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One cell at a quarter of the time, kept out of the billed hourly rate.
+	if u.OndemandEstimatedCreditsPerHour != 1000 || u.CreditsPerHour != 0 {
+		t.Fatalf("estimate = %v, hourly = %v", u.OndemandEstimatedCreditsPerHour, u.CreditsPerHour)
+	}
+	if _, err := app.DB().Update("services", dbx.Params{"desired_state": "stopped"}, dbx.HashExp{"id": svc.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := namespaceUsage(app, svc.GetString("namespace"), "", ""); u.OndemandEstimatedCreditsPerHour != 0 {
+		t.Fatalf("stopped service estimate = %v", u.OndemandEstimatedCreditsPerHour)
+	}
+}

@@ -65,6 +65,10 @@ type Usage struct {
 	// StorageCreditsPerHour is the storage part of CreditsPerHour: repository bytes and volume
 	// bytes used, at the disk price or the S3 price, each rounded up to the next MB.
 	StorageCreditsPerHour float64 `json:"storage_credits_per_hour"`
+	// OndemandEstimatedCreditsPerHour is a planning estimate for running on-demand services, not
+	// part of CreditsPerHour: one cell of each, awake a quarter of the time. Billing charges the
+	// minutes a cell is actually awake.
+	OndemandEstimatedCreditsPerHour float64 `json:"ondemand_estimated_credits_per_hour"`
 	// RepoMB is how much repository disk the namespace uses, rounded up to the next MB.
 	RepoMB int `json:"repo_mb"`
 	// Repos is each service's repository disk, in bytes, without its build cache.
@@ -244,18 +248,24 @@ func validateNamespaceLimits(ns *core.Record) error {
 	return nil
 }
 
+// ondemandAwakeShare is how much of the time an on-demand cell is assumed to be awake when
+// estimating its cost. The new-service review uses the same share.
+const ondemandAwakeShare = 0.25
+
 // namespaceUsage is what a namespace has allocated, leaving out one service and one volume
 // (the ones being changed, counted separately by the caller).
 func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume string) (Usage, error) {
 	var u Usage
 	var compute struct {
-		CPU     float64 `db:"cpu"`
-		Memory  int     `db:"memory"`
-		Credits float64 `db:"credits"`
+		CPU      float64 `db:"cpu"`
+		Memory   int     `db:"memory"`
+		Credits  float64 `db:"credits"`
+		Ondemand float64 `db:"ondemand"`
 	}
 	err := app.DB().NewQuery(`
 		SELECT COALESCE(SUM(t.cpu * s.cell_count), 0) AS cpu, COALESCE(SUM(t.memory_mb * s.cell_count), 0) AS memory,
-			COALESCE(SUM(CASE WHEN s.ondemand THEN 0 ELSE t.credits_per_hour * s.cell_count END), 0) AS credits
+			COALESCE(SUM(CASE WHEN s.ondemand THEN 0 ELSE t.credits_per_hour * s.cell_count END), 0) AS credits,
+			COALESCE(SUM(CASE WHEN s.ondemand THEN t.credits_per_hour ELSE 0 END), 0) AS ondemand
 		FROM services s JOIN tiers t ON t.id = s.tier
 		WHERE s.namespace = {:ns} AND s.desired_state = 'running' AND s.id != {:svc}`).
 		Bind(dbx.Params{"ns": namespaceID, "svc": exceptService}).One(&compute)
@@ -277,6 +287,7 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 		return u, err
 	}
 	u.CPU, u.MemoryMB, u.StorageMB, u.VolumeUsedBytes, u.Networks, u.CreditsPerHour = compute.CPU, compute.Memory, storage.MB, 0, int(networks), compute.Credits
+	u.OndemandEstimatedCreditsPerHour = compute.Ondemand * ondemandAwakeShare
 	var usedBytes struct {
 		Bytes     int64 `db:"bytes"`
 		S3        int64 `db:"s3"`
