@@ -485,6 +485,7 @@ func queueRuntimeVersions(app core.App, runtime *core.Record) (int, error) {
 			v.Set("version", latest+1)
 			v.Set("definition_hash", hash)
 			v.Set("rpc", runtime.GetString("rpc"))
+			v.Set("runtime_version", runtime.GetString("version"))
 			v.Set("status", "queued")
 			v.Set("snapshot", fmt.Sprintf("templates/%s/v%d@ready", runtime.Id, latest+1))
 			if err := txApp.Save(v); err != nil {

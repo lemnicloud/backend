@@ -193,7 +193,8 @@ func upgradeServiceRuntime(app core.App, svc *core.Record) (bool, error) {
 		"service": svc.Id, "namespace": svc.GetString("namespace"), "version": version + 1,
 		"runtime_version": rv.Id, "runner": runner.Id, "env_version": current.GetInt("env_version"),
 		"runtime": rv.GetString("runtime"), "pool": rv.GetString("pool"), "runtime_version_number": rv.GetInt("version"),
-		"reason": "deploy", "status": "queued", "dataset": "keep",
+		"runtime_version_string": rv.GetString("runtime_version"),
+		"reason":                 "deploy", "status": "queued", "dataset": "keep",
 		"ref": current.GetString("commit_sha"), "pinned": true,
 	}
 	for _, f := range []string{"entrypoint", "port", "additional_ports", "build_script", "compiled", "target_binary", "root_dir", "source_filename"} {

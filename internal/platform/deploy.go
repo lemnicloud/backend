@@ -162,6 +162,7 @@ func startDeploy(app core.App, svc *core.Record, opts deployOptions) (*core.Reco
 			"runtime":                rv.GetString("runtime"),
 			"pool":                   rv.GetString("pool"),
 			"runtime_version_number": rv.GetInt("version"),
+			"runtime_version_string": rv.GetString("runtime_version"),
 			"entrypoint":             svc.GetString("entrypoint"),
 			"build_script":           svc.GetString("build_script"),
 			"compiled":               svc.GetBool("compiled"),

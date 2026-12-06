@@ -333,6 +333,7 @@ func TestStayCurrentUsesCopiedRuntimeAfterVersionDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	rv := nextRuntime(t, app, current, "ready")
+	saveRecord(t, app, rv, map[string]any{"runtime_version": "1.4.5"})
 	saveRecord(t, app, current, map[string]any{
 		"runtime": old.GetString("runtime"), "pool": old.GetString("pool"),
 		"runtime_version_number": old.GetInt("version"), "runtime_version": "",
@@ -344,8 +345,26 @@ func TestStayCurrentUsesCopiedRuntimeAfterVersionDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	rel := newestRelease(t, app, svc.Id)
-	if rel.GetString("runtime_version") != rv.Id || rel.GetString("runtime") != rv.GetString("runtime") || rel.GetString("pool") != rv.GetString("pool") || rel.GetInt("runtime_version_number") != rv.GetInt("version") {
+	if rel.GetString("runtime_version") != rv.Id || rel.GetString("runtime") != rv.GetString("runtime") || rel.GetString("pool") != rv.GetString("pool") || rel.GetInt("runtime_version_number") != rv.GetInt("version") || rel.GetString("runtime_version_string") != "1.4.5" {
 		t.Fatalf("copied pin not used: %v", rel.FieldsData())
+	}
+}
+
+// A queued version records the runtime's own version it is built with.
+func TestQueuedVersionRecordsRuntimeVersion(t *testing.T) {
+	app, _, current, _ := reuseFixture(t, "/", "")
+	old, err := app.FindRecordById("runtime_versions", current.GetString("runtime_version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := app.FindRecordById("runtimes", old.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveRecord(t, app, rt, map[string]any{"version": "1.4.5"})
+	versions, err := app.FindRecordsByFilter("runtime_versions", "runtime = {:r} && status = 'queued'", "-version", 1, 0, dbx.Params{"r": rt.Id})
+	if err != nil || len(versions) != 1 || versions[0].GetString("runtime_version") != "1.4.5" {
+		t.Fatalf("queued version: %v %v", versions, err)
 	}
 }
 
