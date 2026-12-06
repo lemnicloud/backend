@@ -136,6 +136,8 @@ func (p *Provider) RegisterClient(e *core.RequestEvent) error {
 	}
 	entry, ok := dcrEntryFor(entries, request.Callbacks)
 	if !ok {
+		// TEMPORARY: the full callbacks, to read Grok's exact callback. Remove after one attempt.
+		e.App.Logger().Info("OAuth client registration callbacks", "callbacks", request.Callbacks)
 		return p.refuseRegistration(e, names, hosts, registrationError{"invalid_redirect_uri", "This server accepts registrations only for the callbacks of the clients it allows."})
 	}
 	if p.config.RegisterLimit != nil {
