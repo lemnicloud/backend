@@ -89,7 +89,7 @@ func TestRPCRandomPasswordDescriptor(t *testing.T) {
 }
 
 func TestPocketBaseRandomPasswordDescriptor(t *testing.T) {
-	raw, err := os.ReadFile("../../runtime-assets/catalog/pocketbase/rootfs/usr/local/share/angelcloud/pocketbase/descriptor.json")
+	raw, err := os.ReadFile("../../runtimes/catalog/pocketbase/rootfs/usr/local/share/angelbase/pocketbase/descriptor.json")
 	if os.IsNotExist(err) {
 		t.Skip("runtime-assets catalog not checked out beside backend")
 	}
@@ -121,7 +121,7 @@ func TestPocketBaseRandomPasswordDescriptor(t *testing.T) {
 }
 
 func TestPostgreSQLSetupDescriptor(t *testing.T) {
-	raw, err := os.ReadFile("../../runtime-assets/catalog/postgresql/rootfs/usr/local/share/angelcloud/postgresql/descriptor.json")
+	raw, err := os.ReadFile("../../runtimes/catalog/postgresql/rootfs/usr/local/share/angelbase/postgresql/descriptor.json")
 	if os.IsNotExist(err) {
 		t.Skip("runtime-assets catalog not checked out beside backend")
 	}
@@ -155,7 +155,7 @@ func TestPostgreSQLSetupDescriptor(t *testing.T) {
 }
 
 func TestMariaDBPasswordDescriptor(t *testing.T) {
-	raw, err := os.ReadFile("../../runtime-assets/catalog/mariadb/rootfs/usr/local/share/angelcloud/mariadb/descriptor.json")
+	raw, err := os.ReadFile("../../runtimes/catalog/mariadb/rootfs/usr/local/share/angelbase/mariadb/descriptor.json")
 	if os.IsNotExist(err) {
 		t.Skip("runtime-assets catalog not checked out beside backend")
 	}

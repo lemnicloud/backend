@@ -10,7 +10,7 @@ import (
 
 func tableFixture(t *testing.T) *RPCDescriptor {
 	t.Helper()
-	b, e := os.ReadFile("../../runtime-assets/catalog/postgresql/rootfs/usr/local/share/angelcloud/postgresql/descriptor.json")
+	b, e := os.ReadFile("../../runtimes/catalog/postgresql/rootfs/usr/local/share/angelbase/postgresql/descriptor.json")
 	if os.IsNotExist(e) {
 		t.Skip("runtime catalog unavailable")
 	}

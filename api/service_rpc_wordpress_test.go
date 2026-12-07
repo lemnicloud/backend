@@ -11,7 +11,7 @@ import (
 )
 
 func TestCatalogWordPressDescriptor(t *testing.T) {
-	raw, err := os.ReadFile("../../runtimes/catalog/wordpress/rootfs/usr/local/share/angelcloud/wordpress/descriptor.json")
+	raw, err := os.ReadFile("../../runtimes/catalog/wordpress/rootfs/usr/local/share/angelbase/wordpress/descriptor.json")
 	if os.IsNotExist(err) {
 		t.Skip("WordPress catalog not available")
 	}
@@ -53,7 +53,7 @@ func TestCatalogWordPressConnectionPrefill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(catalog, "wordpress/rootfs/usr/local/share/angelcloud/wordpress/descriptor.json"))
+	raw, err := os.ReadFile(filepath.Join(catalog, "wordpress/rootfs/usr/local/share/angelbase/wordpress/descriptor.json"))
 	if os.IsNotExist(err) {
 		t.Skip("WordPress catalog unavailable")
 	}
@@ -68,7 +68,7 @@ func TestCatalogWordPressConnectionPrefill(t *testing.T) {
 	if op == nil || !op.Read {
 		t.Fatal("connection prefill missing")
 	}
-	common, err := os.ReadFile(filepath.Join(catalog, "wordpress/rootfs/usr/local/share/angelcloud/wordpress/common.php"))
+	common, err := os.ReadFile(filepath.Join(catalog, "wordpress/rootfs/usr/local/share/angelbase/wordpress/common.php"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestCatalogWordPressConnectionPrefill(t *testing.T) {
 			if saved {
 				settings := map[string]any{"format": 1, "database": "mariadb.default.internal:3306", "database_name": "wordpress", "database_user": "wordpress", "database_password": "private-database-canary", "site_url": "https://blog.example.test", "salts": map[string]string{"AUTH_KEY": "private-salt-canary"}}
 				body, _ := json.Marshal(settings)
-				if err := os.WriteFile(filepath.Join(dir, ".angelcloud-wordpress.json"), body, 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, ".angelbase-wordpress.json"), body, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -102,9 +102,9 @@ func TestCatalogWordPressConnectionPrefill(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			lib := filepath.Join(catalog, "base-15-1-r7/rootfs/usr/local/share/angelcloud/lua/?.lua")
+			lib := filepath.Join(catalog, "base-15-1-r9/rootfs/usr/local/share/angelbase/lua/?.lua")
 			libLiteral, _ := json.Marshal(lib)
-			transport := exec.Command(lua, "-e", "package.path="+string(libLiteral)+"..';'..package.path; local r=require('angelcloud.rpc'); io.write(r.json.encode(r.decode(io.read('*a'))))")
+			transport := exec.Command(lua, "-e", "package.path="+string(libLiteral)+"..';'..package.path; local r=require('angelbase.rpc'); io.write(r.json.encode(r.decode(io.read('*a'))))")
 			transport.Stdin = bytes.NewReader(body)
 			body, err = transport.Output()
 			if err != nil {

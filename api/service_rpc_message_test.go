@@ -53,7 +53,7 @@ func TestRPCMessagePaths(t *testing.T) {
 }
 
 func TestCatalogPocketIDMessage(t *testing.T) {
-	data, err := os.ReadFile("../../runtime-assets/catalog/pocketid/rootfs/usr/local/share/angelcloud/pocketid/descriptor.json")
+	data, err := os.ReadFile("../../runtimes/catalog/pocketid/rootfs/usr/local/share/angelbase/pocketid/descriptor.json")
 	if os.IsNotExist(err) {
 		t.Skip("runtime catalog not checked out")
 	}

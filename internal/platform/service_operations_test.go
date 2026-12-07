@@ -23,7 +23,7 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, _ := app.FindRecordById("runtime_versions", rel.GetString("runtime_version"))
-	v.Set("rpc", "/usr/local/bin/angelcloud-svc-rpc")
+	v.Set("rpc", "/usr/local/bin/angelbase-svc-rpc")
 	if err := app.Save(v); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestRuntimeRPCValidationHashAndVersionPin(t *testing.T) {
 	svc, rel, _ := deployFixture(t, app, 1)
 	rt, _ := app.FindRecordById("runtimes", svc.GetString("runtime"))
 	before, _ := definitionHash(rt)
-	rt.Set("rpc", "/usr/local/bin/angelcloud-svc-rpc")
+	rt.Set("rpc", "/usr/local/bin/angelbase-svc-rpc")
 	if err := app.Save(rt); err != nil {
 		t.Fatal(err)
 	}

@@ -20,7 +20,7 @@ func TestServiceOperationTablesContextActivityAndRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, _ := app.FindRecordById("runtime_versions", rel.GetString("runtime_version"))
-	v.Set("rpc", "/usr/local/libexec/angelcloud-svc-rpc")
+	v.Set("rpc", "/usr/local/libexec/angelbase-svc-rpc")
 	if err := app.Save(v); err != nil {
 		t.Fatal(err)
 	}
