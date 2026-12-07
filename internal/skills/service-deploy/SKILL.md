@@ -19,8 +19,8 @@ stopped, so no cells were started". When the user wants it live, run
 
 Starting an always-on service that already has a release runs that release
 without a deployment: check it as in step 4. Deploy when the user wants new
-code or the service has no release yet. An On-demand service can deploy while
-asleep; its first request wakes the new release. Don't change its cells.
+code or the service has no release yet. An On-demand service that is asleep is
+woken by the deployment, and the new release starts a cell. Don't change its cells.
 
 ## 2. Deploy
 

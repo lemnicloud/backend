@@ -2594,7 +2594,7 @@ components:
         edge_configs: { type: array, items: { type: string } }
         network: { type: string, description: Network record ID or an empty string. }
         cell_count: { type: integer }
-        ondemand: { type: boolean, description: Enable idle sleep and request-triggered wake on an eligible web runtime. Requires cell_count 1. }
+        ondemand: { type: boolean, description: Enable idle sleep and wake on a request or deployment on an eligible web runtime. Requires cell_count 1. }
         desired_state: { type: string, enum: [running, stopped] }
         stay_current: { type: boolean }
     ServiceCreate:
@@ -2728,7 +2728,7 @@ components:
             edge_configs: { type: array, items: { type: string }, description: Public traffic profile IDs. }
             desired_state: { type: string, enum: [running, stopped] }
             cell_count: { type: integer, description: Configured cell count. }
-            ondemand: { type: boolean, description: The service sleeps when idle and wakes for a request. }
+            ondemand: { type: boolean, description: The service sleeps when idle and wakes for a request or a deployment. }
             waking_since: { type: string, readOnly: true, description: UTC wake start time or an empty string. }
             release: { type: string, description: Target release ID or an empty string. }
             env_version: { type: integer, description: Environment configuration version. }

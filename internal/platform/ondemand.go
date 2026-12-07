@@ -172,10 +172,29 @@ func expireOnDemandWakes(app core.App, now time.Time) error {
 			if err := retireOnDemand(tx, s.Id); err != nil {
 				return err
 			}
+			if err := failWakeDeployments(tx, s); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
 }
+
+// failWakeDeployments fails a rollout of the current release that was waiting for
+// an on-demand wake that expired. The service is sleeping again, so the new release
+// will not start now.
+func failWakeDeployments(app core.App, svc *core.Record) error {
+	deps, err := app.FindRecordsByFilter("deployments", "service = {:svc} && release = {:rel} && status = 'rolling_out'", "", 0, 0,
+		dbx.Params{"svc": svc.Id, "rel": svc.GetString("release")})
+	if err != nil {
+		return err
+	}
+	for _, dep := range deps {
+		finishDeployment(app, dep, "failed", "The service didn't wake in time. It is sleeping again, and the new release starts on the next request.")
+	}
+	return nil
+}
+
 func interactiveCells(ctx context.Context, app core.App, s *core.Record) ([]*core.Record, error) {
 	cells, err := serviceInteractiveCells(app, s)
 	if err != nil || len(cells) > 0 || !configuredOnDemand(s) {

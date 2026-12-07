@@ -55,6 +55,10 @@ func TestOnDemandEdgeColdStart(t *testing.T) {
 	if err := setRelease(app, svc.Id, rel); err != nil {
 		t.Fatal(err)
 	}
+	// Sleep it so the edge, not the deployment, has to wake it.
+	if err := retireOnDemand(app, svc.Id); err != nil {
+		t.Fatal(err)
+	}
 	setConfig(t, app, "services.domain", "apps.example.com")
 	setConfig(t, app, onDemandIdleTimeoutKey, 1)
 	setConfig(t, app, onDemandWakeTimeoutKey, 3)
@@ -103,7 +107,7 @@ func TestOnDemandEdgeColdStart(t *testing.T) {
 		return c
 	}
 	if len(cells()) != 0 {
-		t.Fatal("deployment woke sleeping service")
+		t.Fatal("the service did not sleep before the edge test")
 	}
 	client := &http.Client{Timeout: 6 * time.Second}
 	responses := make(chan error, 4)

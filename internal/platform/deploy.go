@@ -565,6 +565,18 @@ func setRelease(app core.App, serviceID string, rel *core.Record) error {
 	}
 	if svc.GetString("release") != rel.Id {
 		svc.Set("release", rel.Id)
+		// A deployment starts a sleeping on-demand service, so the new release is ready
+		// to serve instead of cold-starting on the next request. An awake service rolls as
+		// usual: marking it waking would let a failed replacement retire the healthy cell.
+		if configuredOnDemand(svc) && svc.GetDateTime("waking_since").IsZero() {
+			running, err := app.CountRecords("cells", dbx.HashExp{"service": svc.Id, "desired_state": "running"})
+			if err != nil {
+				return err
+			}
+			if running == 0 {
+				svc.Set("waking_since", types.NowDateTime())
+			}
+		}
 		if err := app.Save(svc); err != nil {
 			return err
 		}
@@ -800,6 +812,16 @@ func rollout(app core.App, svc, rel *core.Record) (string, string) {
 		return "", ""
 	}
 	if svc.GetBool("ondemand") && svc.GetDateTime("waking_since").IsZero() && len(cells) == 0 {
+		// A deployment wakes a sleeping service. If that wake failed, its cell was
+		// retired, so report the failure instead of a sleeping success.
+		failed, err := app.FindRecordsByFilter("cells", "service = {:svc} && release = {:rel} && actual_state = 'failed'", "", 1, 0,
+			dbx.Params{"svc": svc.Id, "rel": rel.Id})
+		if err != nil {
+			return "", ""
+		}
+		if len(failed) > 0 {
+			return "failed", fmt.Sprintf("Cell %d failed to start: %s", failed[0].GetInt("slot"), failed[0].GetString("last_exit_reason"))
+		}
 		n, err := app.CountRecords("cells", dbx.HashExp{"service": svc.Id, "desired_state": "running"})
 		if err == nil && n == 0 {
 			return "succeeded", "The service is sleeping, so no cells were started"
