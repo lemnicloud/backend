@@ -377,7 +377,7 @@ func envRelease(app core.App, serviceID, userID string, changed []string) (*core
 			"pool":                   current.GetString("pool"),
 			"runtime_version_number": current.GetInt("runtime_version_number"),
 			"runtime_version_string": current.GetString("runtime_version_string"),
-			"entrypoint":             current.GetString("entrypoint"),
+			"entrypoint":             releaseEntrypoint(tx, svc, current.GetString("entrypoint")),
 			"build_script":           current.GetString("build_script"), // same commit, same build: nothing to rebuild
 			"compiled":               current.GetBool("compiled"),
 			"target_binary":          current.GetString("target_binary"),

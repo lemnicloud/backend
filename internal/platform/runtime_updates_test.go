@@ -33,6 +33,29 @@ func saveRecord(t *testing.T, app core.App, r *core.Record, fields map[string]an
 	}
 }
 
+func TestStayCurrentRefreshesApplicationEntrypoint(t *testing.T) {
+	app, svc, current, _ := reuseFixture(t, "/", "")
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveRecord(t, app, rt, map[string]any{"application": true, "entrypoint": "/usr/local/bin/angelbase-app"})
+	if svc, err = app.FindRecordById("services", svc.Id); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := upgradeServiceRuntime(app, svc)
+	if err != nil || !upgraded {
+		t.Fatalf("upgrade: %v %v", upgraded, err)
+	}
+	rel := newestRelease(t, app, svc.Id)
+	if rel.Id == current.Id || rel.GetString("entrypoint") != "/usr/local/bin/angelbase-app" {
+		t.Fatalf("application release used %v", rel.FieldsData())
+	}
+	if rel.GetString("runtime_version") != current.GetString("runtime_version") {
+		t.Fatalf("refresh changed the runtime version: %v", rel.FieldsData())
+	}
+}
+
 func TestStayCurrentPinsDeployedCodeAndBuildSettings(t *testing.T) {
 	app, svc, current, runner := reuseFixture(t, "api", "go build -o server")
 	saveRecord(t, app, current, map[string]any{"entrypoint": "./server", "ref": "main", "compiled": true, "target_binary": "server"})

@@ -444,6 +444,17 @@ func definitionHash(r *core.Record) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// releaseEntrypoint is the command a release runs. An application takes it from its runtime
+// record, so a runtime change reaches the next release; other services keep their configured
+// entrypoint.
+func releaseEntrypoint(app core.App, svc *core.Record, fallback string) string {
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil || !rt.GetBool("application") {
+		return fallback
+	}
+	return rt.GetString("entrypoint")
+}
+
 // queueRuntimeVersions makes sure every pool of an enabled runtime has a version
 // matching the current definition, queueing one where it doesn't. A pool that
 // already has a matching version queued, building, or ready is left alone.

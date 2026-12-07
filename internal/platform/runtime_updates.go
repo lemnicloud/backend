@@ -156,10 +156,24 @@ func upgradeServiceRuntime(app core.App, svc *core.Record) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
-	if rv.GetInt("version") <= oldVersion {
+	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
+	if err != nil {
+		return false, err
+	}
+	if !rt.GetBool("enabled") {
+		return false, nil
+	}
+	application := rt.GetBool("application")
+	// An application's command comes from its runtime. A runtime whose entrypoint changed
+	// gets a new release even when the version number did not, so running cells pick it up.
+	commandChanged := application && current.GetString("entrypoint") != rt.GetString("entrypoint")
+	if rv.GetInt("version") <= oldVersion && !commandChanged {
 		return false, nil
 	}
 	attempt := current.Id + ":" + rv.Id
+	if commandChanged {
+		attempt += ":" + rt.GetString("entrypoint")
+	}
 	if svc.GetString("runtime_update_attempt") == attempt {
 		return false, nil
 	}
@@ -170,14 +184,6 @@ func upgradeServiceRuntime(app core.App, svc *core.Record) (bool, error) {
 	if err != nil {
 		return false, nil
 	} // Retry when the runner is available again.
-	rt, err := app.FindRecordById("runtimes", svc.GetString("runtime"))
-	if err != nil {
-		return false, err
-	}
-	if !rt.GetBool("enabled") {
-		return false, nil
-	}
-	application := rt.GetBool("application")
 	if !application && current.GetString("commit_sha") == "" {
 		return false, nil
 	}
@@ -217,6 +223,9 @@ func upgradeServiceRuntime(app core.App, svc *core.Record) (bool, error) {
 		fields["ref"], fields["pinned"] = current.GetString("source_filename"), false
 	}
 	if application {
+		// An application's command comes from its runtime, not from the release it is
+		// replacing, so a runtime rename reaches the new release.
+		fields["entrypoint"] = rt.GetString("entrypoint")
 		fields["status"], fields["dataset"], fields["ref"], fields["pinned"] = "ready", "none", "", false
 	}
 	rel, err := newRecord(app, "releases", fields)
@@ -233,10 +242,14 @@ func upgradeServiceRuntime(app core.App, svc *core.Record) (bool, error) {
 	if application {
 		status = "rolling_out"
 	}
+	message := fmt.Sprintf("Stay Current: upgrading runtime v%d → v%d", oldVersion, rv.GetInt("version"))
+	if rv.GetInt("version") == oldVersion {
+		message = "Stay Current: refreshing the application command"
+	}
 	deployment, err := newRecord(app, "deployments", map[string]any{
 		"service": svc.Id, "namespace": svc.GetString("namespace"), "release": rel.Id,
 		"from_release": current.Id, "kind": "upgrade", "status": status,
-		"events": []deployEvent{{At: types.NowDateTime().String(), Message: fmt.Sprintf("Stay Current: upgrading runtime v%d → v%d", oldVersion, rv.GetInt("version"))}},
+		"events": []deployEvent{{At: types.NowDateTime().String(), Message: message}},
 	})
 	if err != nil {
 		return false, err
