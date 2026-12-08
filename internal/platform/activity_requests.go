@@ -239,7 +239,10 @@ func (p *Platform) activityMiddleware(e *core.RequestEvent) error {
 	_, bodyErr := e.RequestInfo()
 	commit := func(next func() error) error { return p.commitActivity(e, op, buffer, next) }
 	var err error
+	// A shell or command waits for a cell, waking an On-demand one, and a command waits for
+	// its output: that work must commit as it happens, and must not hold the writer.
 	deferred := op.event.Action == "service.branch_created" || op.event.Action == "domain.check_requested" ||
+		op.event.Action == "service.shell" || op.event.Action == "service.exec" ||
 		(op.collection == "services" && (op.event.Action == "service.created" || op.event.Action == "service.updated"))
 	if bodyErr != nil {
 		err = e.BadRequestError("Could not read request body.", bodyErr)

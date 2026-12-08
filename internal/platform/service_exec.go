@@ -213,11 +213,14 @@ func (p *Platform) execCommand(e *core.RequestEvent) error {
 	if !run.exited {
 		exit = nil
 	}
-	return e.JSON(http.StatusOK, map[string]any{
+	result := map[string]any{
 		"exit_code": exit,
 		"stdout":    string(run.stdout),
 		"stderr":    string(run.stderr),
 		"truncated": run.truncated,
 		"timed_out": timedOut,
-	})
+	}
+	// Only the reply and its activity event commit together. The wake and the command ran
+	// outside the transaction, so they neither waited on it nor held the writer.
+	return activityTransaction(e, func() error { return e.JSON(http.StatusOK, result) })
 }

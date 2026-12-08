@@ -141,11 +141,14 @@ func (p *Platform) openShell(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
+	// Outside the activity transaction: a wake has to commit for the runner to start the cell.
 	ticket, err := p.openShellSession(e.Request.Context(), e.App, svc, nil)
 	if err != nil {
 		return err
 	}
-	return e.JSON(http.StatusOK, map[string]string{"ticket": ticket})
+	return activityTransaction(e, func() error {
+		return e.JSON(http.StatusOK, map[string]string{"ticket": ticket})
+	})
 }
 
 // openShellTicket authorizes a user's shell and returns the console ticket.
