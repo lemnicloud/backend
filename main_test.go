@@ -45,7 +45,7 @@ func TestServeRootStaticFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "404.html"), []byte("<!doctype html><h1>Page not found</h1>"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"social-card.png", "favicon.svg", "favicon.ico", "apple-touch-icon.png"} {
+	for _, name := range []string{"social-card.png", "favicon.svg", "favicon.ico", "favicon.png", "apple-touch-icon.png", "icon-512x512.png"} {
 		payload := []byte(name + "-bytes")
 		if err := os.WriteFile(filepath.Join(dir, name), payload, 0600); err != nil {
 			t.Fatal(err)

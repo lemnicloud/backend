@@ -84,11 +84,13 @@ func (p *Platform) bindMCP(se *core.ServeEvent) {
 
 func (p *Platform) newMCPServer() *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{
-		Name:       "angelbase",
-		Title:      "angelbase",
-		Version:    "0.1.0",
-		WebsiteURL: p.oauthIssuer,
+		Name:        "angelbase",
+		Title:       "angelbase",
+		Description: "Deploy and manage apps and services on angelbase.",
+		Version:     "0.1.0",
+		WebsiteURL:  p.oauthIssuer,
 		Icons: []mcp.Icon{
+			{Source: p.oauthIssuer + "/icon-512x512.png", MIMEType: "image/png", Sizes: []string{"512x512"}},
 			{Source: p.oauthIssuer + "/apple-touch-icon.png", MIMEType: "image/png", Sizes: []string{"180x180"}},
 			{Source: p.oauthIssuer + "/favicon.svg", MIMEType: "image/svg+xml", Sizes: []string{"any"}},
 		},

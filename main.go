@@ -74,7 +74,7 @@ func main() {
 			bindAgentDocs(se.Router, consoleDir, docsDir)
 			// Served from the console build at the site root, not under /app, so crawlers and
 			// social previews can fetch them without following the disallowed /app/ tree.
-			for _, name := range []string{"social-card.png", "favicon.svg", "favicon.ico", "apple-touch-icon.png"} {
+			for _, name := range []string{"social-card.png", "favicon.svg", "favicon.ico", "favicon.png", "apple-touch-icon.png", "icon-512x512.png"} {
 				rootFile := name
 				se.Router.GET("/"+rootFile, func(e *core.RequestEvent) error {
 					return serveConsoleStaticFile(e, consoleDir, rootFile)

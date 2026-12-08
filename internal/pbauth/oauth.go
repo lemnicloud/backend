@@ -195,6 +195,7 @@ func (p *Provider) Metadata(e *core.RequestEvent) error {
 	metadata := map[string]any{
 		"issuer": p.config.Issuer, "authorization_endpoint": p.config.Issuer + "/oauth/authorize",
 		"token_endpoint": p.config.Issuer + "/oauth/token", "revocation_endpoint": p.config.Issuer + "/oauth/revoke",
+		"logo_uri": p.config.Issuer + "/icon-512x512.png",
 		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported": []string{"S256"}, "scopes_supported": p.config.Scopes,
 		"token_endpoint_auth_methods_supported":          []string{"none", "client_secret_basic", "client_secret_post"},

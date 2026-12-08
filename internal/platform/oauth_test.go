@@ -92,7 +92,8 @@ func TestOAuthTokenCore(t *testing.T) {
 		t.Fatal("an ordinary user could read a client registration")
 	}
 	meta := response(call("GET", "/.well-known/oauth-authorization-server", "", "", "", nil), 200)
-	if meta["issuer"] != "https://angelbase.ai.id" || meta["token_endpoint"] != meta["issuer"]+"/oauth/token" {
+	if meta["issuer"] != "https://angelbase.ai.id" || meta["token_endpoint"] != meta["issuer"]+"/oauth/token" ||
+		meta["logo_uri"] != meta["issuer"]+"/icon-512x512.png" {
 		t.Fatalf("unexpected metadata: %v", meta)
 	}
 	resourceMeta := response(call("GET", "/.well-known/oauth-protected-resource/mcp", "", "", "", nil), 200)
