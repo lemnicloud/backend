@@ -94,7 +94,7 @@ func TestHostedMCP(t *testing.T) {
 
 	info := reader.InitializeResult().ServerInfo
 	origin := configuredOAuthIssuer()
-	if info == nil || info.Version != "0.1.0" || info.WebsiteURL != origin || len(info.Icons) != 2 ||
+	if info == nil || info.Name != "angelbase" || info.Title != "angelbase" || info.Version != "0.1.0" || info.WebsiteURL != origin || len(info.Icons) != 2 ||
 		info.Icons[0].Source != origin+"/apple-touch-icon.png" || info.Icons[1].Source != origin+"/favicon.svg" {
 		t.Fatalf("unexpected MCP server info: %+v", info)
 	}

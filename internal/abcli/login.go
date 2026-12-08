@@ -24,7 +24,7 @@ import (
 
 func loginCommand(origin string) *cobra.Command {
 	return &cobra.Command{
-		Use: "login", Short: "Sign in to Angelbase in your browser", GroupID: "cli",
+		Use: "login", Short: "Sign in to angelbase in your browser", GroupID: "cli",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return browserLogin(cmd, origin) },
 	}
@@ -171,7 +171,7 @@ func browserLogin(cmd *cobra.Command, rawOrigin string) error {
 		if err := saveLogin(file, token); err != nil {
 			return err
 		}
-		fmt.Fprintln(cmd.OutOrStdout(), "Signed in to Angelbase.")
+		fmt.Fprintln(cmd.OutOrStdout(), "Signed in to angelbase.")
 		return nil
 	}
 }
@@ -247,7 +247,7 @@ func savedCredential(ctx context.Context, origin, file string) (string, error) {
 	defer stop()
 	next, err := cfg.TokenSource(refresh, &token).Token()
 	if err != nil {
-		return "", errors.New("could not refresh the Angelbase session. Run abcli login again")
+		return "", errors.New("could not refresh the angelbase session. Run abcli login again")
 	}
 	if err := writeLogin(file, next); err != nil {
 		return "", err
@@ -284,7 +284,7 @@ func logout(cmd *cobra.Command, rawOrigin string) error {
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), "Signed out of Angelbase.")
+	fmt.Fprintln(cmd.OutOrStdout(), "Signed out of angelbase.")
 	return nil
 }
 

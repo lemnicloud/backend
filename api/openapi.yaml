@@ -1979,7 +1979,7 @@ paths:
       x-access-level: read
       summary: Probe a web service's URL
       description: >-
-        Sends one GET request to the web service's platform hostname, through Angelbase's
+        Sends one GET request to the web service's platform hostname, through angelbase's
         edge, and returns the status, response time, a few headers, and the first 2 KB of
         the body. Redirects are reported, not followed. A service that can't be reached
         returns HTTP 200 with an error describing why. Use it to check that a deployed

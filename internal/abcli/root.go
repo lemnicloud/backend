@@ -149,8 +149,8 @@ var groups = []*cobra.Group{
 func newRoot(env rootEnv) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "abcli",
-		Short: "Deploy and manage Angelbase services",
-		Long: "Deploy and manage Angelbase services from the terminal.\n\n" +
+		Short: "Deploy and manage angelbase services",
+		Long: "Deploy and manage angelbase services from the terminal.\n\n" +
 			"Commands are abcli <noun> <verb>, and every resource is named the way you named it.\n" +
 			"Sign in with abcli login, or set ANGELBASE_API_KEY.",
 		Example:       "  abcli service list\n  abcli service deploy web\n  abcli env set web LOG_LEVEL=debug\n  abcli service logs web -f",

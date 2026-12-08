@@ -636,7 +636,7 @@ func init() {
 
 	addCommand(&command{
 		Verb: "api", Short: "Send a raw API request", Level: LevelWrite,
-		Long: "Send a raw request to the Angelbase API, for operations no command covers. The path starts with /api/. " +
+		Long: "Send a raw request to the angelbase API, for operations no command covers. The path starts with /api/. " +
 			"Under MCP, GET runs with the read tool, DELETE with the delete tool, and the rest with the write tool.",
 		Args: []arg{{Name: "method", Help: "GET, POST, PUT, PATCH, or DELETE."}, {Name: "path", Help: "Path such as /api/platform/info."}},
 		Flags: []flag{

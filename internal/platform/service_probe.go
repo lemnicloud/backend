@@ -120,7 +120,7 @@ func (p *Platform) probe(ctx context.Context, target string, edge ...string) pro
 		result.Error = "Could not build the request."
 		return result
 	}
-	req.Header.Set("User-Agent", "Angelbase-Probe/1")
+	req.Header.Set("User-Agent", "angelbase-probe/1")
 	started := time.Now()
 	res, err := client.Do(req)
 	if err != nil {

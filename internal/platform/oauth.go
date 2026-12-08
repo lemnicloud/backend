@@ -117,7 +117,7 @@ func (p *Platform) bindOAuthResources(se *core.ServeEvent) {
 		metadata := mcpauth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
 			Resource: p.oauthIssuer + "/" + resource, AuthorizationServers: []string{p.oauthIssuer},
 			ScopesSupported: scopes, BearerMethodsSupported: []string{"header"},
-			ResourceName:          "Angelbase",
+			ResourceName:          "angelbase",
 			ResourceDocumentation: p.oauthIssuer + "/api/",
 			ResourcePolicyURI:     p.oauthIssuer + "/privacy", ResourceTOSURI: p.oauthIssuer + "/tos",
 		})

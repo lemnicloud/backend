@@ -96,7 +96,7 @@ func TestOAuthTokenCore(t *testing.T) {
 		t.Fatalf("unexpected metadata: %v", meta)
 	}
 	resourceMeta := response(call("GET", "/.well-known/oauth-protected-resource/mcp", "", "", "", nil), 200)
-	if resourceMeta["resource"] != meta["issuer"]+"/mcp" || resourceMeta["resource_name"] != "Angelbase" ||
+	if resourceMeta["resource"] != meta["issuer"]+"/mcp" || resourceMeta["resource_name"] != "angelbase" ||
 		resourceMeta["resource_policy_uri"] != meta["issuer"]+"/privacy" || resourceMeta["resource_tos_uri"] != meta["issuer"]+"/tos" {
 		t.Fatalf("unexpected protected resource metadata: %v", resourceMeta)
 	}

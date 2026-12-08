@@ -24,7 +24,7 @@ The PocketBase dashboard is at `/_/`. Operators edit the platform's own collecti
 
 Runner gRPC listens on `127.0.0.1:7443` unless `--grpcListen` is set. An empty value turns it off. TLS is optional: provide both `--grpcCert` and `--grpcKey` to enable it; omit both for plaintext. Runners reach this process over gRPC. `GET /internal/tls/ask` stays for Caddy.
 
-## Angelbase CLI
+## angelbase CLI
 
 Run `make cli` to build release binaries and checksums under `dist/abcli/`,
 or `go build ./cmd/abcli` for your current platform. Use `abcli help` to
@@ -33,7 +33,7 @@ browse commands, `abcli services list --help` for command flags, and
 
 Run `make deploy-cli` from a clean checkout to publish the latest CLI binaries
 and installer independently of the backend service. Import
-[`deploy/cli/Caddyfile`](deploy/cli/Caddyfile) inside the Angelbase Caddy site
+[`deploy/cli/Caddyfile`](deploy/cli/Caddyfile) inside the angelbase Caddy site
 block once to serve `/cli/*`.
 
 ## Deploy with Ansible
