@@ -23,7 +23,7 @@ func edgePageValue(t *testing.T, app core.App, key string) string {
 }
 
 func TestEdgePagesSeeded(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestEdgePagesSeeded(t *testing.T) {
 }
 
 func TestEdgePagesKeepAPageAlreadySetAndGoDown(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

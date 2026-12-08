@@ -20,7 +20,7 @@ import (
 
 func newRPCApp(t *testing.T) (*tests.TestApp, *Platform) {
 	t.Helper()
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

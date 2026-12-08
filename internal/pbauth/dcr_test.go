@@ -15,7 +15,7 @@ import (
 // A registered client with no active connection is deleted once it's a week old. One with an
 // active connection, or that isn't registered, stays.
 func TestCleanupRegisteredClients(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

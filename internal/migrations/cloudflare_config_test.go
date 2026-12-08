@@ -9,7 +9,7 @@ import (
 
 func TestCloudflareConfigImportsWithoutReplacingOperatorValue(t *testing.T) {
 	t.Setenv("CLOUDFLARE_API_TOKEN", "")
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

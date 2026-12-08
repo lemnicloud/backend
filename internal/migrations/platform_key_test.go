@@ -57,7 +57,7 @@ func storedCertificateKey(t *testing.T, app core.App, id string) string {
 }
 
 func TestMoveCertificateKeys(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestMoveCertificateKeys(t *testing.T) {
 }
 
 func TestMoveCertificateKeysKeepsValuesOnFailure(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestMoveCertificateKeysKeepsValuesOnFailure(t *testing.T) {
 }
 
 func TestMoveCertificateKeysNeedsTheOldKey(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

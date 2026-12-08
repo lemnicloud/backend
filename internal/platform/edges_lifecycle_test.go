@@ -32,7 +32,7 @@ func (a *blockedEdgeApp) FindAllRecords(collection any, exprs ...dbx.Expression)
 }
 
 func TestShutdownWaitsForEdgeReconciler(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

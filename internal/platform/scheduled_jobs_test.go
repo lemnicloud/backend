@@ -41,7 +41,7 @@ type scheduleFixture struct {
 
 func newScheduleFixture(t *testing.T) scheduleFixture {
 	t.Helper()
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

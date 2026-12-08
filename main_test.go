@@ -145,7 +145,7 @@ func TestAPIReferenceRoutes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(assets, "index.html"), []byte("<!doctype html><h1>angelbase API</h1>"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

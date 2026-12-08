@@ -26,7 +26,7 @@ type fileHTTPResult struct {
 }
 
 func TestVolumeFileBridge(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

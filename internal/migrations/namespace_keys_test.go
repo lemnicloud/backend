@@ -34,7 +34,7 @@ func oldEnvSchema(t *testing.T, app core.App) {
 }
 
 func TestEncryptNamespaces(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

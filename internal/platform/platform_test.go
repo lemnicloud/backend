@@ -23,7 +23,7 @@ import (
 
 func newApp(t testing.TB) *tests.TestApp {
 	t.Helper()
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func TestServiceNeedsRuntimeInTierPool(t *testing.T) {
 }
 
 func TestRegisterRunnerAndSnapshot(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +437,7 @@ func TestRegisterRunnerAndSnapshot(t *testing.T) {
 		t.Errorf("snapshot revision %d, current %d", snap.Revision, rev)
 	}
 
-	used, err := tests.NewTestApp(t.TempDir())
+	used, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +450,7 @@ func TestRegisterRunnerAndSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wrong, err := tests.NewTestApp(t.TempDir())
+	wrong, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

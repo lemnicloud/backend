@@ -11,7 +11,7 @@ import (
 // Different whitespace and object key order are still the same JSON config.
 
 func TestRunnerHeartbeatDoesNotWakeEdgeReconciler(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestRunnerHeartbeatDoesNotWakeEdgeReconciler(t *testing.T) {
 }
 
 func TestOnlyEdgeRelevantChangesWakeEdgeReconciler(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

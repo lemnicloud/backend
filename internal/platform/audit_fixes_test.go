@@ -241,7 +241,7 @@ func TestCertificateBackoff(t *testing.T) {
 
 // B4: jobs run a few at a time, and hosts in backoff are skipped.
 func TestCertificateJobsRunConcurrently(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

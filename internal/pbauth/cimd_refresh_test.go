@@ -17,7 +17,7 @@ import (
 // A CIMD client's callbacks are read again when a request names one the stored record lacks,
 // at most once a minute, and superusers' settings survive the refresh.
 func TestCIMDClientRefresh(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestCIMDClientRefresh(t *testing.T) {
 // A CIMD document's loopback callbacks match on any port, localhost included, because a CLI
 // such as Claude Code registers http://localhost/callback and listens on a free port.
 func TestCIMDLoopbackCallback(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

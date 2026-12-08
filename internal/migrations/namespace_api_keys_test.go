@@ -10,7 +10,7 @@ import (
 )
 
 func TestAPIKeyRulesRollback(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func withoutUserKeys(rules map[string][]string) map[string][]string {
 // Every rule that admits a namespace key admits a user key in the same way, requiring the
 // membership role the rule asks of users.
 func TestUserAPIKeyRules(t *testing.T) {
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

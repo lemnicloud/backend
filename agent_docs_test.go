@@ -51,7 +51,7 @@ func TestAgentDocsRoutes(t *testing.T) {
 		"llms-full.txt":                       "# angelbase documentation\n\n## Contents\n",
 	})
 
-	app, err := tests.NewTestApp(t.TempDir())
+	app, err := tests.NewTestApp(testDataDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
