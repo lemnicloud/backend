@@ -1,0 +1,307 @@
+package platform
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"angelcloud/backend/internal/github"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
+)
+
+// bindGitHubChecks follows deployments and releases into GitHub check runs. Everything here is
+// best-effort: a GitHub failure is logged, never allowed to fail a deploy.
+func (p *Platform) bindGitHubChecks() {
+	p.app.OnRecordAfterCreateSuccess("deployments").BindFunc(func(e *core.RecordEvent) error {
+		p.queueGitHubCheck(e.Record.Id)
+		return e.Next()
+	})
+	p.app.OnRecordAfterUpdateSuccess("deployments").BindFunc(func(e *core.RecordEvent) error {
+		orig := e.Record.Original()
+		if e.Record.GetString("status") != orig.GetString("status") ||
+			e.Record.GetBool("superseded") != orig.GetBool("superseded") {
+			p.queueGitHubCheck(e.Record.Id)
+		}
+		return e.Next()
+	})
+	p.app.OnRecordAfterUpdateSuccess("releases").BindFunc(func(e *core.RecordEvent) error {
+		if e.Record.Original().GetString("commit_sha") == "" && e.Record.GetString("commit_sha") != "" {
+			deployments, err := e.App.FindAllRecords("deployments", dbx.HashExp{"release": e.Record.Id})
+			if err == nil {
+				for _, deployment := range deployments {
+					p.queueGitHubCheck(deployment.Id)
+				}
+			}
+		}
+		return e.Next()
+	})
+}
+
+func (p *Platform) queueGitHubCheck(id string) {
+	select {
+	case p.githubCheckWake <- id:
+	default:
+	}
+}
+
+func (p *Platform) runGitHubChecks(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case id := <-p.githubCheckWake:
+			p.reconcileGitHubCheck(id)
+		case <-ticker.C:
+			p.sweepGitHubChecks()
+		}
+	}
+}
+
+func (p *Platform) sweepGitHubChecks() {
+	cutoff := types.NowDateTime().Add(-24 * time.Hour)
+	deployments, err := p.app.FindRecordsByFilter("deployments", "created > {:c}", "-created", 200, 0, dbx.Params{"c": cutoff.String()})
+	if err != nil {
+		return
+	}
+	for _, deployment := range deployments {
+		p.queueGitHubCheck(deployment.Id)
+	}
+}
+
+func (p *Platform) reconcileGitHubCheck(id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	deployment, err := p.app.FindRecordById("deployments", id)
+	if err != nil {
+		return
+	}
+	service, err := p.app.FindRecordById("services", deployment.GetString("service"))
+	if err != nil || service.GetString("git_provider") != "github" {
+		return
+	}
+	if deployment.GetString("kind") != "deploy" {
+		return
+	}
+	release, err := p.app.FindRecordById("releases", deployment.GetString("release"))
+	if err != nil || release.GetString("reason") != "deploy" {
+		return
+	}
+	commit := pinnedCommit(release)
+	if commit == "" {
+		commit = release.GetString("commit_sha")
+	}
+	if commit == "" {
+		return
+	}
+	wanted := ""
+	switch deployment.GetString("status") {
+	case "pending", "checking_out", "building", "rolling_out":
+		wanted = "in_progress"
+	case "succeeded":
+		wanted = "success"
+	case "failed":
+		if deployment.GetBool("superseded") {
+			wanted = "cancelled"
+		} else {
+			wanted = "failure"
+		}
+	}
+	if wanted == "" || deployment.GetString("github_check_state") == wanted {
+		return
+	}
+	installation, repoID, err := githubServiceIDs(service)
+	if err != nil {
+		return
+	}
+	conf, err := githubApp(p.app)
+	if err != nil {
+		return
+	}
+	client, err := github.NewApp(conf.AppID, conf.PrivateKey)
+	if err != nil {
+		return
+	}
+	token, err := client.MintInstallationToken(ctx, installation, repoID, map[string]string{"checks": "write"})
+	if err != nil {
+		p.app.Logger().Warn("minting a GitHub check token", "deployment", id, "error", err)
+		return
+	}
+	output := githubCheckOutput(service, commit, wanted)
+	detailsURL := githubCheckDetailsURL(p.app, conf, service)
+	name := "angelbase/" + service.GetString("name")
+	started := deployment.GetDateTime("created").Time().UTC().Format(time.RFC3339)
+	idHex := deployment.GetString("github_check_run_id")
+	if idHex == "" {
+		request := github.CheckRunRequest{
+			Name: name, HeadSHA: commit, ExternalID: deployment.Id, DetailsURL: detailsURL,
+			StartedAt: started, Output: output,
+		}
+		request.Status = "in_progress"
+		if wanted != "in_progress" {
+			request.Status = "completed"
+			request.Conclusion = wanted
+			request.CompletedAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		run, err := github.CreateCheckRun(ctx, token.Value, service.GetString("git_repo"), request)
+		if err != nil {
+			p.app.Logger().Warn("creating a GitHub check", "deployment", id, "error", err)
+			return
+		}
+		p.saveGitHubCheckState(id, strconv.FormatInt(run.ID, 10), wanted)
+		return
+	}
+	runID, err := strconv.ParseInt(idHex, 10, 64)
+	if err != nil {
+		return
+	}
+	update := github.CheckRunUpdate{Status: "in_progress", Output: output}
+	if wanted != "in_progress" {
+		update.Status = "completed"
+		update.Conclusion = wanted
+		update.CompletedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if err := github.UpdateCheckRun(ctx, token.Value, service.GetString("git_repo"), runID, update); err != nil {
+		var apiErr *github.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			p.saveGitHubCheckState(id, "", "")
+			return
+		}
+		p.app.Logger().Warn("updating a GitHub check", "deployment", id, "error", err)
+		return
+	}
+	p.saveGitHubCheckState(id, idHex, wanted)
+}
+
+func (p *Platform) saveGitHubCheckState(deploymentID, runID, state string) {
+	_, err := p.app.DB().NewQuery("UPDATE deployments SET github_check_run_id = {:r}, github_check_state = {:s} WHERE id = {:id}").
+		Bind(dbx.Params{"r": runID, "s": state, "id": deploymentID}).Execute()
+	if err != nil {
+		p.app.Logger().Warn("saving GitHub check state", "deployment", deploymentID, "error", err)
+	}
+}
+
+func githubServiceIDs(service *core.Record) (installation, repository int64, err error) {
+	installation, err = parseGitHubID(service.GetString("git_installation"))
+	if err != nil {
+		return 0, 0, err
+	}
+	repository, err = parseGitHubID(service.GetString("git_repo_id"))
+	return installation, repository, err
+}
+
+func githubCheckOutput(service *core.Record, commit, state string) github.CheckOutput {
+	name := service.GetString("name")
+	shortCommit := commit
+	if len(shortCommit) > 12 {
+		shortCommit = shortCommit[:12]
+	}
+	out := github.CheckOutput{Title: "Deploying " + name, Summary: "Commit " + shortCommit + " on " + serviceRef(service) + ". Build logs are in the console."}
+	switch state {
+	case "success":
+		out.Title = "Deployed " + name
+	case "failure":
+		out.Title = "Deploy failed"
+		out.Summary = "The deploy failed. Build logs are in the console."
+	case "cancelled":
+		out.Title = "Superseded by a newer deploy"
+	}
+	return out
+}
+
+func githubCheckDetailsURL(app core.App, conf githubAppConfig, service *core.Record) string {
+	u, err := url.Parse(conf.RedirectURL)
+	if err != nil {
+		return ""
+	}
+	namespace, err := app.FindRecordById("namespaces", service.GetString("namespace"))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s://%s/app/ns/%s/services/%s", u.Scheme, u.Host, namespace.GetString("slug"), service.GetString("name"))
+}
+
+// handleGitHubRerequest starts a deploy when someone presses Re-run on a check.
+func (p *Platform) handleGitHubRerequest(e *core.RequestEvent, delivery string, raw []byte) error {
+	var event struct {
+		Action   string `json:"action"`
+		CheckRun struct {
+			App struct {
+				ID int64 `json:"id"`
+			} `json:"app"`
+			ExternalID string `json:"external_id"`
+			HeadSHA    string `json:"head_sha"`
+		} `json:"check_run"`
+		Repository struct {
+			ID int64 `json:"id"`
+		} `json:"repository"`
+		Installation struct {
+			ID int64 `json:"id"`
+		} `json:"installation"`
+	}
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return e.BadRequestError("The check-run payload couldn't be read.", nil)
+	}
+	if event.Action != "rerequested" {
+		return e.JSON(200, map[string]any{"ignored": "Action not handled."})
+	}
+	conf, err := githubApp(e.App)
+	if err != nil || event.CheckRun.App.ID != conf.AppID {
+		return e.JSON(200, map[string]any{"ignored": "Not this App's check."})
+	}
+	if !commitSHA.MatchString(event.CheckRun.HeadSHA) {
+		return e.BadRequestError("The check has no commit.", nil)
+	}
+	deployment, err := e.App.FindRecordById("deployments", event.CheckRun.ExternalID)
+	if err != nil {
+		return e.JSON(200, map[string]any{"ignored": "The deployment is gone."})
+	}
+	service, err := e.App.FindRecordById("services", deployment.GetString("service"))
+	if err != nil || service.GetString("git_provider") != "github" ||
+		service.GetString("git_repo_id") != strconv.FormatInt(event.Repository.ID, 10) ||
+		service.GetString("git_installation") != strconv.FormatInt(event.Installation.ID, 10) {
+		return e.JSON(200, map[string]any{"ignored": "The service no longer builds from this repository."})
+	}
+	if wait := p.githubLimits.take(strconv.FormatInt(event.Installation.ID, 10)); wait > 0 {
+		e.Response.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds()+0.999)))
+		return e.TooManyRequestsError("Too many requests. Try again later.", nil)
+	}
+	row, err := e.App.FindFirstRecordByFilter("github_deliveries", "delivery_id = {:d} && service = {:s}", dbx.Params{"d": delivery, "s": service.Id})
+	if err != nil {
+		collection, err := e.App.FindCollectionByNameOrId("github_deliveries")
+		if err != nil {
+			return err
+		}
+		row = core.NewRecord(collection)
+		row.Set("delivery_id", delivery)
+		row.Set("service", service.Id)
+		row.Set("event", "check_run")
+		row.Set("installation", strconv.FormatInt(event.Installation.ID, 10))
+		row.Set("repo_id", strconv.FormatInt(event.Repository.ID, 10))
+		row.Set("branch", serviceRef(service))
+		row.Set("commit", event.CheckRun.HeadSHA)
+		row.Set("outcome", "pending")
+		row.Set("message", "")
+		if err := e.App.Save(row); err != nil {
+			return err
+		}
+	} else if row.GetString("outcome") == "rejected" {
+		row.Set("outcome", "pending")
+		row.Set("message", "")
+		if err := e.App.Save(row); err != nil {
+			return err
+		}
+	} else {
+		return e.JSON(200, map[string]any{"ignored": "Duplicate delivery."})
+	}
+	p.wakeGitHub()
+	return e.JSON(202, map[string]any{"service": service.Id})
+}

@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"crypto/cipher"
 	"fmt"
 	"maps"
@@ -342,6 +343,11 @@ func (p *Platform) saveEnv(e *core.RequestEvent, svc *core.Record, vars []envVar
 // envRelease makes a new release of a service's running code with its current variables,
 // so its cells roll onto them. A service that was never deployed just keeps them for later.
 func envRelease(app core.App, serviceID, userID string, changed []string) (*core.Record, error) {
+	if svc, err := app.FindRecordById("services", serviceID); err == nil {
+		if err := prepareGitHubCloneToken(context.Background(), app, svc); err != nil {
+			return nil, err
+		}
+	}
 	var dep *core.Record
 	err := app.RunInTransaction(func(tx core.App) error {
 		svc, err := tx.FindRecordById("services", serviceID)

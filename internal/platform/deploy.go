@@ -33,6 +33,9 @@ func (p *Platform) deploy(e *core.RequestEvent) error {
 	}
 	var req deployRequest
 	_ = e.BindBody(&req)
+	if err := prepareGitHubCloneToken(e.Request.Context(), e.App, svc); err != nil {
+		return githubCredentialError(err)
+	}
 	deployment, err := startDeploy(e.App, svc, deployOptions{Ref: req.Ref, CreatedBy: principalUserID(e.Auth)})
 	var unmet *unmetEnvError
 	switch {
@@ -77,7 +80,7 @@ func startDeploy(app core.App, svc *core.Record, opts deployOptions) (*core.Reco
 	}
 	ref := opts.Ref
 	if ref == "" {
-		ref = svc.GetString("ref")
+		ref = serviceRef(svc)
 	}
 
 	tier, err := app.FindRecordById("tiers", svc.GetString("tier"))
@@ -768,6 +771,7 @@ func updateDeployments(app core.App, serviceID string) error {
 		// A newer activated release supersedes every deployment kind, including
 		// manual deploys and environment changes still checking out or rolling out.
 		if current != nil && current.Id != rel.Id && current.GetInt("version") > rel.GetInt("version") {
+			dep.Set("superseded", true)
 			finishDeployment(app, dep, "failed", "Deployment superseded by a newer active release")
 			continue
 		}
@@ -789,6 +793,7 @@ func updateDeployments(app core.App, serviceID string) error {
 		case dep.GetString("status") == "rolling_out":
 			if svc.GetString("release") != rel.Id {
 				if dep.GetString("kind") == "upgrade" {
+					dep.Set("superseded", true)
 					finishDeployment(app, dep, "failed", "Automatic runtime upgrade superseded by another deployment")
 				}
 				continue // a newer deploy took over

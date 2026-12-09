@@ -14,7 +14,14 @@ import (
 
 func (p *Platform) bindServices() {
 	p.app.OnRecordCreate("services").BindFunc(func(e *core.RecordEvent) error {
-		setDefault(e.Record, "ref", "master")
+		if e.Record.GetString("git_provider") == "" {
+			e.Record.Set("git_provider", "git")
+		}
+		if e.Record.GetString("git_provider") != "github" {
+			setDefault(e.Record, "ref", "master")
+		} else if e.Record.GetRaw("auto_deploy") == nil {
+			e.Record.Set("auto_deploy", true)
+		}
 		setDefault(e.Record, "desired_state", "running")
 		if e.Record.GetInt("cell_count") == 0 {
 			e.Record.Set("cell_count", 1)
@@ -88,10 +95,11 @@ func (p *Platform) bindServices() {
 		isApp := err == nil && runtime.GetBool("application")
 		if isApp {
 			r.Set("entrypoint", runtime.GetString("entrypoint"))
-			for _, f := range []string{"repo_url", "ref", "root_dir", "build_script", "source_filename", "source_code", "target_binary"} {
+			for _, f := range []string{"repo_url", "ref", "root_dir", "build_script", "source_filename", "source_code", "target_binary", "git_provider", "git_installation", "git_repo_id", "git_repo", "git_default_branch"} {
 				r.Set(f, "")
 			}
 			r.Set("compiled", false)
+			r.Set("auto_deploy", false)
 			if r.GetInt("port") == 0 {
 				r.Set("port", runtime.GetInt("default_port"))
 			}
@@ -134,6 +142,21 @@ func (p *Platform) bindServices() {
 				return validation.Errors{"repo_url": validation.NewError("validation_repo_url", "Take the username and password out of the URL, and add them as a Git over HTTPS secret.")}
 			case !editor && repoURLKind(r.GetString("repo_url")) == "":
 				return validation.Errors{"repo_url": validation.NewError("validation_repo_url", "Use an https:// or SSH Git URL with a public host name.")}
+			}
+		}
+		if !isApp {
+			if gitProviderOf(r) == "github" {
+				for _, f := range []string{"git_installation", "git_repo_id", "git_repo"} {
+					if strings.TrimSpace(r.GetString(f)) == "" {
+						return validation.Errors{"git_repo_id": validation.NewError("validation_required", "Choose a GitHub repository.")}
+					}
+				}
+				r.Set("git_secret", "")
+			} else {
+				for _, f := range []string{"git_installation", "git_repo_id", "git_repo", "git_default_branch"} {
+					r.Set(f, "")
+				}
+				r.Set("auto_deploy", false)
 			}
 		}
 		if msg := gitSecretProblem(e.App, r, isApp); msg != "" {
@@ -366,7 +389,7 @@ func hasPort(serviceType string) bool {
 // Fields on services that only the backend writes.
 // parent is set only by POST /api/services/{id}/branches, and ref_missing_since by checkouts
 // and webhooks.
-var backendFields = []string{"release", "waking_since", "env_version", "repo_url_sealed", "source_code_sealed", "parent", "ref_missing_since", "build_cache_generation", "git_generation", "git_cloned_generation", "git_runner_generations", "git_reset_error", "runtime_update_attempt"}
+var backendFields = []string{"release", "waking_since", "env_version", "repo_url_sealed", "source_code_sealed", "parent", "ref_missing_since", "build_cache_generation", "git_generation", "git_cloned_generation", "git_runner_generations", "git_reset_error", "git_repo", "git_default_branch", "runtime_update_attempt"}
 
 func setDefault(r *core.Record, field, value string) {
 	if r.GetString(field) == "" {

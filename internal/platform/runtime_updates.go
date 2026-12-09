@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -84,6 +85,10 @@ func reconcileRuntimeUpdates(app core.App) error {
 		return err
 	}
 	for _, candidate := range services {
+		if err := prepareGitHubCloneToken(context.Background(), app, candidate); err != nil {
+			app.Logger().Warn("preparing GitHub credentials for a runtime upgrade", "service", candidate.Id, "error", err)
+			continue
+		}
 		full := false
 		err := app.RunInTransaction(func(tx core.App) error {
 			active, err := tx.CountRecords("deployments", dbx.HashExp{"kind": "upgrade", "status": []any{"checking_out", "building", "rolling_out"}})

@@ -367,6 +367,9 @@ func (p *Platform) receiveWebhook(e *core.RequestEvent) error {
 	if err != nil {
 		return e.NotFoundError("Webhook not found.", nil)
 	}
+	if err := prepareGitHubCloneToken(e.Request.Context(), e.App, svc); err != nil {
+		return githubCredentialError(err)
+	}
 	push, err := readWebhookPush(hook.GetString("kind"), e.Request.Header, raw, svc.GetString("ref"))
 	if err != nil {
 		return e.BadRequestError(err.Error(), nil)

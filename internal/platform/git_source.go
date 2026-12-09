@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -74,6 +75,20 @@ func secretKindFor(repoKind string) string {
 func gitCredentials(app core.App, svc *core.Record, release *api.Release) error {
 	// A branch signs in with its parent's Git secret.
 	svc = familyRoot(app, svc)
+	if svc.GetString("git_provider") == "github" {
+		installation, installErr := strconv.ParseInt(svc.GetString("git_installation"), 10, 64)
+		repository, repoErr := strconv.ParseInt(svc.GetString("git_repo_id"), 10, 64)
+		if installErr != nil || repoErr != nil {
+			return nil
+		}
+		token, ok := githubTokens.cachedClone(installation, repository)
+		if !ok {
+			go warmGitHubCloneToken(app, installation, repository)
+			return nil
+		}
+		release.GitUsername, release.GitPassword = "x-access-token", token
+		return nil
+	}
 	id := svc.GetString("git_secret")
 	if id == "" {
 		return nil

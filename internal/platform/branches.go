@@ -125,18 +125,29 @@ func validateFamily(app core.App, r *core.Record) error {
 				return validation.Errors{"name": validation.NewError("validation_branch_name", "A branch's name starts with "+prefix+".")}
 			}
 		}
-		if repoURL != parentRepo {
+		if gitProviderOf(r) == "github" {
+			if gitProviderOf(parent) != "github" ||
+				parent.GetString("git_installation") != r.GetString("git_installation") ||
+				parent.GetString("git_repo_id") != r.GetString("git_repo_id") {
+				return validation.Errors{"git_repo_id": validation.NewError("validation_same_repository", sameRepositoryMessage)}
+			}
+		} else if repoURL != parentRepo || r.GetString("git_secret") != parent.GetString("git_secret") {
 			return validation.Errors{"repo_url": validation.NewError("validation_same_repository", sameRepositoryMessage)}
-		}
-		if r.GetString("git_secret") != parent.GetString("git_secret") {
-			return validation.Errors{"git_secret": validation.NewError("validation_same_repository", sameRepositoryMessage)}
 		}
 	} else if !r.IsNew() {
 		origRepo, err := sealedValue(app, r.Original(), "repo_url")
 		if err != nil {
 			return err
 		}
-		if repoURL != origRepo {
+		if gitProviderOf(r) == "github" {
+			// A rename may change the derived URL; the stable identity is the installation and repository ID.
+			if r.GetString("git_installation") != r.Original().GetString("git_installation") ||
+				r.GetString("git_repo_id") != r.Original().GetString("git_repo_id") {
+				if n, _ := app.CountRecords("services", dbx.HashExp{"parent": r.Id}); n > 0 {
+					return validation.Errors{"git_repo_id": validation.NewError("validation_same_repository", sameRepositoryMessage)}
+				}
+			}
+		} else if repoURL != origRepo {
 			if n, _ := app.CountRecords("services", dbx.HashExp{"parent": r.Id}); n > 0 {
 				return validation.Errors{"repo_url": validation.NewError("validation_same_repository", sameRepositoryMessage)}
 			}
@@ -155,13 +166,25 @@ func validateFamily(app core.App, r *core.Record) error {
 	if err != nil {
 		return err
 	}
-	ref := cmp.Or(r.GetString("ref"), "master")
+	ref := serviceRef(r)
 	for _, m := range family {
-		if m.Id != r.Id && cmp.Or(m.GetString("ref"), "master") == ref {
+		if m.Id != r.Id && serviceRef(m) == ref {
 			return validation.Errors{"ref": validation.NewError("validation_family_ref", "This Git branch is already deployed by "+m.GetString("name")+".")}
 		}
 	}
 	return nil
+}
+
+// serviceRef is the branch, tag or commit a service builds from. GitHub services with an
+// empty ref follow the repository's default branch.
+func serviceRef(svc *core.Record) string {
+	if ref := svc.GetString("ref"); ref != "" {
+		return ref
+	}
+	if svc.GetString("git_provider") == "github" {
+		return cmp.Or(svc.GetString("git_default_branch"), "master")
+	}
+	return "master"
 }
 
 // familyMembers is a parent and its branches.
@@ -193,7 +216,7 @@ func familyRoot(app core.App, svc *core.Record) *core.Record {
 func watchRefs(family []*core.Record) []string {
 	var refs []string
 	for _, m := range family {
-		if ref := probeRef(cmp.Or(m.GetString("ref"), "master")); ref != "" && !slices.Contains(refs, ref) {
+		if ref := probeRef(serviceRef(m)); ref != "" && !slices.Contains(refs, ref) {
 			refs = append(refs, ref)
 		}
 	}
@@ -207,6 +230,18 @@ func (p *Platform) checkServiceSource(ctx context.Context, app core.App, r, orig
 	if rt, err := app.FindRecordById("runtimes", r.GetString("runtime")); err == nil && rt.GetBool("application") {
 		return nil
 	}
+	if orig != nil && gitProviderOf(r) != gitProviderOf(orig) {
+		return apis.NewBadRequestError("A service's repository source can't be switched between GitHub and Git. Create a new service.", nil)
+	}
+	if gitProviderOf(r) == "github" {
+		return p.checkGitHubSource(ctx, app, r, orig)
+	}
+	// A Git service never keeps GitHub fields or automatic deploys.
+	r.Set("git_installation", "")
+	r.Set("git_repo_id", "")
+	r.Set("git_repo", "")
+	r.Set("git_default_branch", "")
+	r.Set("auto_deploy", false)
 	repoURL, err := sealedValue(app, r, "repo_url")
 	if err != nil || repoURL == "" || repoURLKind(repoURL) == "" || repoURLCredentials(repoURL) {
 		return nil
@@ -220,7 +255,7 @@ func (p *Platform) checkServiceSource(ctx context.Context, app core.App, r, orig
 	if gitSecretProblem(app, r, false) != "" {
 		return nil
 	}
-	return p.checkRepository(ctx, app, r, repoURL, probeRef(cmp.Or(r.GetString("ref"), "master")))
+	return p.checkRepository(ctx, app, r, repoURL, probeRef(serviceRef(r)))
 }
 
 // noteFamilyRefs records, after a fetch into a family's store, which of its services' branches
@@ -240,7 +275,7 @@ func noteFamilyRefs(app core.App, rel *core.Record, s api.ReleaseStatus) error {
 	}
 	now := types.NowDateTime()
 	for _, m := range family {
-		ref := probeRef(cmp.Or(m.GetString("ref"), "master"))
+		ref := probeRef(serviceRef(m))
 		if ref == "" {
 			continue
 		}
@@ -283,7 +318,7 @@ type branchVolume struct {
 }
 
 // Fields a branch takes from its parent when it's created. Everything else starts afresh.
-var branchCopiedFields = []string{"namespace", "type", "git_secret", "root_dir", "runtime", "entrypoint",
+var branchCopiedFields = []string{"namespace", "type", "git_secret", "git_provider", "git_installation", "git_repo_id", "git_repo", "git_default_branch", "auto_deploy", "root_dir", "runtime", "entrypoint",
 	"build_script", "compiled", "target_binary", "port", "additional_ports", "tier", "edge_configs", "stay_current"}
 
 // resetRepository empties the family's Git store. The runner downloads the current
@@ -298,6 +333,9 @@ func (p *Platform) resetRepository(e *core.RequestEvent) error {
 		return e.NotFoundError("Service not found.", nil)
 	}
 	root := familyRoot(e.App, svc)
+	if err := prepareGitHubCloneToken(e.Request.Context(), e.App, root); err != nil {
+		return githubCredentialError(err)
+	}
 	url, err := sealedValue(e.App, root, "repo_url")
 	if err != nil {
 		return err
@@ -465,6 +503,9 @@ func (p *Platform) createBranch(e *core.RequestEvent) error {
 	// for a runner.
 	if err := e.App.Validate(branch); err != nil {
 		return e.BadRequestError(validationMessage(err), nil)
+	}
+	if err := prepareGitHubCloneToken(e.Request.Context(), e.App, branch); err != nil {
+		return githubCredentialError(err)
 	}
 	if err := p.checkRepository(e.Request.Context(), e.App, branch, repoURL, probeRef(req.Ref)); err != nil {
 		return err

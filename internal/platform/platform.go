@@ -19,6 +19,7 @@ import (
 // Platform carries state shared by hooks and handlers.
 type Platform struct {
 	driveAuth         driveAuthorizations
+	githubAuth        githubAuthorizations
 	scheduledMu       sync.Mutex
 	scheduledStopped  atomic.Bool
 	scheduledHandlers map[string]scheduledJobHandler
@@ -61,6 +62,11 @@ type Platform struct {
 	// Webhook deliveries per webhook, and failed ones (bad secret, unknown webhook) per
 	// webhook and client IP.
 	webhookLimits *tokenBuckets
+	// GitHub App webhook failures and deliveries.
+	githubFailures  *tokenBuckets
+	githubLimits    *tokenBuckets
+	githubWake      chan struct{}
+	githubCheckWake chan string
 	// probeLimits allows a burst of probes per service, then one every six seconds.
 	probeLimits *tokenBuckets
 	// probeClient replaces the edge client in tests.
@@ -76,7 +82,9 @@ type Platform struct {
 func Register(app core.App) *Platform {
 	p := &Platform{app: app, notifier: newNotifier(), edgeNotifier: newNotifier(), shells: newShellHub(), files: newFileHub(),
 		webhookLimits: newTokenBuckets(5, 12*time.Second), webhookFailures: newTokenBuckets(20, 3*time.Second),
-		probeLimits: newTokenBuckets(10, 6*time.Second)}
+		probeLimits:    newTokenBuckets(10, 6*time.Second),
+		githubFailures: newTokenBuckets(20, 3*time.Second), githubLimits: newTokenBuckets(30, 2*time.Second),
+		githubWake: make(chan struct{}, 1), githubCheckWake: make(chan string, 256)}
 	oauthIPLimits, oauthClientLimits := newTokenBuckets(200, time.Second), newTokenBuckets(75, time.Second)
 	// Registrations: Gemini registers from Google's shared addresses, so allow bursts.
 	registerLimits := newTokenBuckets(60, time.Second)
@@ -152,6 +160,7 @@ func Register(app core.App) *Platform {
 	})
 	p.bindMonitoring()
 	p.bindWebhooks()
+	p.bindGitHubChecks()
 	p.bindActivity()
 	p.bindStorageActivity()
 
@@ -166,6 +175,7 @@ func Register(app core.App) *Platform {
 		p.bindVolumeSnapshots(se)
 		p.bindScheduledJobRoutes(se)
 		p.bindBackupConnections(se)
+		p.bindGitHub(se)
 		p.bindSecretRoutes(se)
 		p.bindWebhookRoutes(se)
 		p.bindCaptcha(se)
@@ -247,6 +257,10 @@ func Register(app core.App) *Platform {
 		go func() { defer close(certDone); p.runEdgeCertificates(ctx) }()
 		domainDone := make(chan struct{})
 		go func() { defer close(domainDone); p.runDomainChecks(ctx) }()
+		githubDone := make(chan struct{})
+		go func() { defer close(githubDone); p.runGitHubDeployJob(ctx) }()
+		githubChecksDone := make(chan struct{})
+		go func() { defer close(githubChecksDone); p.runGitHubChecks(ctx) }()
 		app.OnTerminate().BindFunc(func(te *core.TerminateEvent) error {
 			p.stopGRPC()
 			p.files.mu.Lock()
@@ -261,6 +275,8 @@ func Register(app core.App) *Platform {
 			// PocketBase clears its database handles downstream of this hook.
 			// Cancellation alone doesn't stop an in-flight reconciliation.
 			<-domainDone
+			<-githubDone
+			<-githubChecksDone
 			<-certDone
 			return te.Next()
 		})

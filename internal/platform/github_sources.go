@@ -1,0 +1,303 @@
+package platform
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strconv"
+
+	"angelcloud/backend/internal/github"
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+)
+
+type githubRepositoryView struct {
+	ID            string `json:"id"`
+	FullName      string `json:"full_name"`
+	Private       bool   `json:"private"`
+	DefaultBranch string `json:"default_branch"`
+}
+
+type githubInstallationView struct {
+	ID           string                 `json:"id"`
+	AccountLogin string                 `json:"account_login"`
+	AccountType  string                 `json:"account_type"`
+	AvatarURL    string                 `json:"avatar_url"`
+	Truncated    bool                   `json:"truncated"`
+	Repositories []githubRepositoryView `json:"repositories"`
+	seen         map[int64]bool
+}
+
+type githubRepoAccess struct {
+	Installation github.Installation
+	Repository   github.Repository
+	UserToken    string
+	Connection   *core.Record
+}
+
+func (p *Platform) listGitHubRepositories(e *core.RequestEvent) error {
+	ns, err := secretNamespace(e, "writers")
+	if err != nil {
+		return err
+	}
+	ctx := e.Request.Context()
+	installations := map[int64]*githubInstallationView{}
+	var lastErr error
+	for _, connection := range liveGitHubConnections(e.App, ns.Id) {
+		token, err := githubUserToken(ctx, e.App, connection)
+		if err != nil {
+			if !errors.Is(err, errGitHubReconnect) {
+				lastErr = err
+			}
+			continue
+		}
+		list, err := github.Installations(ctx, token)
+		if githubUnauthorized(err) {
+			token, err = githubUserTokenForce(ctx, e.App, connection)
+			if err == nil {
+				list, err = github.Installations(ctx, token)
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, errGitHubReconnect) {
+				lastErr = err
+			}
+			continue
+		}
+		for _, installation := range list {
+			view := installations[installation.ID]
+			if view == nil {
+				view = &githubInstallationView{
+					ID: strconv.FormatInt(installation.ID, 10), AccountLogin: installation.Account.Login,
+					AccountType: installation.Account.Type, AvatarURL: installation.Account.AvatarURL,
+					seen: map[int64]bool{},
+				}
+				installations[installation.ID] = view
+			}
+			repos, err := github.InstallationRepositories(ctx, token, installation.ID)
+			if githubUnauthorized(err) {
+				token, err = githubUserTokenForce(ctx, e.App, connection)
+				if err == nil {
+					repos, err = github.InstallationRepositories(ctx, token, installation.ID)
+				}
+			}
+			if err != nil {
+				if !errors.Is(err, errGitHubReconnect) {
+					lastErr = err
+				}
+				continue
+			}
+			for _, repo := range repos {
+				if view.seen[repo.ID] {
+					continue
+				}
+				view.seen[repo.ID] = true
+				view.Repositories = append(view.Repositories, githubRepositoryView{
+					ID: strconv.FormatInt(repo.ID, 10), FullName: repo.FullName,
+					Private: repo.Private, DefaultBranch: repo.DefaultBranch,
+				})
+			}
+		}
+	}
+	if len(installations) == 0 && lastErr != nil {
+		return apis.NewApiError(503, "GitHub is unreachable right now. Try again shortly.", nil)
+	}
+	out := make([]*githubInstallationView, 0, len(installations))
+	for _, view := range installations {
+		sort.Slice(view.Repositories, func(i, j int) bool { return view.Repositories[i].FullName < view.Repositories[j].FullName })
+		out = append(out, view)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].AccountLogin != out[j].AccountLogin {
+			return out[i].AccountLogin < out[j].AccountLogin
+		}
+		return out[i].ID < out[j].ID
+	})
+	return e.JSON(200, map[string]any{"installations": out})
+}
+
+func (p *Platform) listGitHubRefs(e *core.RequestEvent) error {
+	ns, err := secretNamespace(e, "writers")
+	if err != nil {
+		return err
+	}
+	repoID, err := strconv.ParseInt(e.Request.PathValue("repoId"), 10, 64)
+	if err != nil || repoID <= 0 {
+		return e.NotFoundError("Repository not found.", nil)
+	}
+	ctx := e.Request.Context()
+	access, err := p.githubRepoAccess(ctx, e.App, ns.Id, 0, repoID)
+	if err != nil {
+		return apis.NewApiError(503, "GitHub is unreachable right now. Try again shortly.", nil)
+	}
+	if access == nil {
+		return e.NotFoundError("Repository not found.", nil)
+	}
+	withToken := func(fn func(string) ([]string, error)) ([]string, error) {
+		out, err := fn(access.UserToken)
+		if githubUnauthorized(err) {
+			token, refreshErr := githubUserTokenForce(ctx, e.App, access.Connection)
+			if refreshErr != nil {
+				return nil, refreshErr
+			}
+			access.UserToken = token
+			out, err = fn(token)
+		}
+		return out, err
+	}
+	branches, err := withToken(func(token string) ([]string, error) {
+		return github.Branches(ctx, token, access.Repository.FullName)
+	})
+	if err != nil {
+		return apis.NewApiError(503, "GitHub is unreachable right now. Try again shortly.", nil)
+	}
+	tags, err := withToken(func(token string) ([]string, error) {
+		return github.Tags(ctx, token, access.Repository.FullName)
+	})
+	if err != nil {
+		return apis.NewApiError(503, "GitHub is unreachable right now. Try again shortly.", nil)
+	}
+	return e.JSON(200, map[string]any{
+		"default_branch": access.Repository.DefaultBranch,
+		"branches":       branches,
+		"tags":           tags,
+		"truncated":      false,
+	})
+}
+
+// githubRepoAccess finds a repository in an installation a live namespace connection can read.
+// installationID 0 accepts any installation. A nil access with a nil error means no connection
+// could see it.
+func (p *Platform) githubRepoAccess(ctx context.Context, app core.App, namespaceID string, installationID, repositoryID int64) (*githubRepoAccess, error) {
+	var lastErr error
+	for _, connection := range liveGitHubConnections(app, namespaceID) {
+		token, err := githubUserToken(ctx, app, connection)
+		if err != nil {
+			if !errors.Is(err, errGitHubReconnect) {
+				lastErr = err
+			}
+			continue
+		}
+		list, err := github.Installations(ctx, token)
+		if githubUnauthorized(err) {
+			token, err = githubUserTokenForce(ctx, app, connection)
+			if err == nil {
+				list, err = github.Installations(ctx, token)
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, errGitHubReconnect) {
+				lastErr = err
+			}
+			continue
+		}
+		for _, installation := range list {
+			if installationID > 0 && installation.ID != installationID {
+				continue
+			}
+			repos, err := github.InstallationRepositories(ctx, token, installation.ID)
+			if githubUnauthorized(err) {
+				token, err = githubUserTokenForce(ctx, app, connection)
+				if err == nil {
+					repos, err = github.InstallationRepositories(ctx, token, installation.ID)
+				}
+			}
+			if err != nil {
+				if !errors.Is(err, errGitHubReconnect) {
+					lastErr = err
+				}
+				continue
+			}
+			for _, repo := range repos {
+				if repo.ID == repositoryID {
+					return &githubRepoAccess{Installation: installation, Repository: repo, UserToken: token, Connection: connection}, nil
+				}
+			}
+		}
+	}
+	return nil, lastErr
+}
+
+func gitProviderOf(record *core.Record) string {
+	if provider := record.GetString("git_provider"); provider != "" {
+		return provider
+	}
+	return "git"
+}
+
+func githubCredentialError(err error) error {
+	var apiErr *github.APIError
+	if errors.As(err, &apiErr) && (apiErr.StatusCode == 403 || apiErr.StatusCode == 404) {
+		return apis.NewBadRequestError("The GitHub App installation can't read this repository. Reinstall the App or reconnect GitHub.", nil)
+	}
+	return apis.NewApiError(503, "GitHub is unreachable right now. Try again shortly.", nil)
+}
+
+// checkGitHubSource validates a GitHub service and writes the fields GitHub owns.
+func (p *Platform) checkGitHubSource(ctx context.Context, app core.App, r, orig *core.Record) error {
+	if orig != nil {
+		if r.GetString("git_installation") == orig.GetString("git_installation") &&
+			r.GetString("git_repo_id") == orig.GetString("git_repo_id") &&
+			r.GetString("ref") == orig.GetString("ref") {
+			r.Set("git_repo", orig.GetString("git_repo"))
+			r.Set("git_default_branch", orig.GetString("git_default_branch"))
+			if repo := orig.GetString("git_repo"); repo != "" {
+				r.Set("repo_url", "https://github.com/"+repo+".git")
+			}
+			r.Set("git_secret", "")
+			return nil
+		}
+	}
+	installation, err := parseGitHubID(r.GetString("git_installation"))
+	if err != nil {
+		return apis.NewBadRequestError("Choose a GitHub repository.", nil)
+	}
+	repositoryID, err := parseGitHubID(r.GetString("git_repo_id"))
+	if err != nil {
+		return apis.NewBadRequestError("Choose a GitHub repository.", nil)
+	}
+	access, err := p.githubRepoAccess(ctx, app, r.GetString("namespace"), installation, repositoryID)
+	if err != nil {
+		return apis.NewApiError(503, "GitHub is unreachable right now. Try again shortly.", nil)
+	}
+	if access == nil {
+		return apis.NewBadRequestError("This repository isn't available to this namespace. Connect a GitHub account that can read it.", nil)
+	}
+	conf, err := githubApp(app)
+	if err != nil {
+		return apis.NewApiError(503, "GitHub isn't configured by the operator.", nil)
+	}
+	token, err := githubTokens.mint(ctx, conf, installation, repositoryID)
+	if err != nil {
+		return githubCredentialError(err)
+	}
+	repo, err := github.RepositoryByID(ctx, token, repositoryID)
+	if err != nil {
+		return githubCredentialError(err)
+	}
+	r.Set("git_repo", repo.FullName)
+	r.Set("git_default_branch", repo.DefaultBranch)
+	r.Set("repo_url", "https://github.com/"+repo.FullName+".git")
+	r.Set("git_secret", "")
+	// Keep every service on this repository in step, including a family's other members.
+	if err := p.syncGitHubRepository(app, installation, repositoryID, repo.FullName, repo.DefaultBranch); err != nil {
+		return err
+	}
+	ref := r.GetString("ref")
+	if ref != "" && !fullCommitRe.MatchString(ref) {
+		exists, err := github.BranchExists(ctx, token, repo.FullName, ref)
+		if err != nil {
+			return githubCredentialError(err)
+		}
+		if !exists {
+			exists, err = github.TagExists(ctx, token, repo.FullName, ref)
+			if err != nil {
+				return githubCredentialError(err)
+			}
+		}
+		if !exists {
+			return apis.NewBadRequestError("Branch or tag \""+ref+"\" wasn't found in "+repo.FullName+".", nil)
+		}
+	}
+	return p.checkRepository(ctx, app, r, r.GetString("repo_url"), probeRef(serviceRef(r)))
+}

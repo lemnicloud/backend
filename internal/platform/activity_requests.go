@@ -20,6 +20,8 @@ type activityOperation struct {
 var activityExplicitActions = map[string]string{
 	"POST backup-connections/google-drive/complete":          "backup.connection_connected",
 	"DELETE namespaces/{id}/backup-connections/{connection}": "backup.connection_disconnected",
+	"POST github/connections/complete":                       "github.connection_connected",
+	"DELETE namespaces/{id}/github/connections/{connection}": "github.connection_disconnected",
 }
 
 var activityCollections = map[string]string{"namespaces": "namespace", "namespace_members": "member", "services": "service", "networks": "network", "volumes": "volume"}
