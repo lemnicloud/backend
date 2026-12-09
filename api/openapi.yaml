@@ -1752,6 +1752,35 @@ paths:
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
+  /api/namespaces/{id}/github/repositories:
+    parameters:
+      - $ref: '#/components/parameters/NamespaceId'
+    get:
+      operationId: listGitHubRepositories
+      x-access-level: write
+      summary: List GitHub repositories
+      description: "Repositories across the namespace's live GitHub App connections, without tokens."
+      tags: [Namespace resources]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/namespaces/{id}/github/repositories/{repoId}/refs:
+    parameters:
+      - $ref: '#/components/parameters/NamespaceId'
+      - { name: repoId, in: path, required: true, description: GitHub repository ID., schema: { type: string } }
+    get:
+      operationId: listGitHubRefs
+      x-access-level: write
+      summary: List GitHub repository branches and tags
+      description: "The repository's default branch, branches and tags. Only repositories in the namespace's repository list are served."
+      tags: [Namespace resources]
+      responses:
+        "200": *json
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
   /api/namespaces/{id}/scheduled-jobs/{job}/run:
     parameters: *jobParameters
     post:

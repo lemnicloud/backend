@@ -9,7 +9,6 @@ import (
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
-	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 
 	"angelcloud/backend/internal/platformkey"
 )
@@ -276,26 +275,11 @@ func (p *Platform) bindNamespaces() {
 	p.app.OnRecordCreateExecute("namespace_members").BindFunc(sync)
 	p.app.OnRecordUpdateExecute("namespace_members").BindFunc(sync)
 	p.app.OnRecordDeleteExecute("namespace_members").BindFunc(func(e *core.RecordEvent) error {
-		namespace, user := e.Record.GetString("namespace"), e.Record.GetString("user")
+		namespace := e.Record.GetString("namespace")
 		if err := e.Next(); err != nil {
 			return err
 		}
-		if err := syncRoles(e.App, namespace); err != nil {
-			return err
-		}
-		connections, err := e.App.FindAllRecords("github_connections", dbx.HashExp{"namespace": namespace, "user": user})
-		if err != nil {
-			return err
-		}
-		for _, connection := range connections {
-			connection.Set("revoked_at", types.NowDateTime())
-			connection.Set("access_token", "")
-			connection.Set("refresh_token", "")
-			if err := e.App.Save(connection); err != nil {
-				return err
-			}
-		}
-		return nil
+		return syncRoles(e.App, namespace)
 	})
 }
 

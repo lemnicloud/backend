@@ -241,6 +241,29 @@ func TestGitHubConnectionOAuthSealingActivityAndRefresh(t *testing.T) {
 	}
 }
 
+func TestGitHubConnectionBelongsToNamespace(t *testing.T) {
+	f := newScheduleFixture(t)
+	connection := mustCreate(t, f.app, "github_connections", map[string]any{
+		"namespace": f.ns.Id, "account_id": "42", "account_login": "octocat", "account_type": "User",
+		"access_token": "ghu_user", "refresh_token": "ghr_user",
+	})
+	ns, err := f.app.FindRecordById("namespaces", f.ns.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns.Set("writers", []string{})
+	ns.Set("readers", []string{})
+	if err := f.app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	if live := liveGitHubConnections(f.app, ns.Id); len(live) != 1 {
+		t.Fatalf("connections after the author lost access = %d", len(live))
+	}
+	if view := githubConnectionView(connection); view["live"] != true {
+		t.Fatalf("connection view = %+v", view)
+	}
+}
+
 func TestGitHubServiceCreateUsesConnectionAndCachesToken(t *testing.T) {
 	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -272,7 +295,7 @@ func TestGitHubServiceCreateUsesConnectionAndCachesToken(t *testing.T) {
 		"redirect_url": "https://console.example/app/github/callback",
 	}})
 	mustCreate(t, f.app, "github_connections", map[string]any{
-		"namespace": f.ns.Id, "user": f.actor.Id, "account_login": "octocat", "account_type": "User",
+		"namespace": f.ns.Id, "account_id": "42", "account_login": "octocat", "account_type": "User",
 		"access_token": "ghu_user", "refresh_token": "ghr_user",
 	})
 	existing, err := f.app.FindFirstRecordByData("services", "name", "hello")
@@ -341,6 +364,52 @@ func TestGitHubServiceCreateUsesConnectionAndCachesToken(t *testing.T) {
 	})
 	activityCall(t, f.app, token, "PATCH", "/api/collections/services/records/"+service.Id,
 		`{"git_provider":"git","repo_url":"https://git.example.com/new.git","ref":"main"}`, 400)
+}
+
+func TestGitHubRepositoryListingForNamespaceKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/user/installations":
+			io.WriteString(w, `{"total_count":1,"installations":[{"id":99,"account":{"login":"acme-org","type":"Organization","avatar_url":"https://avatars.example/org"}}]}`)
+		case "/user/installations/99/repositories":
+			io.WriteString(w, `{"total_count":1,"repositories":[{"id":456,"full_name":"acme-org/web","private":true,"default_branch":"main"}]}`)
+		case "/repos/acme-org/web/branches":
+			io.WriteString(w, `[{"name":"main"}]`)
+		case "/repos/acme-org/web/tags":
+			io.WriteString(w, `[{"name":"v1"}]`)
+		default:
+			t.Errorf("unexpected GitHub path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	previous := github.APIBase
+	github.APIBase = server.URL
+	t.Cleanup(func() { github.APIBase = previous })
+
+	f := newScheduleFixture(t)
+	mustCreate(t, f.app, "platform_config", map[string]any{"key": githubAppKey, "scope": "global", "value": map[string]any{
+		"app_id": 12345, "slug": "angelbase", "client_id": "id", "client_secret": "secret",
+		"private_key": githubTestKey(t), "webhook_secret": "0123456789abcdef",
+		"redirect_url": "https://console.example/app/github/callback",
+	}})
+	mustCreate(t, f.app, "github_connections", map[string]any{
+		"namespace": f.ns.Id, "account_id": "42", "account_login": "octocat", "account_type": "User",
+		"access_token": "ghu_user", "refresh_token": "ghr_user",
+	})
+	session := userToken(t, f.app, "erin")
+	writeKey := issueKey(t, f.app, session, f.ns.Id, levelWrite)
+	readKey := issueKey(t, f.app, session, f.ns.Id, levelRead)
+
+	raw := activityCall(t, f.app, writeKey.Token, "GET", "/api/namespaces/"+f.ns.Id+"/github/repositories", "", 200)
+	if !strings.Contains(string(raw), `"full_name":"acme-org/web"`) || strings.Contains(string(raw), "ghu_user") {
+		t.Fatalf("repositories = %s", raw)
+	}
+	raw = activityCall(t, f.app, writeKey.Token, "GET", "/api/namespaces/"+f.ns.Id+"/github/repositories/456/refs", "", 200)
+	if !strings.Contains(string(raw), `"default_branch":"main"`) || !strings.Contains(string(raw), `"v1"`) {
+		t.Fatalf("refs = %s", raw)
+	}
+	activityCall(t, f.app, readKey.Token, "GET", "/api/namespaces/"+f.ns.Id+"/github/repositories", "", 403)
 }
 
 func TestGitHubPushWebhookDeploysPinnedCommit(t *testing.T) {

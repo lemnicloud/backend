@@ -93,8 +93,8 @@ func (p *Platform) bindGitHub(se *core.ServeEvent) {
 	r.POST("/api/namespaces/{id}/github/connections", requireApproved(p.startGitHubConnection), userOnly()).Bind(apis.BodyLimit(4096))
 	r.POST("/api/github/connections/complete", requireApproved(p.completeGitHubConnection), userOnly()).Bind(apis.BodyLimit(16384))
 	r.DELETE("/api/namespaces/{id}/github/connections/{connection}", requireApproved(p.deleteGitHubConnection), deleteAccess(namespacePath("id")))
-	r.GET("/api/namespaces/{id}/github/repositories", p.listGitHubRepositories, userOnly())
-	r.GET("/api/namespaces/{id}/github/repositories/{repoId}/refs", p.listGitHubRefs, userOnly())
+	r.GET("/api/namespaces/{id}/github/repositories", p.listGitHubRepositories, writeAccess(namespacePath("id")))
+	r.GET("/api/namespaces/{id}/github/repositories/{repoId}/refs", p.listGitHubRefs, writeAccess(namespacePath("id")))
 	r.POST("/api/github/webhook", p.receiveGitHubWebhook, publicAccess()).
 		Unbind(apis.DefaultRejectUnknownTokenMiddlewareId).
 		Bind(apis.BodyLimit(5 << 20))
@@ -222,11 +222,11 @@ func (p *Platform) completeGitHubConnection(e *core.RequestEvent) (result error)
 		if err != nil {
 			return err
 		}
-		saved, err = tx.FindFirstRecordByFilter("github_connections", "namespace = {:ns} && user = {:u}", dbx.Params{"ns": pending.namespace, "u": user})
+		accountID := strconv.FormatInt(account.ID, 10)
+		saved, err = tx.FindFirstRecordByFilter("github_connections", "namespace = {:ns} && account_id = {:a}", dbx.Params{"ns": pending.namespace, "a": accountID})
 		if err != nil {
 			saved = core.NewRecord(collection)
 			saved.Set("namespace", pending.namespace)
-			saved.Set("user", user)
 		}
 		saved.Set("account_id", strconv.FormatInt(account.ID, 10))
 		saved.Set("account_login", account.Login)
@@ -247,17 +247,13 @@ func (p *Platform) completeGitHubConnection(e *core.RequestEvent) (result error)
 	if err != nil {
 		return err
 	}
-	ns, err := e.App.FindRecordById("namespaces", pending.namespace)
-	if err != nil {
-		return apis.NewNotFoundError("Namespace not found.", nil)
-	}
 	needsInstall, installURL := false, ""
 	if installations, installErr := github.Installations(ctx, tokens.AccessToken); installErr == nil && len(installations) == 0 {
 		needsInstall = true
 		installURL = github.WebBase + "/apps/" + conf.Slug + "/installations/new?state=" + url.QueryEscape(pending.namespace)
 	}
 	return e.JSON(200, map[string]any{
-		"namespace": pending.namespace, "connection": githubConnectionView(e.App, ns, saved, user),
+		"namespace": pending.namespace, "connection": githubConnectionView(saved),
 		"needs_install": needsInstall, "install_url": installURL,
 	})
 }
@@ -312,32 +308,26 @@ func (p *Platform) listGitHubConnections(e *core.RequestEvent) error {
 	if available {
 		installURL = github.WebBase + "/apps/" + conf.Slug + "/installations/new?state=" + url.QueryEscape(ns.Id)
 	}
-	viewer := principalUserID(e.Auth)
 	items := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, githubConnectionView(e.App, ns, row, viewer))
+		items = append(items, githubConnectionView(row))
 	}
 	return e.JSON(200, map[string]any{"available": available, "install_url": installURL, "items": items})
 }
 
-func githubConnectionView(app core.App, ns, connection *core.Record, viewer string) map[string]any {
+func githubConnectionView(connection *core.Record) map[string]any {
 	revoked := !connection.GetDateTime("revoked_at").IsZero()
-	live := !revoked && connection.GetString("access_token_sealed") != "" && hasNamespaceAccess(app, ns, connection.GetString("user"), "writers")
+	live := !revoked && connection.GetString("access_token_sealed") != ""
 	return map[string]any{
 		"id": connection.Id, "account_login": connection.GetString("account_login"),
 		"account_type": connection.GetString("account_type"), "avatar_url": connection.GetString("avatar_url"),
-		"user": connection.GetString("user"), "live": live, "revoked": revoked,
-		"mine": viewer != "" && viewer == connection.GetString("user"),
+		"live": live, "revoked": revoked,
 	}
 }
 
-// liveGitHubConnections is the namespace's usable authorizations: not revoked, with a token,
-// and belonging to someone who is still a writer.
+// liveGitHubConnections is the namespace's usable authorizations: not revoked, with a token.
+// They belong to the namespace, so the member who authorized one leaving doesn't end it.
 func liveGitHubConnections(app core.App, namespaceID string) []*core.Record {
-	ns, err := app.FindRecordById("namespaces", namespaceID)
-	if err != nil {
-		return nil
-	}
 	rows, err := app.FindAllRecords("github_connections", dbx.HashExp{"namespace": namespaceID})
 	if err != nil {
 		return nil
@@ -345,9 +335,6 @@ func liveGitHubConnections(app core.App, namespaceID string) []*core.Record {
 	out := make([]*core.Record, 0, len(rows))
 	for _, row := range rows {
 		if !row.GetDateTime("revoked_at").IsZero() || row.GetString("access_token_sealed") == "" {
-			continue
-		}
-		if !hasNamespaceAccess(app, ns, row.GetString("user"), "writers") {
 			continue
 		}
 		out = append(out, row)

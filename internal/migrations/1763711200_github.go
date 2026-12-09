@@ -7,9 +7,9 @@ import (
 
 // GitHub services and their App credentials. A service that builds from a GitHub App
 // installation gets its repository URL from the backend instead of a Git secret. Connections
-// hold the OAuth tokens per namespace and member; deliveries are the App webhook's replay
-// protection. Neither collection has API rules: everything goes through the GitHub routes.
-// See docs/github.md.
+// hold the OAuth tokens per namespace; the later migration makes them namespace-owned.
+// Deliveries are the App webhook's replay protection. Neither collection has API rules:
+// everything goes through the GitHub routes. See docs/github.md.
 func init() {
 	m.Register(githubUp, githubDown)
 }
