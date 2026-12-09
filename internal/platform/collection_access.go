@@ -57,6 +57,7 @@ var collectionPolicies = map[string]collectionAccess{
 var keyClosedCollections = []string{
 	"_authOrigins", "_externalAuths", "_mfas", "_otps", "_superusers", "users", "api_keys",
 	"activity_events", "backup_connections", "cells", "credit_codes", "credit_redemptions",
+	"github_connections", "github_deliveries",
 	"oauth_clients", "oauth_connections", "oauth_requests", "oauth_sessions", "oauth_tokens", "oauth_subjects", "oauth_signing_keys",
 	"domain_targets", "edge_configs", "edges", "env_vars", "kproxy_assets", "platform_config", "regions",
 	"pool_join_tokens", "runner_pools", "runners", "runtime_versions", "runtimes",

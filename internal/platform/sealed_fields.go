@@ -16,6 +16,7 @@ import (
 // A record loaded from the database doesn't have it, so read it with sealedValue.
 var sealedFields = map[string][]string{
 	"backup_connections": {"token"},
+	"github_connections": {"access_token", "refresh_token"},
 	"services":           {"repo_url", "source_code"},
 	"releases":           {"source_code"},
 	"secrets":            {"password", "private_key", "passphrase", "secret"},
