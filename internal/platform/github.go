@@ -251,7 +251,15 @@ func (p *Platform) completeGitHubConnection(e *core.RequestEvent) (result error)
 	if err != nil {
 		return apis.NewNotFoundError("Namespace not found.", nil)
 	}
-	return e.JSON(200, map[string]any{"namespace": pending.namespace, "connection": githubConnectionView(e.App, ns, saved, user)})
+	needsInstall, installURL := false, ""
+	if installations, installErr := github.Installations(ctx, tokens.AccessToken); installErr == nil && len(installations) == 0 {
+		needsInstall = true
+		installURL = github.WebBase + "/apps/" + conf.Slug + "/installations/new?state=" + url.QueryEscape(pending.namespace)
+	}
+	return e.JSON(200, map[string]any{
+		"namespace": pending.namespace, "connection": githubConnectionView(e.App, ns, saved, user),
+		"needs_install": needsInstall, "install_url": installURL,
+	})
 }
 
 func (p *Platform) deleteGitHubConnection(e *core.RequestEvent) error {
@@ -302,7 +310,7 @@ func (p *Platform) listGitHubConnections(e *core.RequestEvent) error {
 	available := confErr == nil
 	installURL := ""
 	if available {
-		installURL = github.WebBase + "/apps/" + conf.Slug + "/installations/new"
+		installURL = github.WebBase + "/apps/" + conf.Slug + "/installations/new?state=" + url.QueryEscape(ns.Id)
 	}
 	viewer := principalUserID(e.Auth)
 	items := make([]map[string]any, 0, len(rows))

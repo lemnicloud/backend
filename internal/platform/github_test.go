@@ -144,6 +144,11 @@ func TestGitHubConnectionOAuthSealingActivityAndRefresh(t *testing.T) {
 				t.Errorf("authorization = %q", r.Header.Get("Authorization"))
 			}
 			io.WriteString(w, `{"id":42,"login":"octocat","type":"User","avatar_url":"https://avatars.example/u/42"}`)
+		case "/user/installations":
+			if r.Header.Get("Authorization") != "Bearer ghu_canary" {
+				t.Errorf("installations authorization = %q", r.Header.Get("Authorization"))
+			}
+			io.WriteString(w, `{"total_count":0,"installations":[]}`)
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
