@@ -3,6 +3,8 @@ package platform
 import (
 	"encoding/json"
 	"testing"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 func TestServiceResponsesCarryRuntimeAndTierNames(t *testing.T) {
@@ -36,6 +38,28 @@ func TestServiceResponsesCarryRuntimeAndTierNames(t *testing.T) {
 		t.Fatalf("no services listed: %s", raw)
 	}
 	check(page.Items[0])
+}
+
+func TestRealtimeServiceLabelsNeedFields(t *testing.T) {
+	event := func(context, fields string) *core.RecordEnrichEvent {
+		return &core.RecordEnrichEvent{RequestInfo: &core.RequestInfo{Context: context, Query: map[string]string{"fields": fields}}}
+	}
+	cases := []struct {
+		name  string
+		event *core.RecordEnrichEvent
+		want  bool
+	}{
+		{"realtime minimal fields", event(core.RequestInfoContextRealtime, "id,namespace,parent"), false},
+		{"realtime url", event(core.RequestInfoContextRealtime, "id,url"), true},
+		{"realtime wildcard", event(core.RequestInfoContextRealtime, "*"), true},
+		{"realtime no fields", event(core.RequestInfoContextRealtime, ""), true},
+		{"normal request", event(core.RequestInfoContextDefault, "id,namespace"), true},
+	}
+	for _, tc := range cases {
+		if got := realtimeWantsServiceLabels(tc.event); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
 
 func TestServiceResponsesCarryPublicURL(t *testing.T) {

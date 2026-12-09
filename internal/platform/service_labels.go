@@ -1,6 +1,10 @@
 package platform
 
-import "ganigeorgiev.com/pocketbase/pocketbase/core"
+import (
+	"strings"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+)
 
 // bindServiceLabels adds the runtime and tier names beside their record IDs in every
 // service the API returns, so clients needn't look the names up, and a web service's
@@ -8,6 +12,9 @@ import "ganigeorgiev.com/pocketbase/pocketbase/core"
 func (p *Platform) bindServiceLabels() {
 	p.app.OnRecordEnrich("services").BindFunc(func(e *core.RecordEnrichEvent) error {
 		e.Record.WithCustomData(true)
+		if !realtimeWantsServiceLabels(e) {
+			return e.Next()
+		}
 		e.Record.SetRaw("runtime_name", relationName(e.App, "runtimes", e.Record.GetString("runtime")))
 		e.Record.SetRaw("tier_name", relationName(e.App, "tiers", e.Record.GetString("tier")))
 		e.Record.SetRaw("url", serviceURL(e.App, e.Record))
@@ -63,6 +70,25 @@ func recordString(r *core.Record, field string) string {
 		return ""
 	}
 	return r.GetString(field)
+}
+
+// realtimeWantsServiceLabels skips the relation and domain lookups when a realtime
+// subscription asks only for the fields its matcher needs.
+func realtimeWantsServiceLabels(e *core.RecordEnrichEvent) bool {
+	if e.RequestInfo == nil || e.RequestInfo.Context != core.RequestInfoContextRealtime {
+		return true
+	}
+	fields := e.RequestInfo.Query["fields"]
+	if fields == "" {
+		return true
+	}
+	for _, field := range strings.Split(fields, ",") {
+		switch strings.TrimSpace(field) {
+		case "*", "url", "runtime_name", "tier_name", "region_name":
+			return true
+		}
+	}
+	return false
 }
 
 func relationName(app core.App, collection, id string) string {

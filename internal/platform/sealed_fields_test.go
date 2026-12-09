@@ -118,6 +118,55 @@ func TestSealedValueMovedToAnotherRecordFails(t *testing.T) {
 	}
 }
 
+func TestSealedFieldRequestedForRealtime(t *testing.T) {
+	event := func(context, fields string) *core.RecordEnrichEvent {
+		return &core.RecordEnrichEvent{RequestInfo: &core.RequestInfo{Context: context, Query: map[string]string{"fields": fields}}}
+	}
+	cases := []struct {
+		name  string
+		event *core.RecordEnrichEvent
+		field string
+		want  bool
+	}{
+		{"realtime without a fields list", event(core.RequestInfoContextRealtime, ""), "source_code", true},
+		{"realtime minimal fields", event(core.RequestInfoContextRealtime, "id,namespace,parent"), "source_code", false},
+		{"realtime field requested", event(core.RequestInfoContextRealtime, "id,source_code"), "source_code", true},
+		{"realtime wildcard", event(core.RequestInfoContextRealtime, "*"), "source_code", true},
+		{"normal request with minimal fields", event(core.RequestInfoContextDefault, "id,namespace"), "source_code", true},
+	}
+	for _, tc := range cases {
+		if got := sealedFieldRequested(tc.event, tc.field); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestRealtimeEnrichSkipsUnrequestedSealedFields(t *testing.T) {
+	app, svc, _ := domainFixture(t)
+	url := plainField(t, app, "services", svc.Id, "repo_url")
+	enrich := func(fields string) *core.Record {
+		t.Helper()
+		record, err := app.FindRecordById("services", svc.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := &core.RecordEnrichEvent{
+			App: app, Record: record,
+			RequestInfo: &core.RequestInfo{Context: core.RequestInfoContextRealtime, Query: map[string]string{"fields": fields}},
+		}
+		if err := app.OnRecordEnrich().Trigger(event, func(*core.RecordEnrichEvent) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	if record := enrich("id,namespace,parent"); record.GetRaw("repo_url") != nil {
+		t.Fatal("a minimal realtime subscription decrypted repo_url")
+	}
+	if record := enrich("id,repo_url"); record.GetString("repo_url") != url {
+		t.Fatalf("a subscription that asked for repo_url got %q", record.GetString("repo_url"))
+	}
+}
+
 func TestSealedStorageCredentialCanBeReloaded(t *testing.T) {
 	app, svc, _ := domainFixture(t)
 	row := mustCreate(t, app, "secrets", map[string]any{"namespace": svc.GetString("namespace"), "name": "k", "kind": "s3", "access_key_id": "acabc", "secret": "s3cret-key"})

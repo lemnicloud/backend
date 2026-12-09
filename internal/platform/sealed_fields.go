@@ -3,6 +3,7 @@ package platform
 import (
 	"crypto/cipher"
 	"fmt"
+	"strings"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/spf13/cast"
@@ -140,6 +141,9 @@ func (p *Platform) bindSealedFields() {
 	p.app.OnRecordEnrich("services").BindFunc(func(e *core.RecordEnrichEvent) error {
 		e.Record.WithCustomData(true)
 		for _, field := range sealedFields["services"] {
+			if !sealedFieldRequested(e, field) {
+				continue
+			}
 			value, err := sealedValue(e.App, e.Record, field)
 			if err != nil {
 				return err
@@ -148,4 +152,24 @@ func (p *Platform) bindSealedFields() {
 		}
 		return e.Next()
 	})
+}
+
+// sealedFieldRequested reports whether a realtime subscription asked for a sealed field. A
+// minimal fields list skips the decrypt work; the realtime payload picker would remove the
+// field anyway. Full-record subscriptions and normal API requests still decrypt.
+func sealedFieldRequested(e *core.RecordEnrichEvent, field string) bool {
+	if e.RequestInfo == nil || e.RequestInfo.Context != core.RequestInfoContextRealtime {
+		return true
+	}
+	fields := e.RequestInfo.Query["fields"]
+	if fields == "" {
+		return true
+	}
+	for _, name := range strings.Split(fields, ",") {
+		name = strings.TrimSpace(name)
+		if name == "*" || name == field {
+			return true
+		}
+	}
+	return false
 }
