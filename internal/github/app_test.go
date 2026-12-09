@@ -40,7 +40,7 @@ func newTestApp(t *testing.T) (*App, *rsa.PrivateKey) {
 
 func TestAppJWT(t *testing.T) {
 	app, key := newTestApp(t)
-	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	signed, err := app.JWT(now)
 	if err != nil {
 		t.Fatal(err)
