@@ -3,6 +3,7 @@ package migrations
 import (
 	"testing"
 
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tests"
 )
 
@@ -48,5 +49,11 @@ func TestGitHubMigration(t *testing.T) {
 		if field == nil || !field.GetHidden() {
 			t.Errorf("github_connections.%s isn't a hidden sealed column", name)
 		}
+	}
+	if connections.Fields.GetByName("user") != nil {
+		t.Error("github_connections still has a member relation")
+	}
+	if field, ok := connections.Fields.GetByName("account_id").(*core.TextField); !ok || !field.Required {
+		t.Error("github_connections.account_id isn't required")
 	}
 }
