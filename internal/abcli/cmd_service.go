@@ -25,6 +25,8 @@ var serviceFlags = []flag{
 	{Name: "ref", Kind: kindString, Help: "Git branch, tag, or commit to deploy."},
 	{Name: "root-dir", Kind: kindString, Help: "Directory in the repository to build and run from."},
 	{Name: "git-secret", Kind: kindString, Help: "Name of the secret that holds Git credentials for a private repository."},
+	{Name: "github-repo", Kind: kindString, Help: "GitHub repository as owner/name or numeric ID. Uses the namespace's GitHub App connection and implies GitHub. abcli github repositories shows them."},
+	{Name: "auto-deploy", Kind: kindBool, Help: "Deploy when a commit is pushed to a GitHub repository. On by default for GitHub services."},
 	{Name: "source-file", Kind: kindString, Help: "Local file to use as the source of a Code editor service (terminal only)."},
 	{Name: "source-code", Kind: kindString, Help: "Source of a Code editor service, inline."},
 	{Name: "source-filename", Kind: kindString, Help: "File name of a Code editor service's source, such as main.go."},
@@ -90,6 +92,7 @@ func init() {
 		}, serviceFlags...),
 		Examples: []string{
 			"service create web --runtime node-24 --tier x1 --repo https://github.com/acme/web",
+			"service create web --runtime node-24 --tier x1 --github-repo acme/web",
 			"service create blog --runtime wordpress --tier x1",
 			"service create hello --runtime go --tier x1 --source-filename main.go --source-code 'package main ...'",
 		},
@@ -103,7 +106,7 @@ func init() {
 		Flags: append([]flag{
 			{Name: "runtime", Kind: kindString, Help: "Runtime slug to move the service to, such as bun. abcli runtime list shows them."},
 		}, serviceFlags...),
-		Examples: []string{"service update web --tier x2", "service update web --runtime bun", "service update web --additional-port-1 8443:admin", "service update web --start 'node server.js'"},
+		Examples: []string{"service update web --tier x2", "service update web --runtime bun", "service update web --github-repo acme/other", "service update web --additional-port-1 8443:admin", "service update web --start 'node server.js'"},
 		Run:      serviceUpdate,
 	})
 	addCommand(&command{
@@ -576,6 +579,44 @@ func (x *ctx) serviceBody(runtimeID string, current map[string]any) (map[string]
 		"build": "build_script", "port": "port", "cells": "cell_count", "compiled": "compiled",
 		"binary": "target_binary", "ondemand": "ondemand", "stay-current": "stay_current",
 	})
+	provider := ""
+	if current != nil {
+		provider, _ = current["git_provider"].(string)
+		if provider == "" {
+			provider = "git"
+		}
+	}
+	if value, ok := body["git_provider"].(string); ok && value != "" {
+		provider = value
+	}
+	if x.changed("github-repo") {
+		if x.changed("repo") {
+			return nil, usage("--repo and --github-repo can't be used together. Use --github-repo for a GitHub repository")
+		}
+		if x.changed("git-secret") {
+			return nil, usage("GitHub services use the App connection; don't pass --git-secret")
+		}
+		selection, err := x.githubRepository(x.str("github-repo"))
+		if err != nil {
+			return nil, err
+		}
+		body["git_provider"] = "github"
+		body["git_installation"] = selection.Installation
+		body["git_repo_id"] = selection.ID
+		provider = "github"
+	} else if x.changed("repo") {
+		body["git_provider"] = "git"
+		provider = "git"
+	}
+	if provider == "github" && x.changed("git-secret") {
+		return nil, usage("GitHub services use the App connection; don't pass --git-secret")
+	}
+	if x.changed("auto-deploy") {
+		if provider != "github" {
+			return nil, usage("--auto-deploy is only for GitHub services; pass --github-repo")
+		}
+		body["auto_deploy"] = x.on("auto-deploy")
+	}
 	if path := x.str("source-file"); path != "" {
 		if x.hosted {
 			return nil, usage("--source-file reads a local file; pass --source-code and --source-filename instead")

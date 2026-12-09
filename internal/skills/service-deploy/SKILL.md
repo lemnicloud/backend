@@ -49,6 +49,16 @@ volume, can't finish deploying until a setup action runs. The runtime's
 `service-operations` skill while the deploy rolls out, and follow the deploy
 with `deployment show <service> --wait`.
 
+### GitHub pushes
+
+When a GitHub service has automatic deploys on (the default), a push deploys
+the pushed commit and creates a GitHub check run without `service deploy`.
+Follow it with `deployment list <service>` and `deployment show <service>`.
+A failed check is a failed deployment, so use the release-log steps below.
+A GitHub **Re-run** starts a deployment for that commit even when automatic
+deploys are off. `service deploy` stays the manual path, such as after a
+settings change or for a ref that hasn't been pushed.
+
 ## 3. Read the outcome
 
 A deployment moves through `pending`, `checking_out`, `building`, and

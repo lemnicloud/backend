@@ -1,6 +1,6 @@
 ---
 name: service-create
-description: Use when creating a service or changing its runtime, tier, repo, start command, port, or env vars.
+description: Use when creating a service or changing its runtime, tier, Git or GitHub repository, start command, port, or env vars.
 ---
 
 # Create or change a service
@@ -96,9 +96,14 @@ first tier `runtime show <runtime>` lists for the region.
 
 ## 3. Create or update it
 
-Use either a Git repository or the Code editor, never both.
+Use a GitHub repository, a Git repository, or the Code editor, never more than
+one.
 
-- **Repository**: pass `--repo` and `--ref`, and `--root-dir` when the code
+- **GitHub repository**: load the `github` skill and pass
+  `--github-repo owner/name`, plus `--ref` and `--root-dir` when they apply.
+  Don't pass `--repo` or `--git-secret`: the namespace's GitHub App connection
+  supplies the credentials.
+- **Git repository**: pass `--repo` and `--ref`, and `--root-dir` when the code
   isn't at the root. For a private repository, never put credentials in the
   URL: create a Git secret with `secret create`, or pick one from
   `secret list`, and pass its name as `--git-secret`.
@@ -120,15 +125,26 @@ pass them at create.
 ["service", "create", "hello", "--runtime", "node-24", "--tier", "x1", "--repo", "https://github.com/acme/hello.git", "--ref", "main", "--build", "npm install", "--env", "API_TOKEN=...", "--secret", "API_TOKEN"]
 ```
 
+For a GitHub repository, use the same shape with `--github-repo` instead of
+`--repo` and no `--git-secret`:
+
+```json
+["service", "create", "web", "--runtime", "node-24", "--tier", "x1", "--github-repo", "acme/web", "--root-dir", "apps/web"]
+```
+
 - `--type` defaults to `web`, a public HTTP service. A service with no port
   must be `--type worker`.
 - Creating doesn't build or run the service; deploy it next. Pass
   `--stopped` only when the user wants it to stay stopped after deploying.
 - Stay Current is on by default: the service redeploys itself on runtime
   upgrades. Pass `--stay-current=false` only when the user opts out.
+- A GitHub service also deploys on every push by default: the pushed commit is
+  deployed and a GitHub check run records it. Pass `--auto-deploy=false` only
+  when the user doesn't want push deploys.
 
 Change an existing service with `service update <service>`, passing only the
-flags that change.
+flags that change. For a switch between GitHub and Git, load the `github`
+skill first: it covers the source-switch guardrails.
 
 ### Rules the code must follow
 
