@@ -460,4 +460,22 @@ func TestGitHubCheckRunLifecycle(t *testing.T) {
 	if updated["status"] != "completed" || updated["conclusion"] != "success" {
 		t.Fatalf("update body = %+v", updated)
 	}
+
+	// Deleting the service cancels a check that is still in progress, rather than leaving it
+	// in progress on GitHub after its deployment is gone.
+	if _, err := f.app.DB().NewQuery("UPDATE deployments SET status = 'building', github_check_state = 'in_progress' WHERE id = {:id}").
+		Bind(dbx.Params{"id": deployment.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	updated = nil
+	if err := f.app.Delete(service); err != nil {
+		t.Fatalf("delete service: %v", err)
+	}
+	if updated == nil || updated["status"] != "completed" || updated["conclusion"] != "cancelled" {
+		t.Fatalf("cancel body = %+v", updated)
+	}
+	cancelledOutput, _ := updated["output"].(map[string]any)
+	if cancelledOutput["title"] != "Service deleted" {
+		t.Fatalf("cancel output = %+v", cancelledOutput)
+	}
 }

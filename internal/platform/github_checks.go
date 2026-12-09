@@ -42,6 +42,72 @@ func (p *Platform) bindGitHubChecks() {
 		}
 		return e.Next()
 	})
+	// A service delete cascades into its deployments, so their check runs would otherwise stay
+	// in progress on GitHub forever. The branch check runs first and can still block this delete.
+	p.app.OnRecordDelete("services").BindFunc(func(e *core.RecordEvent) error {
+		p.cancelGitHubChecksForDeletedService(e.App, e.Record)
+		return e.Next()
+	})
+}
+
+// cancelGitHubChecksForDeletedService completes a service's in-progress check runs before the
+// service and its deployments are deleted. It is best-effort: a GitHub failure only delays the
+// check, never the delete.
+func (p *Platform) cancelGitHubChecksForDeletedService(app core.App, service *core.Record) {
+	if service.GetString("git_provider") != "github" || service.GetString("git_repo") == "" {
+		return
+	}
+	deployments, err := app.FindAllRecords("deployments", dbx.NewExp("service = {:s} AND github_check_run_id != ''", dbx.Params{"s": service.Id}))
+	if err != nil {
+		return
+	}
+	var runs []int64
+	for _, deployment := range deployments {
+		if state := deployment.GetString("github_check_state"); state != "in_progress" && state != "queued" {
+			continue
+		}
+		runID, err := strconv.ParseInt(deployment.GetString("github_check_run_id"), 10, 64)
+		if err == nil {
+			runs = append(runs, runID)
+		}
+	}
+	if len(runs) == 0 {
+		return
+	}
+	installation, repository, err := githubServiceIDs(service)
+	if err != nil {
+		return
+	}
+	conf, err := githubApp(app)
+	if err != nil {
+		return
+	}
+	client, err := github.NewApp(conf.AppID, conf.PrivateKey)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	token, err := client.MintInstallationToken(ctx, installation, repository, map[string]string{"checks": "write"})
+	if err != nil {
+		app.Logger().Warn("minting a GitHub check token for a deleted service", "service", service.Id, "error", err)
+		return
+	}
+	output := github.CheckOutput{
+		Title:   "Service deleted",
+		Summary: fmt.Sprintf("The `%s` service was deleted, so this deploy was cancelled.", service.GetString("name")),
+	}
+	for _, runID := range runs {
+		update := github.CheckRunUpdate{
+			Status:      "completed",
+			Conclusion:  "cancelled",
+			CompletedAt: time.Now().UTC().Format(time.RFC3339),
+			Output:      output,
+		}
+		if err := github.UpdateCheckRun(ctx, token.Value, service.GetString("git_repo"), runID, update); err != nil {
+			app.Logger().Warn("cancelling a GitHub check for a deleted service", "service", service.Id, "run", runID, "error", err)
+		}
+	}
 }
 
 func (p *Platform) queueGitHubCheck(id string) {
