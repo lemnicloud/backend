@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"angelcloud/backend/internal/github"
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
@@ -96,5 +97,49 @@ func warmGitHubCloneToken(app core.App, installation, repository int64) {
 	defer cancel()
 	if _, err := githubTokens.mint(ctx, conf, installation, repository); err == nil {
 		_ = bumpRevision(app)
+	}
+}
+
+// runGitHubTokenWarmer keeps one clone token per GitHub repository fresh, so a runner that
+// reconnects after the token's hour gets a usable one in its next snapshot.
+func (p *Platform) runGitHubTokenWarmer(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for {
+		p.warmGitHubTokens(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (p *Platform) warmGitHubTokens(ctx context.Context) {
+	conf, err := githubApp(p.app)
+	if err != nil {
+		return
+	}
+	services, err := p.app.FindAllRecords("services", dbx.NewExp("git_provider = 'github' AND release != ''"))
+	if err != nil {
+		return
+	}
+	seen := map[string]bool{}
+	for _, service := range services {
+		if ctx.Err() != nil {
+			return
+		}
+		installation, repository, err := githubServiceIDs(service)
+		if err != nil {
+			continue
+		}
+		key := githubTokenKey(installation, repository)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		_, _ = githubTokens.mint(callCtx, conf, installation, repository)
+		cancel()
 	}
 }

@@ -261,6 +261,8 @@ func Register(app core.App) *Platform {
 		go func() { defer close(githubDone); p.runGitHubDeployJob(ctx) }()
 		githubChecksDone := make(chan struct{})
 		go func() { defer close(githubChecksDone); p.runGitHubChecks(ctx) }()
+		githubWarmDone := make(chan struct{})
+		go func() { defer close(githubWarmDone); p.runGitHubTokenWarmer(ctx) }()
 		app.OnTerminate().BindFunc(func(te *core.TerminateEvent) error {
 			p.stopGRPC()
 			p.files.mu.Lock()
@@ -277,6 +279,7 @@ func Register(app core.App) *Platform {
 			<-domainDone
 			<-githubDone
 			<-githubChecksDone
+			<-githubWarmDone
 			<-certDone
 			return te.Next()
 		})
