@@ -63,10 +63,11 @@ type Platform struct {
 	// webhook and client IP.
 	webhookLimits *tokenBuckets
 	// GitHub App webhook failures and deliveries.
-	githubFailures  *tokenBuckets
-	githubLimits    *tokenBuckets
-	githubWake      chan struct{}
-	githubCheckWake chan string
+	githubFailures     *tokenBuckets
+	githubLimits       *tokenBuckets
+	githubWake         chan struct{}
+	githubCheckWake    chan string
+	githubCheckPending sync.Map
 	// probeLimits allows a burst of probes per service, then one every six seconds.
 	probeLimits *tokenBuckets
 	// probeClient replaces the edge client in tests.

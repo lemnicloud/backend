@@ -43,23 +43,43 @@ func (p *Platform) bindGitHubChecks() {
 		return e.Next()
 	})
 	// A service delete cascades into its deployments, so their check runs would otherwise stay
-	// in progress on GitHub forever. The branch check runs first and can still block this delete.
+	// in progress on GitHub forever. Capture the check data before the delete and cancel after
+	// it commits: GitHub is never called inside the delete transaction.
 	p.app.OnRecordDelete("services").BindFunc(func(e *core.RecordEvent) error {
-		p.cancelGitHubChecksForDeletedService(e.App, e.Record)
+		if pending, ok := githubChecksForDeletion(e.App, e.Record); ok {
+			p.githubCheckPending.Store(e.Record.Id, pending)
+		}
+		return e.Next()
+	})
+	p.app.OnRecordAfterDeleteSuccess("services").BindFunc(func(e *core.RecordEvent) error {
+		if pending, ok := p.githubCheckPending.LoadAndDelete(e.Record.Id); ok {
+			p.cancelGitHubChecks(e.App, pending.(githubCheckCancellation))
+		}
+		return e.Next()
+	})
+	p.app.OnRecordAfterDeleteError("services").BindFunc(func(e *core.RecordErrorEvent) error {
+		p.githubCheckPending.Delete(e.Record.Id)
 		return e.Next()
 	})
 }
 
-// cancelGitHubChecksForDeletedService completes a service's in-progress check runs before the
-// service and its deployments are deleted. It is best-effort: a GitHub failure only delays the
-// check, never the delete.
-func (p *Platform) cancelGitHubChecksForDeletedService(app core.App, service *core.Record) {
+type githubCheckCancellation struct {
+	serviceID    string
+	serviceName  string
+	repo         string
+	installation int64
+	repository   int64
+	runs         []int64
+}
+
+// githubChecksForDeletion collects the in-progress check runs of a service about to be deleted.
+func githubChecksForDeletion(app core.App, service *core.Record) (githubCheckCancellation, bool) {
 	if service.GetString("git_provider") != "github" || service.GetString("git_repo") == "" {
-		return
+		return githubCheckCancellation{}, false
 	}
 	deployments, err := app.FindAllRecords("deployments", dbx.NewExp("service = {:s} AND github_check_run_id != ''", dbx.Params{"s": service.Id}))
 	if err != nil {
-		return
+		return githubCheckCancellation{}, false
 	}
 	var runs []int64
 	for _, deployment := range deployments {
@@ -72,12 +92,21 @@ func (p *Platform) cancelGitHubChecksForDeletedService(app core.App, service *co
 		}
 	}
 	if len(runs) == 0 {
-		return
+		return githubCheckCancellation{}, false
 	}
 	installation, repository, err := githubServiceIDs(service)
 	if err != nil {
-		return
+		return githubCheckCancellation{}, false
 	}
+	return githubCheckCancellation{
+		serviceID: service.Id, serviceName: service.GetString("name"), repo: service.GetString("git_repo"),
+		installation: installation, repository: repository, runs: runs,
+	}, true
+}
+
+// cancelGitHubChecks completes the checks of a deleted service. It is best-effort: a GitHub
+// failure only leaves the check as it was, never blocks the delete.
+func (p *Platform) cancelGitHubChecks(app core.App, pending githubCheckCancellation) {
 	conf, err := githubApp(app)
 	if err != nil {
 		return
@@ -88,24 +117,24 @@ func (p *Platform) cancelGitHubChecksForDeletedService(app core.App, service *co
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	token, err := client.MintInstallationToken(ctx, installation, repository, map[string]string{"checks": "write"})
+	token, err := client.MintInstallationToken(ctx, pending.installation, pending.repository, map[string]string{"checks": "write"})
 	if err != nil {
-		app.Logger().Warn("minting a GitHub check token for a deleted service", "service", service.Id, "error", err)
+		app.Logger().Warn("minting a GitHub check token for a deleted service", "service", pending.serviceID, "error", err)
 		return
 	}
 	output := github.CheckOutput{
 		Title:   "Service deleted",
-		Summary: fmt.Sprintf("The `%s` service was deleted, so this deploy was cancelled.", service.GetString("name")),
+		Summary: fmt.Sprintf("The `%s` service was deleted, so this deploy was cancelled.", pending.serviceName),
 	}
-	for _, runID := range runs {
+	for _, runID := range pending.runs {
 		update := github.CheckRunUpdate{
 			Status:      "completed",
 			Conclusion:  "cancelled",
 			CompletedAt: time.Now().UTC().Format(time.RFC3339),
 			Output:      output,
 		}
-		if err := github.UpdateCheckRun(ctx, token.Value, service.GetString("git_repo"), runID, update); err != nil {
-			app.Logger().Warn("cancelling a GitHub check for a deleted service", "service", service.Id, "run", runID, "error", err)
+		if err := github.UpdateCheckRun(ctx, token.Value, pending.repo, runID, update); err != nil {
+			app.Logger().Warn("cancelling a GitHub check for a deleted service", "service", pending.serviceID, "run", runID, "error", err)
 		}
 	}
 }
