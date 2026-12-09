@@ -44,6 +44,33 @@ func OAuthConfig(id, secret, redirect string) oauth2.Config {
 	return oauth2.Config{ClientID: id, ClientSecret: secret, RedirectURL: redirect, Scopes: []string{"https://www.googleapis.com/auth/drive.file"}, Endpoint: oauth2.Endpoint{AuthURL: "https://accounts.google.com/o/oauth2/v2/auth", TokenURL: "https://oauth2.googleapis.com/token"}}
 }
 
+// UserPhoto is the connected account's profile picture, or "" when it has none.
+// The Drive about endpoint is available to the same drive.file scope as the exports.
+func (c *Client) UserPhoto(ctx context.Context) (string, error) {
+	res, err := c.request(ctx, "GET", c.api+"/about?fields=user(photoLink)", nil)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return "", ErrUnavailable
+	}
+	var about struct {
+		User struct {
+			PhotoLink string `json:"photoLink"`
+		} `json:"user"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&about); err != nil {
+		return "", ErrUnavailable
+	}
+	photo := about.User.PhotoLink
+	u, err := url.Parse(photo)
+	if err != nil || u.Scheme != "https" || u.Host == "" || len(photo) > 512 {
+		return "", nil
+	}
+	return photo, nil
+}
+
 type File struct {
 	ID         string            `json:"id"`
 	Size       json.Number       `json:"size"`

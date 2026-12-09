@@ -58,6 +58,13 @@ func TestGoogleDriveConnectionOAuthIsolationSealingAndActivity(t *testing.T) {
 			io.WriteString(w, `{"id":"backup-folder"}`)
 			return
 		}
+		if r.URL.Path == "/drive/v3/about" {
+			if r.Header.Get("Authorization") != "Bearer access-canary" {
+				t.Error("missing profile authorization")
+			}
+			io.WriteString(w, `{"user":{"photoLink":"https://lh3.googleusercontent.com/avatar"}}`)
+			return
+		}
 		t.Errorf("unexpected provider path %s", r.URL.Path)
 	}))
 	defer server.Close()
@@ -110,10 +117,24 @@ func TestGoogleDriveConnectionOAuthIsolationSealingAndActivity(t *testing.T) {
 	if plain, err := sealedValue(f.app, connection, "token"); err != nil || plain != "refresh-canary" {
 		t.Fatalf("token could not be opened: %v", err)
 	}
+	if connection.GetString("avatar_url") != "https://lh3.googleusercontent.com/avatar" || !strings.Contains(string(raw), "lh3.googleusercontent.com/avatar") {
+		t.Fatal("profile picture is missing from the connection")
+	}
 	activityCall(t, f.app, token, "POST", "/api/backup-connections/google-drive/complete", body, 400)
 	raw = activityCall(t, f.app, token, "GET", "/api/namespaces/"+f.ns.Id+"/backup-connections", "", 200)
 	if strings.Contains(string(raw), "canary") || strings.Contains(string(raw), "sealed") {
 		t.Fatal("connection list leaked credentials")
+	}
+	if !strings.Contains(string(raw), "lh3.googleusercontent.com/avatar") {
+		t.Fatal("profile picture is missing from the connection list")
+	}
+	connection.Set("avatar_url", "")
+	if err := f.app.Save(connection); err != nil {
+		t.Fatal(err)
+	}
+	raw = activityCall(t, f.app, token, "GET", "/api/namespaces/"+f.ns.Id+"/backup-connections", "", 200)
+	if !strings.Contains(string(raw), "lh3.googleusercontent.com/avatar") {
+		t.Fatal("profile picture was not backfilled")
 	}
 	activityCall(t, f.app, bobToken, "GET", "/api/namespaces/"+f.ns.Id+"/backup-connections", "", 404)
 	activityCall(t, f.app, bobToken, "DELETE", "/api/namespaces/"+f.ns.Id+"/backup-connections/"+connection.Id, "", 404)

@@ -84,7 +84,7 @@ func (p *Platform) bindBackupConnections(se *core.ServeEvent) {
 	r.DELETE("/api/namespaces/{id}/backup-connections/{connection}", requireApproved(p.deleteBackupConnection), deleteAccess(namespacePath("id")))
 }
 func backupConnectionView(r *core.Record) map[string]any {
-	return map[string]any{"id": r.Id, "name": r.GetString("name"), "provider": r.GetString("provider"), "folder_id": r.GetString("folder_id")}
+	return map[string]any{"id": r.Id, "name": r.GetString("name"), "provider": r.GetString("provider"), "folder_id": r.GetString("folder_id"), "avatar_url": r.GetString("avatar_url")}
 }
 func (p *Platform) listBackupConnections(e *core.RequestEvent) error {
 	ns, err := secretNamespace(e, "readers")
@@ -97,10 +97,38 @@ func (p *Platform) listBackupConnections(e *core.RequestEvent) error {
 	}
 	out := []map[string]any{}
 	for _, r := range rows {
+		p.backfillBackupAvatar(e.Request.Context(), e.App, r)
 		out = append(out, backupConnectionView(r))
 	}
 	_, configErr := googleBackupOAuth(e.App)
 	return e.JSON(200, map[string]any{"items": out, "google_drive_available": configErr == nil})
+}
+
+// backfillBackupAvatar fills the picture for a connection made before the avatar field
+// existed. The drive.file scope already allows the about endpoint; a failure leaves the
+// Drive mark in place and is retried on the next list.
+func (p *Platform) backfillBackupAvatar(ctx context.Context, app core.App, r *core.Record) {
+	if r.GetString("provider") != "google_drive" || r.GetString("avatar_url") != "" {
+		return
+	}
+	conf, err := googleBackupOAuth(app)
+	if err != nil {
+		return
+	}
+	refresh, err := sealedValue(app, r, "token")
+	if err != nil || refresh == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	photo, err := googledrive.New(ctx, api.GoogleDriveDestination{ClientID: conf.ClientID, ClientSecret: conf.ClientSecret, RefreshToken: refresh}).UserPhoto(ctx)
+	if err != nil || photo == "" {
+		return
+	}
+	r.Set("avatar_url", photo)
+	if err := app.SaveNoValidate(r); err != nil {
+		app.Logger().Warn("saving a Google Drive profile picture", "connection", r.Id, "error", err)
+	}
 }
 func (p *Platform) startGoogleBackupConnection(e *core.RequestEvent) error {
 	ns, err := secretNamespace(e, "writers")
@@ -189,9 +217,16 @@ func (p *Platform) completeGoogleBackupConnection(e *core.RequestEvent) (result 
 		return e.BadRequestError("Google Drive authorization failed. Connect again and grant offline access.", nil)
 	}
 	destination := api.GoogleDriveDestination{ClientID: conf.ClientID, ClientSecret: conf.ClientSecret, RefreshToken: token.RefreshToken}
-	folder, err := googledrive.New(ctx, destination).CreateFolder(ctx, "angelbase exports")
+	drive := googledrive.New(ctx, destination)
+	folder, err := drive.CreateFolder(ctx, "angelbase exports")
 	if err != nil {
 		return e.BadRequestError("The backup folder could not be created in Google Drive. Try connecting again.", nil)
+	}
+	avatar := ""
+	if photo, photoErr := drive.UserPhoto(ctx); photoErr == nil {
+		avatar = photo
+	} else {
+		e.App.Logger().Warn("reading a Google Drive profile picture", "error", photoErr)
 	}
 	var saved *core.Record
 	err = e.App.RunInTransaction(func(tx core.App) error {
@@ -208,6 +243,7 @@ func (p *Platform) completeGoogleBackupConnection(e *core.RequestEvent) (result 
 		saved.Set("name", pending.name)
 		saved.Set("provider", "google_drive")
 		saved.Set("folder_id", folder)
+		saved.Set("avatar_url", avatar)
 		saved.Set("token", token.RefreshToken)
 		if err = tx.Save(saved); err != nil {
 			return err
