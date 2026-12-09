@@ -262,6 +262,17 @@ func TestBranchRules(t *testing.T) {
 	parent.Set("repo_url", "https://git.example.com/other.git")
 	mustFail("parent repo", parent, sameRepositoryMessage)
 
+	switchRes := jsonRequest(t, f.base, "PATCH", "/api/collections/services/records/"+f.parent.Id, f.token,
+		`{"git_provider":"github","git_installation":"99","git_repo_id":"456","ref":""}`)
+	if switchRes.status != 400 || !strings.Contains(string(switchRes.body), "branches") {
+		t.Fatalf("parent source switch: %d %s", switchRes.status, switchRes.body)
+	}
+	switchRes = jsonRequest(t, f.base, "PATCH", "/api/collections/services/records/"+b.Id, f.token,
+		`{"git_provider":"github","git_installation":"99","git_repo_id":"456","ref":""}`)
+	if switchRes.status != 400 || !strings.Contains(string(switchRes.body), "branch") {
+		t.Fatalf("branch source switch: %d %s", switchRes.status, switchRes.body)
+	}
+
 	branch = reload(b)
 	branch.Set("ref", "master")
 	mustFail("branch ref taken by the parent", branch, "already deployed by hello.")

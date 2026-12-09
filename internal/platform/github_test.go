@@ -302,6 +302,45 @@ func TestGitHubServiceCreateUsesConnectionAndCachesToken(t *testing.T) {
 	if token, ok := githubTokens.cachedClone(99, 456); !ok || token != "ghs_clone" {
 		t.Fatalf("cached clone token = %q, %v", token, ok)
 	}
+
+	// A standalone service can switch from GitHub to Git and back. Each switch resets the
+	// checkout and build cache, and the next deploy uses the new source.
+	f.p.probeRepo = func(context.Context, string, api.GitProbe) (api.GitProbeResult, error) {
+		return api.GitProbeResult{OK: true}, nil
+	}
+	token := userToken(t, f.app, "erin")
+	activityCall(t, f.app, token, "PATCH", "/api/collections/services/records/"+service.Id,
+		`{"git_provider":"git","git_installation":"","git_repo_id":"","repo_url":"https://git.example.com/new.git","git_secret":"","ref":"main"}`, 200)
+	service, _ = f.app.FindRecordById("services", service.Id)
+	if service.GetString("git_provider") != "git" || service.GetString("git_repo") != "" || service.GetString("git_installation") != "" ||
+		service.GetString("git_repo_id") != "" || service.GetBool("auto_deploy") || service.GetInt("git_generation") != 1 || service.GetInt("build_cache_generation") != 1 {
+		t.Fatalf("Git switch = %+v", service.PublicExport())
+	}
+	if repoURL, _ := sealedValue(f.app, service, "repo_url"); repoURL != "https://git.example.com/new.git" {
+		t.Fatalf("Git repo_url = %q", repoURL)
+	}
+
+	activityCall(t, f.app, token, "PATCH", "/api/collections/services/records/"+service.Id,
+		`{"git_provider":"github","git_installation":"99","git_repo_id":"456","ref":""}`, 200)
+	service, _ = f.app.FindRecordById("services", service.Id)
+	if service.GetString("git_provider") != "github" || service.GetString("git_repo") != "acme-org/web" ||
+		!service.GetBool("auto_deploy") || service.GetInt("git_generation") != 2 || service.GetInt("build_cache_generation") != 2 {
+		t.Fatalf("GitHub switch = %+v", service.PublicExport())
+	}
+	if repoURL, _ := sealedValue(f.app, service, "repo_url"); repoURL != "https://github.com/acme-org/web.git" {
+		t.Fatalf("GitHub repo_url = %q", repoURL)
+	}
+
+	// An in-progress deploy blocks a source switch.
+	release := mustCreate(t, f.app, "releases", map[string]any{
+		"service": service.Id, "namespace": f.ns.Id, "version": 1, "status": "building",
+		"runner": f.runner.Id, "reason": "deploy",
+	})
+	mustCreate(t, f.app, "deployments", map[string]any{
+		"service": service.Id, "namespace": f.ns.Id, "release": release.Id, "kind": "deploy", "status": "building",
+	})
+	activityCall(t, f.app, token, "PATCH", "/api/collections/services/records/"+service.Id,
+		`{"git_provider":"git","repo_url":"https://git.example.com/new.git","ref":"main"}`, 400)
 }
 
 func TestGitHubPushWebhookDeploysPinnedCommit(t *testing.T) {

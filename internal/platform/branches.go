@@ -224,14 +224,66 @@ func watchRefs(family []*core.Record) []string {
 	return refs
 }
 
+// sourceIdentityChanged reports whether the repository itself, rather than its ref or
+// credentials, changes. GitHub identifies a repository by installation and ID; Git by URL.
+func sourceIdentityChanged(app core.App, r, orig *core.Record) (bool, error) {
+	if gitProviderOf(r) != gitProviderOf(orig) {
+		return true, nil
+	}
+	if gitProviderOf(r) == "github" {
+		return r.GetString("git_installation") != orig.GetString("git_installation") ||
+			r.GetString("git_repo_id") != orig.GetString("git_repo_id"), nil
+	}
+	current, err := sealedValue(app, r, "repo_url")
+	if err != nil {
+		return false, err
+	}
+	previous, err := sealedValue(app, orig, "repo_url")
+	if err != nil {
+		return false, err
+	}
+	return current != previous, nil
+}
+
 // checkServiceSource checks the repository when a Git service is created, or its repository,
 // ref or Git secret changes. Anything the record's own validation refuses is left to it.
 func (p *Platform) checkServiceSource(ctx context.Context, app core.App, r, orig *core.Record) error {
 	if rt, err := app.FindRecordById("runtimes", r.GetString("runtime")); err == nil && rt.GetBool("application") {
 		return nil
 	}
-	if orig != nil && gitProviderOf(r) != gitProviderOf(orig) {
-		return apis.NewBadRequestError("A service's repository source can't be switched between GitHub and Git. Create a new service.", nil)
+	if orig != nil {
+		changed, err := sourceIdentityChanged(app, r, orig)
+		if err != nil {
+			return err
+		}
+		if changed {
+			if r.GetString("parent") != "" {
+				return apis.NewBadRequestError("A branch keeps its parent's repository source.", nil)
+			}
+			branches, err := app.CountRecords("services", dbx.HashExp{"parent": r.Id})
+			if err != nil {
+				return err
+			}
+			if branches > 0 {
+				return apis.NewBadRequestError("Delete this service's branches before changing its repository source.", nil)
+			}
+			active, err := app.CountRecords("deployments", dbx.HashExp{"service": r.Id, "status": []any{"pending", "checking_out", "building", "rolling_out"}})
+			if err != nil {
+				return err
+			}
+			if active > 0 {
+				return apis.NewBadRequestError("Wait for the current deploy to finish before changing the repository source.", nil)
+			}
+			// A new source means a fresh checkout and build cache. Runners see the generation
+			// bump and fetch the new repository instead of reusing the old store.
+			r.Set("git_generation", r.GetInt("git_generation")+1)
+			r.Set("build_cache_generation", r.GetInt("build_cache_generation")+1)
+			r.Set("git_reset_error", "")
+			r.Set("ref_missing_since", "")
+			if gitProviderOf(r) == "github" && gitProviderOf(orig) != "github" {
+				r.Set("auto_deploy", true)
+			}
+		}
 	}
 	if gitProviderOf(r) == "github" {
 		return p.checkGitHubSource(ctx, app, r, orig)
