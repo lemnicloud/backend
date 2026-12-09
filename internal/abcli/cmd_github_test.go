@@ -170,6 +170,15 @@ func TestServiceCreateGitHubBody(t *testing.T) {
 	}
 }
 
+func TestServiceCreateGitHubAutoDeployDefault(t *testing.T) {
+	var created map[string]any
+	client := newGitHubTestClient(t, serviceCreateTestHandler(t, &created))
+	runJSON(t, client, LevelWrite, "service", "create", "web", "--runtime", "node-24", "--tier", "x1", "--github-repo", "acme/web")
+	if _, ok := created["auto_deploy"]; ok {
+		t.Fatalf("omitted --auto-deploy should keep the backend default: %+v", created)
+	}
+}
+
 func TestServiceCreateGitHubConflicts(t *testing.T) {
 	var created map[string]any
 	client := newGitHubTestClient(t, serviceCreateTestHandler(t, &created))
