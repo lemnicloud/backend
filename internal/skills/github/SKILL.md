@@ -88,7 +88,9 @@ Ask before switching. The new source resets the checkout and build cache and
 applies on the next deploy; running cells keep the current release until then.
 If the service is a branch, has branches, or has an active deploy, the backend
 refuses the switch. Report that instead of retrying; delete the branches or wait
-for the deploy first.
+for the deploy first. If the current `ref` doesn't exist in the new repository,
+pass a branch or tag from `github refs`, or pass `--ref ""` to follow the new
+repository's default branch.
 
 A GitHub service needs no `--git-secret`. Switching to Git with a private
 repository needs one; see `service-create`.
