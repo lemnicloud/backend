@@ -70,7 +70,7 @@ func (p *Platform) listGitHubRepositories(e *core.RequestEvent) error {
 				view = &githubInstallationView{
 					ID: strconv.FormatInt(installation.ID, 10), AccountLogin: installation.Account.Login,
 					AccountType: installation.Account.Type, AvatarURL: installation.Account.AvatarURL,
-					seen: map[int64]bool{},
+					Repositories: []githubRepositoryView{}, seen: map[int64]bool{},
 				}
 				installations[installation.ID] = view
 			}
