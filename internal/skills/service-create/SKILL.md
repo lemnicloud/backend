@@ -6,8 +6,8 @@ description: Use when creating a service or changing its runtime, tier, Git or G
 # Create or change a service
 
 Run reads with `run_abcli_read_command` and changes with
-`run_abcli_write_command`. Pass one string per argument, and add
-`--namespace <slug>` when the key reaches several namespaces. Look up a new
+`run_abcli_write_command`. Pass one string per argument, and put
+`--namespace <slug>` at the start of the command when the key reaches several namespaces. Look up a new
 command with `discover_abcli_commands`.
 
 To change an existing service, run `service show <service>`, then skip to
@@ -123,14 +123,14 @@ and lists what to pass. Variables marked `immutable` lock on first save, so
 pass them at create.
 
 ```json
-["service", "create", "hello", "--runtime", "node-24", "--tier", "x1", "--repo", "https://github.com/acme/hello.git", "--ref", "main", "--build", "npm install", "--env", "API_TOKEN=...", "--secret", "API_TOKEN"]
+["--namespace", "<slug>", "service", "create", "hello", "--runtime", "node-24", "--tier", "x1", "--repo", "https://github.com/acme/hello.git", "--ref", "main", "--build", "npm install", "--env", "API_TOKEN=...", "--secret", "API_TOKEN"]
 ```
 
 For a GitHub repository, use the same shape with `--github-repo` instead of
 `--repo` and no `--git-secret`:
 
 ```json
-["service", "create", "web", "--runtime", "node-24", "--tier", "x1", "--github-repo", "acme/web", "--root-dir", "apps/web"]
+["--namespace", "<slug>", "service", "create", "web", "--runtime", "node-24", "--tier", "x1", "--github-repo", "acme/web", "--root-dir", "apps/web"]
 ```
 
 - `--type` defaults to `web`, a public HTTP service. A service with no port
@@ -175,7 +175,7 @@ downtime.
 `--secret <KEY>` and build-only variables with `--build <KEY>`.
 
 ```json
-["env", "set", "<service>", "NODE_ENV=production", "API_TOKEN=...", "--secret", "API_TOKEN"]
+["--namespace", "<slug>", "env", "set", "<service>", "NODE_ENV=production", "API_TOKEN=...", "--secret", "API_TOKEN"]
 ```
 
 `env unset <service> <KEY>` removes one. A change to a running service

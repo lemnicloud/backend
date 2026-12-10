@@ -13,14 +13,14 @@ Run reads with `run_abcli_read_command` and changes with
 `run_abcli_write_command`. `github repositories` and `github refs` are
 read-only but need the write tool because their routes require Read + Write
 access; `github connections` uses the read tool. Pass one string per argument,
-and add `--namespace <slug>` when the key reaches several namespaces. Loading
+and put `--namespace <slug>` at the start of the command when the key reaches several namespaces. Loading
 this skill does not replace the `service-create` skill: load that too for
 runtime, tier, region, volume, variable and deploy choices.
 
 ## 1. Check the connection
 
 ```json
-["github", "connections"]
+["--namespace", "<slug>", "github", "connections"]
 ```
 
 If `available` is false, GitHub isn't configured on this platform. Stop and tell
@@ -34,7 +34,7 @@ GitHub, and never put credentials in a repository URL.
 ## 2. Choose the repository and ref
 
 ```json
-["github", "repositories"]
+["--namespace", "<slug>", "github", "repositories"]
 ```
 
 Pick a repository by `full_name`. It lists repositories across the namespace's
@@ -45,7 +45,7 @@ When the user names a branch or tag, or the repository may have several
 choices, list its refs:
 
 ```json
-["github", "refs", "acme/web"]
+["--namespace", "<slug>", "github", "refs", "acme/web"]
 ```
 
 The result includes `default_branch`, `branches` and `tags`. Omit `--ref` to
@@ -64,7 +64,7 @@ Use `service create` and the `service-create` skill for every non-GitHub
 choice:
 
 ```json
-["service", "create", "web", "--runtime", "node-24", "--tier", "x1", "--github-repo", "acme/web"]
+["--namespace", "<slug>", "service", "create", "web", "--runtime", "node-24", "--tier", "x1", "--github-repo", "acme/web"]
 ```
 
 Add `--root-dir` for a monorepo, such as `--root-dir apps/web`. Add `--ref` when
@@ -102,7 +102,7 @@ the pushed commit and creates a GitHub check run without a manual
 `service deploy`. To turn that off:
 
 ```json
-["service", "update", "<service>", "--auto-deploy=false"]
+["--namespace", "<slug>", "service", "update", "<service>", "--auto-deploy=false"]
 ```
 
 `--auto-deploy` is only for GitHub services. A GitHub **Re-run** starts a

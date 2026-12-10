@@ -9,8 +9,8 @@ These are the Actions the console shows on a service. Ready-made applications
 often need them after the first deploy before they are usable. Run
 `action run` with `run_abcli_write_command`; it needs a Read + Write key. Run
 the other commands here with `run_abcli_read_command`. Pass one string per
-argument, and add `--namespace <slug>` when the key reaches several
-namespaces.
+argument, and put `--namespace <slug>` at the start of the command when the
+key reaches several namespaces.
 
 If you just created or deployed the service, finish `service-deploy` first,
 then come back here. The exception is a runtime whose setup must run before
@@ -32,7 +32,7 @@ the exit code. Run it with `run_abcli_write_command`; through MCP it stops
 after 35 seconds. A sleeping On-demand service wakes first.
 
 ```json
-["service", "exec", "blog", "--", "wp plugin list"]
+["--namespace", "<slug>", "service", "exec", "blog", "--", "wp plugin list"]
 ```
 
 - One argument is passed to the shell as written, so pipes and `&&` work.
@@ -48,7 +48,7 @@ after 35 seconds. A sleeping On-demand service wakes first.
 ## 1. List actions
 
 ```json
-["action", "list", "<service>"]
+["--namespace", "<slug>", "action", "list", "<service>"]
 ```
 
 It shows each action, whether it can run now and why not, the setup order, and
@@ -96,7 +96,7 @@ user, also list the defaults you're keeping, so they can change them.
   choices:
 
 ```json
-["network", "services", "<network>"]
+["--namespace", "<slug>", "network", "services", "<network>"]
 ```
 
 - **`{url}` defaults**: these use the service's URL. Pass the flag only for
@@ -108,7 +108,7 @@ user, also list the defaults you're keeping, so they can change them.
 ## 4. Run and follow it
 
 ```json
-["action", "run", "blog", "site.install", "--title", "Blog", "--username", "admin", "--email", "me@example.com"]
+["--namespace", "<slug>", "action", "run", "blog", "site.install", "--title", "Blog", "--username", "admin", "--email", "me@example.com"]
 ```
 
 The run ends `succeeded`, `failed`, or `unknown`. Through MCP the command

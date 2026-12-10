@@ -20,6 +20,7 @@ func CheckSkillCommands(content string) (problems []string, mentions int) {
 		return slices.ContainsFunc(nouns, func(n noun) bool { return n.Name == word })
 	}
 	check := func(args []string) {
+		args = trimSkillGlobals(args)
 		if len(args) < 2 || !isNoun(args[0]) {
 			return
 		}
@@ -61,6 +62,25 @@ func CheckSkillCommands(content string) (problems []string, mentions int) {
 		check(args)
 	}
 	return problems, mentions
+}
+
+// trimSkillGlobals drops leading --namespace/-n and --format flags, which may
+// appear before the noun in a skill's example.
+func trimSkillGlobals(args []string) []string {
+	for len(args) > 0 {
+		switch {
+		case args[0] == "--namespace" || args[0] == "-n" || args[0] == "--format":
+			if len(args) < 2 {
+				return nil
+			}
+			args = args[2:]
+		case strings.HasPrefix(args[0], "--namespace=") || strings.HasPrefix(args[0], "-n=") || strings.HasPrefix(args[0], "--format="):
+			args = args[1:]
+		default:
+			return args
+		}
+	}
+	return args
 }
 
 // Skills name abcli commands, so a skill can't outlive a command change.
