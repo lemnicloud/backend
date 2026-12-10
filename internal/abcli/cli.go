@@ -206,6 +206,72 @@ func (x *ctx) rest(i int) []string {
 	return nil
 }
 
+// parseLeadingGlobalFlags applies the global --namespace and --format flags
+// that appear before the command's positional arguments. Cobra does not parse
+// flags for a Dynamic command, so action run receives them in its args.
+// A namespace after the service or action is not accepted here.
+func (x *ctx) parseLeadingGlobalFlags() error {
+	i := 0
+	for i < len(x.args) {
+		arg := x.args[i]
+		switch {
+		case arg == "--namespace" || arg == "-n":
+			if i+1 >= len(x.args) {
+				return usage("%s requires a value", arg)
+			}
+			x.selectNamespace(x.args[i+1])
+			i += 2
+		case strings.HasPrefix(arg, "--namespace="):
+			x.selectNamespace(strings.TrimPrefix(arg, "--namespace="))
+			i++
+		case strings.HasPrefix(arg, "-n="):
+			x.selectNamespace(strings.TrimPrefix(arg, "-n="))
+			i++
+		case arg == "--format":
+			if i+1 >= len(x.args) {
+				return usage("--format requires a value")
+			}
+			if err := x.setFormat(x.args[i+1]); err != nil {
+				return err
+			}
+			i += 2
+		case strings.HasPrefix(arg, "--format="):
+			if err := x.setFormat(strings.TrimPrefix(arg, "--format=")); err != nil {
+				return err
+			}
+			i++
+		default:
+			x.args = x.args[i:]
+			return nil
+		}
+	}
+	x.args = x.args[i:]
+	return nil
+}
+
+func (x *ctx) selectNamespace(selection string) {
+	selection = strings.TrimSpace(selection)
+	if selection == "" {
+		return
+	}
+	x.client = x.client.WithNamespace(selection)
+	if x.rootNamespace != nil {
+		*x.rootNamespace = selection
+	}
+}
+
+func (x *ctx) setFormat(value string) error {
+	if err := checkFormat(value); err != nil {
+		return err
+	}
+	x.format = value
+	if x.rootFormat != nil {
+		*x.rootFormat = value
+	}
+	x.interactive = x.interactive && value == FormatHuman
+	return nil
+}
+
 func (x *ctx) str(name string) string {
 	v, _ := x.flags.GetString(name)
 	return v

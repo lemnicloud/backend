@@ -66,6 +66,38 @@ func TestTerminalTree(t *testing.T) {
 	}
 }
 
+func TestLeadingGlobalFlags(t *testing.T) {
+	client, err := NewClient("http://127.0.0.1:1", "key", "ns0000000000001", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	format := FormatHuman
+	x := &ctx{client: client, format: FormatHuman, interactive: true, rootFormat: &format,
+		args: []string{"--namespace=lemniskett", "pg", "admin.password"}}
+	if err := x.parseLeadingGlobalFlags(); err != nil {
+		t.Fatal(err)
+	}
+	if x.client.selection != "lemniskett" || strings.Join(x.args, " ") != "pg admin.password" {
+		t.Fatalf("leading namespace: selection = %q, args = %v", x.client.selection, x.args)
+	}
+	x.args = []string{"--format", "json", "--namespace", "other", "pg", "admin.password"}
+	if err := x.parseLeadingGlobalFlags(); err != nil {
+		t.Fatal(err)
+	}
+	if x.client.selection != "other" || x.format != FormatJSON || format != FormatJSON || strings.Join(x.args, " ") != "pg admin.password" {
+		t.Fatalf("leading globals: selection = %q, format = %q, args = %v", x.client.selection, x.format, x.args)
+	}
+	// A namespace after the service does not select one.
+	x.client = client
+	x.args = []string{"pg", "admin.password", "--namespace", "middle"}
+	if err := x.parseLeadingGlobalFlags(); err != nil {
+		t.Fatal(err)
+	}
+	if x.client.selection != "" || strings.Join(x.args, " ") != "pg admin.password --namespace middle" {
+		t.Fatalf("middle namespace: selection = %q, args = %v", x.client.selection, x.args)
+	}
+}
+
 func TestHostedLevelGate(t *testing.T) {
 	client, err := NewClient("http://127.0.0.1:1", "key", "ns0000000000001", nil)
 	if err != nil {

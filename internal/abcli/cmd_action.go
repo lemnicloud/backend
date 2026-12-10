@@ -377,6 +377,9 @@ func kebab(key string) string {
 }
 
 func actionRun(x *ctx) error {
+	if err := x.parseLeadingGlobalFlags(); err != nil {
+		return err
+	}
 	var positional []string
 	for _, a := range x.args {
 		if strings.HasPrefix(a, "-") {
