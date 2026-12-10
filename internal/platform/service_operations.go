@@ -405,7 +405,16 @@ func (p *Platform) invokeServiceOperation(e *core.RequestEvent) error {
 	}
 	e.Set("service_operation_accepted", true)
 	// Inputs only live in this short-lived dispatch goroutine, never in the record.
-	go p.executeServiceOperation(t, run.Id, key, body.Values, d.Hash())
+	// Send the validated copy for submitted fields: ResolveValues converts
+	// command-line strings to their field types, while table-bound fields are
+	// resolved again by the runner from the context.
+	rpcValues := make(map[string]any, len(body.Values))
+	for k := range body.Values {
+		if v, ok := merged[k]; ok {
+			rpcValues[k] = v
+		}
+	}
+	go p.executeServiceOperation(t, run.Id, key, rpcValues, d.Hash())
 	return e.JSON(202, run)
 }
 func (p *Platform) executeServiceOperation(t *rpcTarget, id, key string, values map[string]any, digest string) {

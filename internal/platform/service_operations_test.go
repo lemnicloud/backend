@@ -46,8 +46,10 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	recvControl(t, ctx, stream, func(m *rv.BackendToRunner) bool { return m.GetSnapshot() != nil })
 	d := &api.RPCDescriptor{Protocol: 1, Operations: map[string]*api.RPCOperation{"admin.upsert": {Title: "Save administrator", PostInstall: true, Read: true, Fields: map[string]*api.RPCField{"email": {Type: "email", Label: "Email"}, "password": {Type: "password_random", PasswordCharset: "abcABC123!@", Label: "Password", Required: true}}}}}
 	d.Operations["admin.upsert"].Fields["database"] = &api.RPCField{Type: "service", Runtime: "mariadb", Label: "Database"}
+	d.Operations["admin.upsert"].Fields["quota"] = &api.RPCField{Type: "integer", Label: "Quota"}
 	d.Operations["setup.open"] = &api.RPCOperation{Type: "message", Title: "Finish setup", PostInstall: true, Link: &api.RPCOperationLink{Label: "Open setup", Path: "/setup"}, Fields: map[string]*api.RPCField{}}
 	var invokes atomic.Int32
+	var quotaOK atomic.Bool
 	var leakRead atomic.Bool
 	var descriptorFailure atomic.Value
 	descriptorFailure.Store("")
@@ -78,6 +80,9 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 				}
 			case rv.ServiceRPCMethod_SERVICE_RPC_INVOKE:
 				invokes.Add(1)
+				if n, ok := api.RPCValuesFromProto(req.Values)["quota"].(float64); ok && n == 12 {
+					quotaOK.Store(true)
+				}
 				res.Event = &rv.RPCEvent{Type: "result", Success: true, Message: "saved secret_canary and owner@example.com"}
 			}
 			_ = stream.Send(&rv.RunnerToBackend{Body: &rv.RunnerToBackend_ServiceRpcResponse{ServiceRpcResponse: res}})
@@ -161,7 +166,7 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	databaseRuntime := mustCreate(t, app, "runtimes", map[string]any{"name": "mariadb", "application": true, "private": true, "entrypoint": "true", "default_port": 3306, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{mustPool(t, app, svc)}, "enabled": true})
 	mustCreate(t, app, "services", map[string]any{"namespace": svc.GetString("namespace"), "network": network.Id, "name": "database", "repo_url": "https://git.example.com/database.git", "type": "private", "port": 3306, "runtime": databaseRuntime.Id, "entrypoint": "true", "tier": svc.GetString("tier"), "cell_count": 1, "desired_state": "stopped"})
 	endpoint := "database." + network.GetString("name") + ".internal:3306"
-	body := `{"request_key":"request-one","runtime_version":"` + v.Id + `","descriptor_hash":"` + d.Hash() + `","values":{"email":"owner@example.com","password":"secret_canary","database":"` + endpoint + `"}}`
+	body := `{"request_key":"request-one","runtime_version":"` + v.Id + `","descriptor_hash":"` + d.Hash() + `","values":{"email":"owner@example.com","password":"secret_canary","database":"` + endpoint + `","quota":"12"}}`
 	invalidEndpoint := strings.Replace(body, endpoint, `https://database.example.com:3306`, 1)
 	call(token, "POST", "/operations/admin.upsert/invoke", invalidEndpoint, 400)
 	foreignEndpoint := strings.Replace(body, endpoint, "db.example.com:3306", 1)
@@ -181,6 +186,9 @@ func TestServiceOperationsAuthorizationActivityAndDeduplication(t *testing.T) {
 	call(token, "POST", "/operations/admin.upsert/invoke", body, 202)
 	if invokes.Load() != 1 {
 		t.Fatalf("invocations %d", invokes.Load())
+	}
+	if !quotaOK.Load() {
+		t.Fatal("numeric field arrived as text at the runner")
 	}
 	events, _ = app.FindAllRecords("activity_events")
 	var accepted []*core.Record
