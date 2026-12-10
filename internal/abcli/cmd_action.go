@@ -377,6 +377,9 @@ func kebab(key string) string {
 }
 
 func actionRun(x *ctx) error {
+	if err := x.parseGlobalFlags(); err != nil {
+		return err
+	}
 	var positional []string
 	for _, a := range x.args {
 		if strings.HasPrefix(a, "-") {
@@ -589,6 +592,8 @@ func (x *ctx) printRunHelp(extra []flag, key string) error {
 		}
 	}
 	b.WriteString("\nFlags:\n")
+	b.WriteString("  --namespace, -n  Namespace slug to act in.\n")
+	b.WriteString("  --format  Output format: human, json, yaml, or toon.\n")
 	for _, f := range x.cmd.Flags {
 		fmt.Fprintf(&b, "  --%s  %s\n", f.Name, f.Help)
 	}
