@@ -76,8 +76,9 @@ type ModelRuntime struct {
 	CompiledDefault           bool   `json:"compiled_default,omitempty"`
 	TargetBinaryExample       string `json:"target_binary_example,omitempty"`
 	TargetBinaryExampleEditor string `json:"target_binary_example_editor,omitempty"`
-	// An application: its own command (shown, never editable), its default port, and
-	// whether that port is private to the service's network.
+	// An application: its own command (shown, never editable), its default port,
+	// and whether that port is private to the service's network. A runtime can
+	// declare a default port too; it is the port a new service starts on.
 	Application bool   `json:"application"`
 	Entrypoint  string `json:"entrypoint,omitempty"`
 	DefaultPort int    `json:"default_port,omitempty"`
@@ -114,8 +115,9 @@ func modelRuntime(r *core.Record) ModelRuntime {
 	if mr.Name == "" {
 		mr.Name = r.GetString("name")
 	}
+	mr.DefaultPort = r.GetInt("default_port")
 	if r.GetBool("application") {
-		mr.Application, mr.Entrypoint, mr.DefaultPort, mr.Private = true, r.GetString("entrypoint"), r.GetInt("default_port"), r.GetBool("private")
+		mr.Application, mr.Entrypoint, mr.Private = true, r.GetString("entrypoint"), r.GetBool("private")
 	}
 	if icon := r.GetString("icon"); icon != "" {
 		mr.Icon = "/api/files/" + r.BaseFilesPath() + "/" + icon

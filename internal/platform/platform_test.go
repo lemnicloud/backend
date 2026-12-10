@@ -1210,7 +1210,7 @@ func TestModels(t *testing.T) {
 			"required_envs": map[string]any{"POSTGRES_PASSWORD": map[string]any{"secret": true, "description": "Superuser password"}, "POSTGRES_USER": map[string]any{"default": "postgres", "description": "Database role"}},
 			"icon":          icon, "base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"node24"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 1})
 		// Bun needs 512 MB: only x2 qualifies in Standard, and nothing in Storage.
-		mustCreate(t, app, "runtimes", map[string]any{"name": "bun", "display_name": "Bun", "example_source_filename": "index.ts", "example_source_code": "Bun.serve({})\n", "min_memory_mb": 512,
+		mustCreate(t, app, "runtimes", map[string]any{"name": "bun", "display_name": "Bun", "example_source_filename": "index.ts", "example_source_code": "Bun.serve({})\n", "min_memory_mb": 512, "default_port": 3000,
 			"base_packages": []string{"FreeBSD-set-minimal-jail"}, "packages": []string{"bun"}, "pools": []string{std.Id}, "enabled": true, "sort_order": 3})
 		headers["Authorization"] = userToken(t, app, "erin")
 		return app
@@ -1261,6 +1261,22 @@ func TestModels(t *testing.T) {
 				}
 				if !found {
 					t.Error("Node.js runtime missing from models")
+				}
+				// A runtime can declare a default port; it is not application-only.
+				found = false
+				for _, model := range models {
+					for _, runtime := range model.Runtimes {
+						if runtime.Slug != "bun" {
+							continue
+						}
+						found = true
+						if runtime.Application || runtime.DefaultPort != 3000 {
+							t.Errorf("bun default port = %d, application = %v", runtime.DefaultPort, runtime.Application)
+						}
+					}
+				}
+				if !found {
+					t.Error("Bun runtime missing from models")
 				}
 			},
 		},
