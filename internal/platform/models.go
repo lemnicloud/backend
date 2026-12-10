@@ -82,6 +82,9 @@ type ModelRuntime struct {
 	Application bool   `json:"application"`
 	Entrypoint  string `json:"entrypoint,omitempty"`
 	DefaultPort int    `json:"default_port,omitempty"`
+	// Additional listeners and path routes a new service starts with. A
+	// listener's position in the array is its slot, starting at 1.
+	DefaultAdditionalPorts []RuntimeAdditionalPort `json:"default_additional_ports,omitempty"`
 	OnDemand    bool   `json:"ondemand"`
 	Private     bool   `json:"private"`
 	// Variables a service on this runtime must set. A secret one can't be stored in the clear.
@@ -102,6 +105,23 @@ type ModelRuntime struct {
 	Skill string `json:"skill,omitempty"`
 }
 
+// RuntimeAdditionalPort is an extra listener a new service on this runtime starts
+// with. Its position in the array is its slot, starting at 1. Routes on the same
+// entry point at that slot on the new service.
+type RuntimeAdditionalPort struct {
+	Port   int            `json:"port"`
+	Label  string         `json:"label,omitempty"`
+	Routes []RuntimeRoute `json:"routes,omitempty"`
+}
+
+// RuntimeRoute is a path a new service starts with, routed to the listener that
+// declares it. Paths use the same rules as service routes.
+type RuntimeRoute struct {
+	Path      string `json:"path"`
+	Exact     bool   `json:"exact,omitempty"`
+	StripPath bool   `json:"strip_path,omitempty"`
+}
+
 // modelRuntime is a runtime as users see it: its display name (or name), description and icon.
 func modelRuntime(r *core.Record) ModelRuntime {
 	mr := ModelRuntime{
@@ -116,6 +136,9 @@ func modelRuntime(r *core.Record) ModelRuntime {
 		mr.Name = r.GetString("name")
 	}
 	mr.DefaultPort = r.GetInt("default_port")
+	if ports, err := parseDefaultAdditionalPorts(r.GetString("default_additional_ports"), r.GetInt("default_port")); err == nil {
+		mr.DefaultAdditionalPorts = ports
+	}
 	if r.GetBool("application") {
 		mr.Application, mr.Entrypoint, mr.Private = true, r.GetString("entrypoint"), r.GetBool("private")
 	}

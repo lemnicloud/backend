@@ -45,6 +45,8 @@ const (
 	requiredEnvDefaultMax = 65536
 	// Enough for an application that needs a couple of companion services.
 	runtimeRequirementMax = 8
+	// The service editor has nine additional port slots.
+	maxRuntimeDefaultPorts = 9
 )
 
 // RuntimeRequirements is advisory metadata for the new-service form. The API does not
@@ -169,6 +171,9 @@ func validateRuntime(app core.App, r *core.Record) error {
 	requirements, err := parseRuntimeRequirements(r.GetString("requirements"))
 	if err != nil || !runtimeRequirementsValid(requirements) {
 		return validation.Errors{"requirements": validation.NewError("validation_invalid", "Must be an object with private_network and optional services. Each service names one runtime. Service requirements need a private network.")}
+	}
+	if _, err := parseDefaultAdditionalPorts(r.GetString("default_additional_ports"), r.GetInt("default_port")); err != nil {
+		return validation.Errors{"default_additional_ports": validation.NewError("validation_invalid", "Invalid additional port: "+err.Error()+".")}
 	}
 	if !requirementActive(requirements) && !fieldBlank(r, "requirements") {
 		r.Set("requirements", nil)
@@ -362,10 +367,69 @@ func runtimeRequirementsValid(req *RuntimeRequirements) bool {
 	return true
 }
 
+// parseDefaultAdditionalPorts reads the extra listeners a runtime offers to new
+// services. A listener's position in the array is its slot, starting at 1; the
+// routes nested under it point at that slot. Paths are normalized and checked
+// against the same rules as service routes.
+func parseDefaultAdditionalPorts(raw string, primary int) ([]RuntimeAdditionalPort, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var out []RuntimeAdditionalPort
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return nil, fmt.Errorf("trailing data")
+	}
+	if len(out) > maxRuntimeDefaultPorts {
+		return nil, fmt.Errorf("at most %d additional ports", maxRuntimeDefaultPorts)
+	}
+	used := map[int]bool{}
+	if primary > 0 {
+		used[primary] = true
+	}
+	routes := 0
+	seen := map[string]bool{}
+	for i := range out {
+		spec := out[i]
+		if spec.Port < 1 || spec.Port > 65535 {
+			return nil, fmt.Errorf("slot %d: the port must be between 1 and 65535", i+1)
+		}
+		if used[spec.Port] {
+			return nil, fmt.Errorf("slot %d: port %d is already used", i+1, spec.Port)
+		}
+		used[spec.Port] = true
+		if utf8.RuneCountInString(spec.Label) > 64 {
+			return nil, fmt.Errorf("slot %d: the label is too long", i+1)
+		}
+		for j := range out[i].Routes {
+			route := &out[i].Routes[j]
+			path, err := normalizeRoutePath(route.Path, route.Exact)
+			if err != nil {
+				return nil, fmt.Errorf("slot %d: %w", i+1, err)
+			}
+			route.Path = path
+			key := fmt.Sprintf("%s:%t", strings.ToLower(path), route.Exact)
+			if seen[key] {
+				return nil, fmt.Errorf("slot %d: %s already has a default route", i+1, path)
+			}
+			seen[key] = true
+			routes++
+			if routes > maxServiceRoutes {
+				return nil, fmt.Errorf("at most %d default routes", maxServiceRoutes)
+			}
+		}
+	}
+	return out, nil
+}
+
 // parseRuntimeRequirements reads a runtime's requirements. An empty field means none.
 // Unknown keys are refused, so a typo is not silently ignored.
-func parseRuntimeRequirements(raw string) (*RuntimeRequirements, error) {
-	raw = strings.TrimSpace(raw)
+func parseRuntimeRequirements(raw string) (*RuntimeRequirements, error) {	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "null" {
 		return nil, nil
 	}
