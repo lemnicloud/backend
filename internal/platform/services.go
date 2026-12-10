@@ -48,11 +48,11 @@ func (p *Platform) bindServices() {
 		if err := requireServicePortAdmin(e); err != nil {
 			return err
 		}
+		info, err := e.RequestInfo()
+		if err != nil {
+			return err
+		}
 		if e.Record.GetBool("ondemand") && e.Record.GetInt("cell_count") == 0 {
-			info, err := e.RequestInfo()
-			if err != nil {
-				return err
-			}
 			if _, explicit := info.Body["cell_count"]; explicit {
 				return validation.Errors{"cell_count": validation.NewError("validation_cells", "On-demand requires one configured cell.")}
 			}
@@ -63,7 +63,24 @@ func (p *Platform) bindServices() {
 		if err := refusePrivateTier(e); err != nil {
 			return err
 		}
-		return e.Next()
+		// A create request without additional_ports accepts the runtime's
+		// defaults. An explicit list, including [], is the caller's choice.
+		seeded := false
+		if _, supplied := info.Body["additional_ports"]; !supplied {
+			seeded = seedRuntimeDefaultPorts(e.App, e.Record)
+		}
+		app := e.App
+		return app.RunInTransaction(func(tx core.App) error {
+			e.App = tx
+			defer func() { e.App = app }()
+			if err := e.Next(); err != nil {
+				return err
+			}
+			if !seeded {
+				return nil
+			}
+			return createRuntimeDefaultRoutes(tx, e.Record)
+		})
 	})
 	p.app.OnRecordUpdateRequest("services").BindFunc(func(e *core.RecordRequestEvent) error {
 		if err := requireServicePortAdmin(e); err != nil {

@@ -60,6 +60,7 @@ user when the code doesn't make the choice obvious.
 | `ondemand` | For a public web service requested on demand, pass `--ondemand --cells 1`. Pass `--cells 1` alone to run continuously, or `--cells 0` to scale to zero |
 | `env_reference` | The runtime's documentation of its variables |
 | `models` | The tiers this runtime can use, smallest first |
+| `default_additional_ports` | Extra listeners and path routes a new service starts with. Leave out `--additional-port-*` to accept them; pass `--no-additional-ports` to start without them |
 
 ### Application runtimes
 
