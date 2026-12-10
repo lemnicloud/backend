@@ -206,67 +206,6 @@ func (x *ctx) rest(i int) []string {
 	return nil
 }
 
-// parseGlobalFlags applies --namespace and --format before a Dynamic command
-// resolves a service. Cobra does not parse flags for Dynamic commands, and
-// action run must select the namespace before it looks up the service.
-func (x *ctx) parseGlobalFlags() error {
-	var rest []string
-	for i := 0; i < len(x.args); i++ {
-		arg := x.args[i]
-		switch {
-		case arg == "--namespace" || arg == "-n":
-			if i+1 >= len(x.args) {
-				return usage("%s requires a value", arg)
-			}
-			i++
-			x.selectNamespace(x.args[i])
-		case strings.HasPrefix(arg, "--namespace="):
-			x.selectNamespace(strings.TrimPrefix(arg, "--namespace="))
-		case strings.HasPrefix(arg, "-n="):
-			x.selectNamespace(strings.TrimPrefix(arg, "-n="))
-		case arg == "--format":
-			if i+1 >= len(x.args) {
-				return usage("--format requires a value")
-			}
-			i++
-			if err := x.setFormat(x.args[i]); err != nil {
-				return err
-			}
-		case strings.HasPrefix(arg, "--format="):
-			if err := x.setFormat(strings.TrimPrefix(arg, "--format=")); err != nil {
-				return err
-			}
-		default:
-			rest = append(rest, arg)
-		}
-	}
-	x.args = rest
-	return nil
-}
-
-func (x *ctx) selectNamespace(selection string) {
-	selection = strings.TrimSpace(selection)
-	if selection == "" {
-		return
-	}
-	x.client = x.client.WithNamespace(selection)
-	if x.rootNamespace != nil {
-		*x.rootNamespace = selection
-	}
-}
-
-func (x *ctx) setFormat(value string) error {
-	if err := checkFormat(value); err != nil {
-		return err
-	}
-	x.format = value
-	if x.rootFormat != nil {
-		*x.rootFormat = value
-	}
-	x.interactive = x.interactive && value == FormatHuman
-	return nil
-}
-
 func (x *ctx) str(name string) string {
 	v, _ := x.flags.GetString(name)
 	return v

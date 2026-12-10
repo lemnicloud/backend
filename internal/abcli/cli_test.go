@@ -66,32 +66,6 @@ func TestTerminalTree(t *testing.T) {
 	}
 }
 
-func TestDynamicGlobalFlags(t *testing.T) {
-	client, err := NewClient("http://127.0.0.1:1", "key", "ns0000000000001", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	format := FormatHuman
-	x := &ctx{client: client, format: FormatHuman, interactive: true, rootFormat: &format,
-		args: []string{"--namespace", "lemniskett", "pg", "admin.password", "--format=json"}}
-	if err := x.parseGlobalFlags(); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(x.args, " ") != "pg admin.password" {
-		t.Fatalf("args = %v", x.args)
-	}
-	if x.client.selection != "lemniskett" || x.format != FormatJSON || format != FormatJSON || x.interactive {
-		t.Fatalf("selection = %q, format = %q/%q, interactive = %v", x.client.selection, x.format, format, x.interactive)
-	}
-	x.args = []string{"-n=other", "pg", "admin.password"}
-	if err := x.parseGlobalFlags(); err != nil {
-		t.Fatal(err)
-	}
-	if x.client.selection != "other" || strings.Join(x.args, " ") != "pg admin.password" {
-		t.Fatalf("short flag: selection = %q, args = %v", x.client.selection, x.args)
-	}
-}
-
 func TestHostedLevelGate(t *testing.T) {
 	client, err := NewClient("http://127.0.0.1:1", "key", "ns0000000000001", nil)
 	if err != nil {
