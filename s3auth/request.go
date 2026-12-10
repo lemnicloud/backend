@@ -249,15 +249,13 @@ func Parse(r *http.Request, domain string, control []byte) (Plan, error) {
 	}
 	return p, nil
 }
-func Anonymous(r *http.Request, p Plan, public bool) bool {
-	return public && p.Key != "" && (p.Operation == storagev1.Operation_OP_GET || p.Operation == storagev1.Operation_OP_HEAD) && func() bool {
-		for k := range r.URL.Query() {
-			if !strings.HasPrefix(k, "X-Amz-") {
-				return false
-			}
-		}
-		return true
-	}()
+
+// Anonymous allows unsigned GET and HEAD of an object in a public bucket.
+// Ordinary query parameters are ignored, as on S3; the operation chosen by
+// Parse is what decides whether an anonymous request is a read. A presigned
+// request never reaches this check because AccessKey reports it as supplied.
+func Anonymous(_ *http.Request, p Plan, public bool) bool {
+	return public && p.Key != "" && (p.Operation == storagev1.Operation_OP_GET || p.Operation == storagev1.Operation_OP_HEAD)
 }
 func ReadOnly(op storagev1.Operation) bool {
 	switch op {

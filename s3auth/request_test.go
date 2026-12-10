@@ -35,3 +35,31 @@ func TestObjectRangesAndCopySource(t *testing.T) {
 		t.Fatal("encoded copy source parsed incorrectly", err)
 	}
 }
+
+func TestAnonymousReadsIgnoreQueryParameters(t *testing.T) {
+	for _, test := range []struct {
+		name, method, rawURL string
+		public, want         bool
+	}{
+		{"path style", "GET", "http://tenant.s3.example.com/files/key?v=1", true, true},
+		{"virtual style", "HEAD", "http://files.tenant.s3.example.com/key?utm_source=x", true, true},
+		{"bucket root", "GET", "http://tenant.s3.example.com/files?v=1", true, false},
+		{"listing", "GET", "http://tenant.s3.example.com/files?list-type=2", true, false},
+		{"private", "GET", "http://tenant.s3.example.com/files/key?v=1", false, false},
+		{"write", "PUT", "http://tenant.s3.example.com/files/key?v=1", true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request, err := http.NewRequest(test.method, test.rawURL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := Parse(request, "s3.example.com", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := Anonymous(request, plan, test.public); got != test.want {
+				t.Fatalf("Anonymous() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
