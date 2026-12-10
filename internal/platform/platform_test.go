@@ -994,8 +994,14 @@ func TestEnvVars(t *testing.T) {
 			runner, _ := app.FindFirstRecordByData("runners", "name", "vm1")
 			snap, _ := snapshot(app, runner.Id)
 			for _, sc := range snap.Cells {
-				if sc.ReleaseID == rel.Id && (sc.Env["GREETING"] != "hi" || sc.Env["API_TOKEN"] != "s3cret" || sc.Env["LANG"] != "C.UTF-8") {
+				if sc.ReleaseID != rel.Id {
+					continue
+				}
+				if sc.Env["GREETING"] != "hi" || sc.Env["API_TOKEN"] != "s3cret" || sc.Env["LANG"] != "C.UTF-8" {
 					t.Errorf("cell env = %v; user vars must override the runtime's", sc.Env)
+				}
+				if sc.Env["ANGEL_CPU"] == "" || sc.Env["ANGEL_MEMORY"] == "" || sc.Env["ANGEL_TIER"] == "" {
+					t.Errorf("cell env is missing its placed resources: %v", sc.Env)
 				}
 			}
 		},

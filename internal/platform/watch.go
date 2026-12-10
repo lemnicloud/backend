@@ -287,8 +287,10 @@ func snapshotRecords(tx core.App, runnerID string) (*api.WatchResponse, error) {
 			}
 		}
 		tierEnvs := map[string]string{}
+		tierName := ""
 		if tier, err := tx.FindRecordById("tiers", cell.GetString("tier")); err == nil {
 			tierEnvs = tierRuntimeEnvs(tier, "envs", runtimeName)
+			tierName = tier.GetString("name")
 		}
 		if !c.Application {
 			c.TreeID = releaseTree(rel)
@@ -298,6 +300,23 @@ func snapshotRecords(tx core.App, runnerID string) (*api.WatchResponse, error) {
 		}
 		c.Env["ANGEL_CELL_ID"] = cell.Id
 		c.Env["ANGEL_CELL_SLOT"] = strconv.Itoa(cell.GetInt("slot"))
+		if tierName != "" {
+			c.Env["ANGEL_TIER"] = tierName
+		}
+		// The cell's frozen resource reservation, for runtimes that size their
+		// own pools. CPU is fractional; memory is in MiB.
+		var placed struct {
+			CPU      float64 `json:"cpu"`
+			MemoryMB int     `json:"memory_mb"`
+		}
+		if json.Unmarshal(c.PlacedResources, &placed) == nil {
+			if placed.CPU > 0 {
+				c.Env["ANGEL_CPU"] = strconv.FormatFloat(placed.CPU, 'f', -1, 64)
+			}
+			if placed.MemoryMB > 0 {
+				c.Env["ANGEL_MEMORY"] = strconv.Itoa(placed.MemoryMB)
+			}
+		}
 		for _, m := range cellMounts(cell) {
 			c.Volumes = append(c.Volumes, api.CellVolume{ID: m.Volume, NamespaceID: cell.GetString("namespace"), Path: m.Path})
 		}
