@@ -21,7 +21,7 @@ var serviceFlags = []flag{
 	{Name: "type", Kind: kindString, Help: "web (public), private (private network only), or worker (no port)."},
 	{Name: "tier", Kind: kindString, Help: "Tier name, such as x1. abcli tier list shows them."},
 	{Name: "region", Kind: kindString, Help: "Region the tier is in, such as sgp1. Needed only when several regions have a tier of that name. abcli region list shows them."},
-	{Name: "repo", Kind: kindString, Help: "Git repository URL to deploy from."},
+	{Name: "repo", Kind: kindString, Help: "Git repository URL to deploy from. Passing it switches a GitHub service back to Git."},
 	{Name: "ref", Kind: kindString, Help: "Git branch, tag, or commit to deploy."},
 	{Name: "root-dir", Kind: kindString, Help: "Directory in the repository to build and run from."},
 	{Name: "git-secret", Kind: kindString, Help: "Name of the secret that holds Git credentials for a private repository."},

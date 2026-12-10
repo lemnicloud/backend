@@ -132,6 +132,9 @@ func TestGoogleDriveConnectionOAuthIsolationSealingAndActivity(t *testing.T) {
 	if err := f.app.Save(connection); err != nil {
 		t.Fatal(err)
 	}
+	backupAvatarAttempts.Lock()
+	backupAvatarAttempts.at = map[string]time.Time{}
+	backupAvatarAttempts.Unlock()
 	raw = activityCall(t, f.app, token, "GET", "/api/namespaces/"+f.ns.Id+"/backup-connections", "", 200)
 	if !strings.Contains(string(raw), "lh3.googleusercontent.com/avatar") {
 		t.Fatal("profile picture was not backfilled")

@@ -21,6 +21,7 @@ import (
 	"angelcloud/backend/api"
 	"angelcloud/backend/internal/github"
 	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tests"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
@@ -511,6 +512,8 @@ func TestGitHubCheckRunLifecycle(t *testing.T) {
 		case r.URL.Path == "/repos/acme-org/web/check-runs/77" && r.Method == http.MethodPatch:
 			_ = json.NewDecoder(r.Body).Decode(&updated)
 			io.WriteString(w, `{"id":77}`)
+		case strings.HasPrefix(r.URL.Path, "/repos/acme-org/web/commits/") && strings.HasSuffix(r.URL.Path, "/check-runs") && r.Method == http.MethodGet:
+			io.WriteString(w, `{"total_count":0,"check_runs":[]}`)
 		default:
 			t.Errorf("unexpected GitHub path %s %s", r.Method, r.URL.Path)
 		}
@@ -585,5 +588,213 @@ func TestGitHubCheckRunLifecycle(t *testing.T) {
 	cancelledOutput, _ := updated["output"].(map[string]any)
 	if cancelledOutput["title"] != "Service deleted" {
 		t.Fatalf("cancel output = %+v", cancelledOutput)
+	}
+}
+
+const githubWebhookSecret = "0123456789abcdef"
+
+func githubWebhookSetup(t *testing.T, ref string) (scheduleFixture, *core.Record) {
+	t.Helper()
+	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/app/installations/99/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"token":"ghs_clone","expires_at":"`+expires+`"}`)
+		case strings.Contains(r.URL.Path, "/check-runs") && r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"id":55}`)
+		case strings.Contains(r.URL.Path, "/check-runs"):
+			io.WriteString(w, `{"id":55}`)
+		default:
+			t.Errorf("unexpected GitHub path %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(server.Close)
+	previous := github.APIBase
+	github.APIBase = server.URL
+	t.Cleanup(func() { github.APIBase = previous })
+
+	f := newScheduleFixture(t)
+	mustCreate(t, f.app, "platform_config", map[string]any{"key": githubAppKey, "scope": "global", "value": map[string]any{
+		"app_id": 12345, "slug": "angelbase", "client_id": "id", "client_secret": "secret",
+		"private_key": githubTestKey(t), "webhook_secret": githubWebhookSecret,
+		"redirect_url": "https://console.example/app/github/callback",
+	}})
+	existing, err := f.app.FindFirstRecordByData("services", "name", "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := f.app.FindFirstRecordByData("runtime_versions", "runtime", existing.GetString("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	version.Set("status", "ready")
+	if err := f.app.Save(version); err != nil {
+		t.Fatal(err)
+	}
+	svc := mustCreate(t, f.app, "services", map[string]any{
+		"namespace": f.ns.Id, "name": "web", "type": "web", "runtime": existing.GetString("runtime"),
+		"tier": existing.GetString("tier"), "entrypoint": "./bin/web", "port": 3000,
+		"git_provider": "github", "git_installation": "99", "git_repo_id": "456",
+		"git_repo": "acme-org/web", "git_default_branch": "main", "repo_url": "https://github.com/acme-org/web.git",
+		"ref": ref, "auto_deploy": true,
+	})
+	return f, svc
+}
+
+func postGitHubWebhook(t *testing.T, f scheduleFixture, event, delivery, body, signingSecret string, expected int, content ...string) {
+	t.Helper()
+	mac := hmac.New(sha256.New, []byte(signingSecret))
+	mac.Write([]byte(body))
+	scenario := &tests.ApiScenario{
+		Name: "GitHub webhook " + event, Method: "POST", URL: "/api/github/webhook", Body: strings.NewReader(body),
+		Headers: map[string]string{
+			"Content-Type": "application/json", "X-GitHub-Event": event,
+			"X-GitHub-Delivery": delivery, "X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil)),
+		},
+		ExpectedStatus:        expected,
+		ExpectedContent:       content,
+		TestAppFactory:        func(testing.TB) *tests.TestApp { return f.app },
+		DisableTestAppCleanup: true,
+	}
+	scenario.Test(t)
+}
+
+func pushBody(ref, after string) string {
+	return `{"ref":"` + ref + `","after":"` + after + `","repository":{"id":456,"full_name":"acme-org/web","default_branch":"main"},"installation":{"id":99}}`
+}
+
+func deliveryByID(t *testing.T, f scheduleFixture, delivery string) *core.Record {
+	t.Helper()
+	rows, err := f.app.FindAllRecords("github_deliveries", dbx.HashExp{"delivery_id": delivery})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("deliveries for %s: %d %v", delivery, len(rows), err)
+	}
+	return rows[0]
+}
+
+func TestGitHubWebhookBadSignatureRecordsNothing(t *testing.T) {
+	f, _ := githubWebhookSetup(t, "main")
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	postGitHubWebhook(t, f, "push", "bad-sig-1", pushBody("refs/heads/main", commit), "wrong-secret-wrong-secret", 401, "Unauthorized")
+	rows, _ := f.app.FindAllRecords("github_deliveries")
+	if len(rows) != 0 {
+		t.Fatalf("bad signature recorded %d deliveries", len(rows))
+	}
+}
+
+func TestGitHubWebhookDuplicateDeliveryIgnored(t *testing.T) {
+	f, svc := githubWebhookSetup(t, "main")
+	_ = svc
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	postGitHubWebhook(t, f, "push", "dup-1", pushBody("refs/heads/main", commit), githubWebhookSecret, 202, "services")
+	postGitHubWebhook(t, f, "push", "dup-1", pushBody("refs/heads/main", commit), githubWebhookSecret, 200, "ignored")
+	rows, _ := f.app.FindAllRecords("github_deliveries", dbx.HashExp{"delivery_id": "dup-1"})
+	if len(rows) != 1 {
+		t.Fatalf("duplicate delivery rows = %d", len(rows))
+	}
+}
+
+func TestGitHubWebhookReplayOfSupersededCommitIgnored(t *testing.T) {
+	f, svc := githubWebhookSetup(t, "main")
+	commitA := "0123456789abcdef0123456789abcdef01234567"
+	commitB := "89abcdef0123456789abcdef0123456789abcdef"
+
+	postGitHubWebhook(t, f, "push", "first-a", pushBody("refs/heads/main", commitA), githubWebhookSecret, 202, "services")
+	f.p.processGitHubDeliveries(context.Background())
+	if got := deliveryByID(t, f, "first-a"); got.GetString("outcome") != "deployed" {
+		t.Fatalf("first delivery outcome = %q (%s)", got.GetString("outcome"), got.GetString("message"))
+	}
+	postGitHubWebhook(t, f, "push", "first-b", pushBody("refs/heads/main", commitB), githubWebhookSecret, 202, "services")
+	f.p.processGitHubDeliveries(context.Background())
+	second := deliveryByID(t, f, "first-b")
+	if second.GetString("outcome") != "deployed" {
+		t.Fatalf("second delivery outcome = %q (%s)", second.GetString("outcome"), second.GetString("message"))
+	}
+	// The runner never reports back in tests, so activate B's release by hand: a replay
+	// is only a rollback once a different commit is the running one.
+	deploymentB, err := f.app.FindRecordById("deployments", second.GetString("deployment"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, _ = f.app.FindRecordById("services", svc.Id)
+	svc.Set("release", deploymentB.GetString("release"))
+	if err := f.app.SaveNoValidate(svc); err != nil {
+		t.Fatal(err)
+	}
+	currentRelease := svc.GetString("release")
+
+	// Replay the captured commit-A payload under a fresh delivery ID.
+	postGitHubWebhook(t, f, "push", "replay-a", pushBody("refs/heads/main", commitA), githubWebhookSecret, 202, "services")
+	f.p.processGitHubDeliveries(context.Background())
+	replay := deliveryByID(t, f, "replay-a")
+	if replay.GetString("outcome") != "ignored" || !strings.Contains(replay.GetString("message"), "superseded") {
+		t.Fatalf("replay outcome = %q (%s)", replay.GetString("outcome"), replay.GetString("message"))
+	}
+	svc, _ = f.app.FindRecordById("services", svc.Id)
+	if svc.GetString("release") != currentRelease {
+		t.Fatal("replay rolled the service back")
+	}
+}
+
+func TestGitHubPendingDeliveryIgnoredAfterSourceRefChange(t *testing.T) {
+	f, svc := githubWebhookSetup(t, "main")
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	postGitHubWebhook(t, f, "push", "pending-1", pushBody("refs/heads/main", commit), githubWebhookSecret, 202, "services")
+
+	svc.Set("ref", "develop")
+	if err := f.app.SaveNoValidate(svc); err != nil {
+		t.Fatal(err)
+	}
+	f.p.processGitHubDeliveries(context.Background())
+	row := deliveryByID(t, f, "pending-1")
+	if row.GetString("outcome") != "ignored" || !strings.Contains(row.GetString("message"), "source changed") {
+		t.Fatalf("outcome = %q (%s)", row.GetString("outcome"), row.GetString("message"))
+	}
+}
+
+func TestGitHubTagPushDeploys(t *testing.T) {
+	f, _ := githubWebhookSetup(t, "v1.0.0")
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	postGitHubWebhook(t, f, "push", "tag-1", pushBody("refs/tags/v1.0.0", commit), githubWebhookSecret, 202, "services")
+	f.p.processGitHubDeliveries(context.Background())
+	row := deliveryByID(t, f, "tag-1")
+	if row.GetString("outcome") != "deployed" {
+		t.Fatalf("tag delivery outcome = %q (%s)", row.GetString("outcome"), row.GetString("message"))
+	}
+}
+
+func TestGitHubAuthorizationRevokedWebhookClearsConnections(t *testing.T) {
+	f, _ := githubWebhookSetup(t, "main")
+	connection := mustCreate(t, f.app, "github_connections", map[string]any{
+		"namespace": f.ns.Id, "account_id": "777", "account_login": "octocat", "account_type": "User",
+		"access_token": "ghu_canary", "refresh_token": "ghr_canary",
+	})
+	body := `{"action":"revoked","sender":{"id":777,"login":"octocat"}}`
+	postGitHubWebhook(t, f, "github_app_authorization", "revoke-1", body, githubWebhookSecret, 200, "ok")
+	connection, _ = f.app.FindRecordById("github_connections", connection.Id)
+	if connection.GetDateTime("revoked_at").IsZero() {
+		t.Fatal("connection was not marked revoked")
+	}
+	if plain, err := sealedValue(f.app, connection, "access_token"); err != nil || plain != "" {
+		t.Fatalf("access token after revoke = %q, %v", plain, err)
+	}
+	if plain, err := sealedValue(f.app, connection, "refresh_token"); err != nil || plain != "" {
+		t.Fatalf("refresh token after revoke = %q, %v", plain, err)
+	}
+}
+
+func TestGitHubRepositoryRenameSyncsServices(t *testing.T) {
+	f, svc := githubWebhookSetup(t, "main")
+	body := `{"action":"renamed","repository":{"id":456,"full_name":"acme-org/web-renamed","default_branch":"main"},"installation":{"id":99}}`
+	postGitHubWebhook(t, f, "repository", "rename-1", body, githubWebhookSecret, 200, "ok")
+	svc, _ = f.app.FindRecordById("services", svc.Id)
+	if svc.GetString("git_repo") != "acme-org/web-renamed" {
+		t.Fatalf("git_repo = %q", svc.GetString("git_repo"))
+	}
+	if repoURL, _ := sealedValue(f.app, svc, "repo_url"); repoURL != "https://github.com/acme-org/web-renamed.git" {
+		t.Fatalf("repo_url = %q", repoURL)
 	}
 }

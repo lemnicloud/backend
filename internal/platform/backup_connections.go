@@ -104,11 +104,31 @@ func (p *Platform) listBackupConnections(e *core.RequestEvent) error {
 	return e.JSON(200, map[string]any{"items": out, "google_drive_available": configErr == nil})
 }
 
+// backupAvatarAttempts throttles list-time backfills: a connection with no photo (or a
+// failing Drive call) is retried at most hourly, not on every list request.
+var backupAvatarAttempts = struct {
+	sync.Mutex
+	at map[string]time.Time
+}{at: map[string]time.Time{}}
+
+func backupAvatarAttemptDue(id string) bool {
+	backupAvatarAttempts.Lock()
+	defer backupAvatarAttempts.Unlock()
+	if at, ok := backupAvatarAttempts.at[id]; ok && time.Since(at) < time.Hour {
+		return false
+	}
+	backupAvatarAttempts.at[id] = time.Now()
+	return true
+}
+
 // backfillBackupAvatar fills the picture for a connection made before the avatar field
 // existed. The drive.file scope already allows the about endpoint; a failure leaves the
-// Drive mark in place and is retried on the next list.
+// Drive mark in place and is retried after the throttle window.
 func (p *Platform) backfillBackupAvatar(ctx context.Context, app core.App, r *core.Record) {
 	if r.GetString("provider") != "google_drive" || r.GetString("avatar_url") != "" {
+		return
+	}
+	if !backupAvatarAttemptDue(r.Id) {
 		return
 	}
 	conf, err := googleBackupOAuth(app)

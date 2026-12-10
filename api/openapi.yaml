@@ -2655,6 +2655,10 @@ components:
         ondemand: { type: boolean, description: Enable idle sleep and wake on a request or deployment on an eligible web runtime. Requires cell_count 1. }
         desired_state: { type: string, enum: [running, stopped] }
         stay_current: { type: boolean }
+        git_provider: { type: string, enum: [git, github], description: "Repository source provider. github clones through the namespace's GitHub App connection; the backend derives the repository URL." }
+        git_installation: { type: string, description: "GitHub App installation ID for a github service, or an empty string." }
+        git_repo_id: { type: string, description: "GitHub repository ID for a github service, or an empty string." }
+        auto_deploy: { type: boolean, description: "Deploy when a commit is pushed to a GitHub repository. On by default for GitHub services; ignored for git services." }
     ServiceCreate:
       allOf:
         - $ref: '#/components/schemas/ServiceUpdate'
@@ -2763,9 +2767,15 @@ components:
             name: { type: string, description: DNS label within the namespace. }
             type: { type: string, enum: [web, private, worker] }
             url: { type: string, readOnly: true, description: "The service's public platform URL, such as https://web.team.example.com. Only web services have one; others return an empty string." }
-            repo_url: { type: string, description: Repository URL or an empty string. }
+            repo_url: { type: string, description: Repository URL or an empty string. For a github service the backend derives it from the GitHub repository. }
             git_secret: { type: string, description: Git credential record ID or an empty string. }
-            ref: { type: string, description: Configured Git ref. }
+            git_provider: { type: string, enum: [git, github], description: Repository source provider. }
+            git_installation: { type: string, description: "GitHub App installation ID for a github service, or an empty string." }
+            git_repo_id: { type: string, description: "GitHub repository ID for a github service, or an empty string." }
+            git_repo: { type: string, readOnly: true, description: "GitHub repository full name (owner/name) for a github service, maintained by the backend. Empty for git services." }
+            git_default_branch: { type: string, readOnly: true, description: "GitHub repository default branch for a github service, maintained by the backend. Empty for git services." }
+            auto_deploy: { type: boolean, description: Deploy when a commit is pushed to a GitHub repository. }
+            ref: { type: string, description: "Configured Git ref. Empty on a github service follows the repository default branch." }
             parent: { type: string, description: Parent service ID for a branch or an empty string. }
             ref_missing_since: { type: string, description: UTC timestamp or an empty string. }
             root_dir: { type: string, description: Working directory relative to the repository root. }

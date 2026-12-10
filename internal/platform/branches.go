@@ -31,13 +31,19 @@ const sameRepositoryMessage = "A service and its branches build from the same re
 func (p *Platform) bindBranches() {
 	// Setting or changing a service's source checks the repository first.
 	p.app.OnRecordCreateRequest("services").BindFunc(func(e *core.RecordRequestEvent) error {
-		if err := p.checkServiceSource(e.Request.Context(), e.App, e.Record, nil); err != nil {
+		if err := p.checkServiceSource(e.Request.Context(), e.App, e.Record, nil, false); err != nil {
 			return err
 		}
 		return e.Next()
 	})
 	p.app.OnRecordUpdateRequest("services").BindFunc(func(e *core.RecordRequestEvent) error {
-		if err := p.checkServiceSource(e.Request.Context(), e.App, e.Record, e.Record.Original()); err != nil {
+		// A switch to GitHub turns automatic deploys on unless the request said otherwise,
+		// the same supplied-field pattern runtime_updates uses for stay_current.
+		autoDeploySupplied := false
+		if info, err := e.RequestInfo(); err == nil {
+			_, autoDeploySupplied = info.Body["auto_deploy"]
+		}
+		if err := p.checkServiceSource(e.Request.Context(), e.App, e.Record, e.Record.Original(), autoDeploySupplied); err != nil {
 			return err
 		}
 		return e.Next()
@@ -131,7 +137,7 @@ func validateFamily(app core.App, r *core.Record) error {
 				parent.GetString("git_repo_id") != r.GetString("git_repo_id") {
 				return validation.Errors{"git_repo_id": validation.NewError("validation_same_repository", sameRepositoryMessage)}
 			}
-		} else if repoURL != parentRepo || r.GetString("git_secret") != parent.GetString("git_secret") {
+		} else if gitProviderOf(parent) == "github" || repoURL != parentRepo || r.GetString("git_secret") != parent.GetString("git_secret") {
 			return validation.Errors{"repo_url": validation.NewError("validation_same_repository", sameRepositoryMessage)}
 		}
 	} else if !r.IsNew() {
@@ -154,8 +160,9 @@ func validateFamily(app core.App, r *core.Record) error {
 		}
 	}
 
-	// No two services in a family deploy the same ref.
-	if repoURL == "" || (!r.IsNew() && r.GetString("ref") == r.Original().GetString("ref")) {
+	// No two services in a family deploy the same ref. The comparison is on the effective
+	// ref, so a GitHub default-branch change onto a sibling's ref is caught too.
+	if repoURL == "" || (!r.IsNew() && serviceRef(r) == serviceRef(r.Original())) {
 		return nil
 	}
 	root := cmp.Or(r.GetString("parent"), r.Id)
@@ -247,7 +254,7 @@ func sourceIdentityChanged(app core.App, r, orig *core.Record) (bool, error) {
 
 // checkServiceSource checks the repository when a Git service is created, or its repository,
 // ref or Git secret changes. Anything the record's own validation refuses is left to it.
-func (p *Platform) checkServiceSource(ctx context.Context, app core.App, r, orig *core.Record) error {
+func (p *Platform) checkServiceSource(ctx context.Context, app core.App, r, orig *core.Record, autoDeploySupplied bool) error {
 	if rt, err := app.FindRecordById("runtimes", r.GetString("runtime")); err == nil && rt.GetBool("application") {
 		return nil
 	}
@@ -280,7 +287,7 @@ func (p *Platform) checkServiceSource(ctx context.Context, app core.App, r, orig
 			r.Set("build_cache_generation", r.GetInt("build_cache_generation")+1)
 			r.Set("git_reset_error", "")
 			r.Set("ref_missing_since", "")
-			if gitProviderOf(r) == "github" && gitProviderOf(orig) != "github" {
+			if gitProviderOf(r) == "github" && gitProviderOf(orig) != "github" && !autoDeploySupplied {
 				r.Set("auto_deploy", true)
 			}
 		}

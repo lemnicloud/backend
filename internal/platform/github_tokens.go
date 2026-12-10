@@ -11,27 +11,45 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
-// githubTokenEntry is one installation access token, scoped to a repository.
+// githubTokenEntry is one installation access token, scoped to a repository and a purpose.
 type githubTokenEntry struct {
 	value   string
 	expires time.Time
 }
 
 // githubTokenCache keeps installation tokens in memory. The token never goes to a browser;
-// the runner gets it only as a release snapshot's Git password.
+// the runner gets it only as a release snapshot's Git password. Entries are keyed by
+// installation, repository and purpose (clone or checks); a per-key lock makes concurrent
+// callers for one key wait for a single mint.
 type githubTokenCache struct {
 	mu     sync.Mutex
 	tokens map[string]githubTokenEntry
+	locks  map[string]*sync.Mutex
 }
 
-var githubTokens = &githubTokenCache{tokens: map[string]githubTokenEntry{}}
+var githubTokens = &githubTokenCache{tokens: map[string]githubTokenEntry{}, locks: map[string]*sync.Mutex{}}
 
 func githubTokenKey(installation, repository int64) string {
 	return strconv.FormatInt(installation, 10) + "|" + strconv.FormatInt(repository, 10)
 }
 
-func (c *githubTokenCache) cachedClone(installation, repository int64) (string, bool) {
-	key := githubTokenKey(installation, repository)
+func githubPurposeKey(installation, repository int64, purpose string) string {
+	return githubTokenKey(installation, repository) + "|" + purpose
+}
+
+func (c *githubTokenCache) keyLock(key string) *sync.Mutex {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	lock, ok := c.locks[key]
+	if !ok {
+		lock = &sync.Mutex{}
+		c.locks[key] = lock
+	}
+	return lock
+}
+
+func (c *githubTokenCache) cached(cloneKey, purpose string) (string, bool) {
+	key := cloneKey + "|" + purpose
 	c.mu.Lock()
 	entry, ok := c.tokens[key]
 	c.mu.Unlock()
@@ -41,8 +59,29 @@ func (c *githubTokenCache) cachedClone(installation, repository int64) (string, 
 	return entry.value, true
 }
 
-func (c *githubTokenCache) mint(ctx context.Context, conf githubAppConfig, installation, repository int64) (string, error) {
-	key := githubTokenKey(installation, repository)
+func (c *githubTokenCache) cachedClone(installation, repository int64) (string, bool) {
+	return c.cached(githubTokenKey(installation, repository), "clone")
+}
+
+func (c *githubTokenCache) pruneExpired() {
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, entry := range c.tokens {
+		if !entry.expires.After(now) {
+			delete(c.tokens, key)
+		}
+	}
+}
+
+// mint returns a fresh token for one repository and purpose, minting when the cached one
+// is within five minutes of expiry. A mint failure falls back to a still-usable token.
+func (c *githubTokenCache) mint(ctx context.Context, conf githubAppConfig, installation, repository int64, purpose string, permissions map[string]string) (string, error) {
+	key := githubPurposeKey(installation, repository, purpose)
+	lock := c.keyLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+
 	c.mu.Lock()
 	entry, ok := c.tokens[key]
 	c.mu.Unlock()
@@ -53,7 +92,7 @@ func (c *githubTokenCache) mint(ctx context.Context, conf githubAppConfig, insta
 	if err != nil {
 		return "", err
 	}
-	token, err := client.MintInstallationToken(ctx, installation, repository, map[string]string{"contents": "read"})
+	token, err := client.MintInstallationToken(ctx, installation, repository, permissions)
 	if err != nil {
 		if ok && entry.expires.After(time.Now().Add(30*time.Second)) {
 			return entry.value, nil
@@ -63,7 +102,18 @@ func (c *githubTokenCache) mint(ctx context.Context, conf githubAppConfig, insta
 	c.mu.Lock()
 	c.tokens[key] = githubTokenEntry{value: token.Value, expires: token.ExpiresAt}
 	c.mu.Unlock()
+	c.pruneExpired()
 	return token.Value, nil
+}
+
+func clonePermissions() map[string]string { return map[string]string{"contents": "read"} }
+
+func (c *githubTokenCache) mintClone(ctx context.Context, conf githubAppConfig, installation, repository int64) (string, error) {
+	return c.mint(ctx, conf, installation, repository, "clone", clonePermissions())
+}
+
+func (c *githubTokenCache) mintChecks(ctx context.Context, conf githubAppConfig, installation, repository int64) (string, error) {
+	return c.mint(ctx, conf, installation, repository, "checks", map[string]string{"checks": "write"})
 }
 
 // prepareGitHubCloneToken mints before a transaction. It is safe to call for Git services.
@@ -83,7 +133,7 @@ func prepareGitHubCloneToken(ctx context.Context, app core.App, service *core.Re
 	if err != nil {
 		return err
 	}
-	_, err = githubTokens.mint(ctx, conf, installation, repository)
+	_, err = githubTokens.mintClone(ctx, conf, installation, repository)
 	return err
 }
 
@@ -95,7 +145,7 @@ func warmGitHubCloneToken(app core.App, installation, repository int64) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := githubTokens.mint(ctx, conf, installation, repository); err == nil {
+	if _, err := githubTokens.mintClone(ctx, conf, installation, repository); err == nil {
 		_ = bumpRevision(app)
 	}
 }
@@ -139,7 +189,7 @@ func (p *Platform) warmGitHubTokens(ctx context.Context) {
 		}
 		seen[key] = true
 		callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		_, _ = githubTokens.mint(callCtx, conf, installation, repository)
+		_, _ = githubTokens.mintClone(callCtx, conf, installation, repository)
 		cancel()
 	}
 }

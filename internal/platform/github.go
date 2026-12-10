@@ -83,9 +83,27 @@ type githubAuthorizations struct {
 }
 
 var (
-	githubRefreshMu    sync.Mutex
+	// Refreshes are serialized per connection, so two requests don't spend the same
+	// rotating refresh token, without one namespace's slow refresh blocking another's.
+	githubRefreshLocks sync.Map // connection ID -> *sync.Mutex
 	errGitHubReconnect = errors.New("github: reconnect required")
 )
+
+func githubConnectionLock(id string) *sync.Mutex {
+	lock, _ := githubRefreshLocks.LoadOrStore(id, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
+// revokeGitHubConnection marks a connection revoked and clears its tokens. Used when
+// GitHub rejects the refresh token, or rejects a freshly refreshed access token too.
+func revokeGitHubConnection(app core.App, connection *core.Record) {
+	connection.Set("revoked_at", types.NowDateTime())
+	connection.Set("access_token", "")
+	connection.Set("refresh_token", "")
+	if err := app.Save(connection); err != nil {
+		app.Logger().Warn("revoking a GitHub connection", "connection", connection.Id, "error", err)
+	}
+}
 
 func (p *Platform) bindGitHub(se *core.ServeEvent) {
 	r := newRoutes(se)
@@ -248,7 +266,7 @@ func (p *Platform) completeGitHubConnection(e *core.RequestEvent) (result error)
 		return err
 	}
 	needsInstall, installURL := false, ""
-	if installations, installErr := github.Installations(ctx, tokens.AccessToken); installErr == nil && len(installations) == 0 {
+	if installations, _, installErr := github.Installations(ctx, tokens.AccessToken); installErr == nil && len(installations) == 0 {
 		needsInstall = true
 		installURL = github.WebBase + "/apps/" + conf.Slug + "/installations/new?state=" + url.QueryEscape(pending.namespace)
 	}
@@ -312,7 +330,10 @@ func (p *Platform) listGitHubConnections(e *core.RequestEvent) error {
 	for _, row := range rows {
 		items = append(items, githubConnectionView(row))
 	}
-	return e.JSON(200, map[string]any{"available": available, "install_url": installURL, "items": items})
+	// Repositories and refs are writer-level reads; say so here so the console doesn't
+	// send a viewer down a path that can only 403.
+	writable := canAccess(e.App, e.Auth, ns, "writers")
+	return e.JSON(200, map[string]any{"available": available, "install_url": installURL, "write": writable, "items": items})
 }
 
 func githubConnectionView(connection *core.Record) map[string]any {
@@ -356,8 +377,9 @@ func githubUserToken(ctx context.Context, app core.App, connection *core.Record)
 	if expires.IsZero() || expires.Time().After(time.Now().Add(5*time.Minute)) {
 		return access, nil
 	}
-	githubRefreshMu.Lock()
-	defer githubRefreshMu.Unlock()
+	lock := githubConnectionLock(connection.Id)
+	lock.Lock()
+	defer lock.Unlock()
 	// Another request may have refreshed while this one waited.
 	if fresh, err := app.FindRecordById("github_connections", connection.Id); err == nil {
 		connection = fresh
@@ -375,15 +397,16 @@ func githubUserToken(ctx context.Context, app core.App, connection *core.Record)
 // githubUserTokenForce refreshes even when the token looks fresh. A 401 from GitHub is the
 // only reason to call it.
 func githubUserTokenForce(ctx context.Context, app core.App, connection *core.Record) (string, error) {
-	githubRefreshMu.Lock()
-	defer githubRefreshMu.Unlock()
+	lock := githubConnectionLock(connection.Id)
+	lock.Lock()
+	defer lock.Unlock()
 	if fresh, err := app.FindRecordById("github_connections", connection.Id); err == nil {
 		connection = fresh
 	}
 	return githubRefreshLocked(ctx, app, connection)
 }
 
-// githubRefreshLocked rotates the tokens. The caller holds githubRefreshMu.
+// githubRefreshLocked rotates the tokens. The caller holds the connection's refresh lock.
 func githubRefreshLocked(ctx context.Context, app core.App, connection *core.Record) (string, error) {
 	refresh, err := sealedValue(app, connection, "refresh_token")
 	if err != nil || refresh == "" {
@@ -396,10 +419,7 @@ func githubRefreshLocked(ctx context.Context, app core.App, connection *core.Rec
 	tokens, err := github.RefreshUserToken(ctx, conf.ClientID, conf.ClientSecret, refresh)
 	if err != nil {
 		if errors.Is(err, github.ErrBadRefreshToken) {
-			connection.Set("revoked_at", types.NowDateTime())
-			connection.Set("access_token", "")
-			connection.Set("refresh_token", "")
-			_ = app.Save(connection)
+			revokeGitHubConnection(app, connection)
 			return "", errGitHubReconnect
 		}
 		return "", err

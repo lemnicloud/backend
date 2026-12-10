@@ -122,12 +122,43 @@ func TestBranchesAndTags(t *testing.T) {
 	APIBase = server.URL
 	t.Cleanup(func() { APIBase = previous })
 
-	branches, err := Branches(context.Background(), "ghu_access", "acme/web")
-	if err != nil || strings.Join(branches, ",") != "main,dev" {
-		t.Fatalf("branches = %v, %v", branches, err)
+	branches, truncated, err := Branches(context.Background(), "ghu_access", "acme/web")
+	if err != nil || truncated || strings.Join(branches, ",") != "main,dev" {
+		t.Fatalf("branches = %v, %v, %v", branches, truncated, err)
 	}
-	tags, err := Tags(context.Background(), "ghu_access", "acme/web")
-	if err != nil || strings.Join(tags, ",") != "v1.0.0" {
-		t.Fatalf("tags = %v, %v", tags, err)
+	tags, truncated, err := Tags(context.Background(), "ghu_access", "acme/web")
+	if err != nil || truncated || strings.Join(tags, ",") != "v1.0.0" {
+		t.Fatalf("tags = %v, %v, %v", tags, truncated, err)
+	}
+}
+
+func TestBranchAndTagExists(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/web/branches/main":
+			io.WriteString(w, `{"name":"main"}`)
+		case "/repos/acme/web/git/ref/tags/v1.0.0":
+			io.WriteString(w, `{"ref":"refs/tags/v1.0.0"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"message":"Not Found"}`)
+		}
+	}))
+	defer server.Close()
+	previous := APIBase
+	APIBase = server.URL
+	t.Cleanup(func() { APIBase = previous })
+
+	if exists, err := BranchExists(context.Background(), "ghu_access", "acme/web", "main"); err != nil || !exists {
+		t.Fatalf("main exists = %v, %v", exists, err)
+	}
+	if exists, err := BranchExists(context.Background(), "ghu_access", "acme/web", "nope"); err != nil || exists {
+		t.Fatalf("nope exists = %v, %v", exists, err)
+	}
+	if exists, err := TagExists(context.Background(), "ghu_access", "acme/web", "v1.0.0"); err != nil || !exists {
+		t.Fatalf("v1.0.0 exists = %v, %v", exists, err)
+	}
+	if exists, err := TagExists(context.Background(), "ghu_access", "acme/web", "v9.9.9"); err != nil || exists {
+		t.Fatalf("v9.9.9 exists = %v, %v", exists, err)
 	}
 }

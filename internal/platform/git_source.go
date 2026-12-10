@@ -76,6 +76,13 @@ func gitCredentials(app core.App, svc *core.Record, release *api.Release) error 
 	// A branch signs in with its parent's Git secret.
 	svc = familyRoot(app, svc)
 	if svc.GetString("git_provider") == "github" {
+		// Defence in depth: the installation token is a GitHub credential and must only
+		// ever be presented to github.com, whatever URL the record carries.
+		if repoURL, err := sealedValue(app, svc, "repo_url"); err != nil || repoURL == "" {
+			return nil
+		} else if u, err := url.Parse(repoURL); err != nil || u.Host != "github.com" || u.Scheme != "https" {
+			return nil
+		}
 		installation, installErr := strconv.ParseInt(svc.GetString("git_installation"), 10, 64)
 		repository, repoErr := strconv.ParseInt(svc.GetString("git_repo_id"), 10, 64)
 		if installErr != nil || repoErr != nil {

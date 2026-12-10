@@ -5,6 +5,7 @@ import (
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tests"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
 func TestGitHubMigration(t *testing.T) {
@@ -55,5 +56,63 @@ func TestGitHubMigration(t *testing.T) {
 	}
 	if field, ok := connections.Fields.GetByName("account_id").(*core.TextField); !ok || !field.Required {
 		t.Error("github_connections.account_id isn't required")
+	}
+}
+
+// The namespace-ownership migration dedupes rows that the old (namespace, user) unique
+// index allowed: several members could connect the same account to one namespace.
+func TestGitHubConnectionDedupe(t *testing.T) {
+	app, err := tests.NewTestApp(testDataDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Cleanup)
+
+	namespaceCol, err := app.FindCollectionByNameOrId("namespaces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := core.NewRecord(namespaceCol)
+	ns.Set("slug", "acme")
+	ns.Set("kind", "shared")
+	if err := app.SaveNoValidate(ns); err != nil {
+		t.Fatal(err)
+	}
+
+	connections, err := app.FindCollectionByNameOrId("github_connections")
+	if err != nil {
+		t.Fatal(err)
+	}
+	connections.RemoveIndex("idx_github_connections_namespace_account")
+	if err := app.Save(connections); err != nil {
+		t.Fatal(err)
+	}
+
+	mk := func(account string, revoked bool) *core.Record {
+		row := core.NewRecord(connections)
+		row.Set("namespace", ns.Id)
+		row.Set("account_id", account)
+		row.Set("account_login", "octocat")
+		if revoked {
+			row.Set("revoked_at", types.NowDateTime())
+		}
+		if err := app.SaveNoValidate(row); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	live := mk("111", false)
+	mk("111", true) // same account, revoked: the live row must win
+	mk("", false)   // no account ID: unusable, must be deleted
+
+	if err := dedupeGitHubConnections(app); err != nil {
+		t.Fatal(err)
+	}
+	keep, err := app.FindAllRecords("github_connections")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keep) != 1 || keep[0].Id != live.Id {
+		t.Fatalf("kept %d rows, want only the live one", len(keep))
 	}
 }

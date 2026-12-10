@@ -35,9 +35,11 @@ type Installation struct {
 	HTMLURL             string  `json:"html_url"`
 }
 
-// Installations lists the installations a user token can see, up to 1,000.
-func Installations(ctx context.Context, token string) ([]Installation, error) {
+// Installations lists the installations a user token can see, up to 1,000. The bool
+// reports whether GitHub holds more than the cap returned.
+func Installations(ctx context.Context, token string) ([]Installation, bool, error) {
 	var out []Installation
+	truncated := false
 	for page := 1; page <= 10; page++ {
 		var res struct {
 			TotalCount    int            `json:"total_count"`
@@ -45,14 +47,17 @@ func Installations(ctx context.Context, token string) ([]Installation, error) {
 		}
 		target := APIBase + "/user/installations?per_page=100&page=" + strconv.Itoa(page)
 		if err := doJSON(ctx, http.MethodGet, target, token, nil, &res); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		out = append(out, res.Installations...)
 		if len(res.Installations) < 100 || len(out) >= res.TotalCount {
 			break
 		}
+		if page == 10 {
+			truncated = len(out) < res.TotalCount
+		}
 	}
-	return out, nil
+	return out, truncated, nil
 }
 
 // Repository is the part of a GitHub repository this platform uses.
@@ -64,9 +69,10 @@ type Repository struct {
 }
 
 // InstallationRepositories lists the repositories a user can read in one installation, up
-// to 1,000.
-func InstallationRepositories(ctx context.Context, token string, installationID int64) ([]Repository, error) {
+// to 1,000. The bool reports whether the installation holds more than the cap returned.
+func InstallationRepositories(ctx context.Context, token string, installationID int64) ([]Repository, bool, error) {
 	var out []Repository
+	truncated := false
 	for page := 1; page <= 10; page++ {
 		var res struct {
 			TotalCount   int          `json:"total_count"`
@@ -74,14 +80,17 @@ func InstallationRepositories(ctx context.Context, token string, installationID 
 		}
 		target := APIBase + "/user/installations/" + strconv.FormatInt(installationID, 10) + "/repositories?per_page=100&page=" + strconv.Itoa(page)
 		if err := doJSON(ctx, http.MethodGet, target, token, nil, &res); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		out = append(out, res.Repositories...)
 		if len(res.Repositories) < 100 || len(out) >= res.TotalCount {
 			break
 		}
+		if page == 10 {
+			truncated = len(out) < res.TotalCount
+		}
 	}
-	return out, nil
+	return out, truncated, nil
 }
 
 // RepositoryByID reads one repository with an installation token.
@@ -103,20 +112,22 @@ func repoPath(fullName string) (string, error) {
 	return url.PathEscape(owner) + "/" + url.PathEscape(name), nil
 }
 
-// refs lists branch or tag names, up to 1,000.
-func refs(ctx context.Context, token, fullName, kind string) ([]string, error) {
+// refs lists branch or tag names, up to 1,000. The bool reports whether the last page
+// came back full at the cap, so there may be more (exactly 1,000 names also reports true).
+func refs(ctx context.Context, token, fullName, kind string) ([]string, bool, error) {
 	path, err := repoPath(fullName)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var out []string
+	truncated := false
 	for page := 1; page <= 10; page++ {
 		var rows []struct {
 			Name string `json:"name"`
 		}
 		target := fmt.Sprintf("%s/repos/%s/%s?per_page=100&page=%d", APIBase, path, kind, page)
 		if err := doJSON(ctx, http.MethodGet, target, token, nil, &rows); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, row := range rows {
 			out = append(out, row.Name)
@@ -124,17 +135,20 @@ func refs(ctx context.Context, token, fullName, kind string) ([]string, error) {
 		if len(rows) < 100 {
 			break
 		}
+		if page == 10 {
+			truncated = true
+		}
 	}
-	return out, nil
+	return out, truncated, nil
 }
 
 // Branches lists branch names, up to 1,000.
-func Branches(ctx context.Context, token, fullName string) ([]string, error) {
+func Branches(ctx context.Context, token, fullName string) ([]string, bool, error) {
 	return refs(ctx, token, fullName, "branches")
 }
 
 // Tags lists tag names, up to 1,000.
-func Tags(ctx context.Context, token, fullName string) ([]string, error) {
+func Tags(ctx context.Context, token, fullName string) ([]string, bool, error) {
 	return refs(ctx, token, fullName, "tags")
 }
 

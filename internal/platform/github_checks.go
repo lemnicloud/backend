@@ -111,13 +111,9 @@ func (p *Platform) cancelGitHubChecks(app core.App, pending githubCheckCancellat
 	if err != nil {
 		return
 	}
-	client, err := github.NewApp(conf.AppID, conf.PrivateKey)
-	if err != nil {
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	token, err := client.MintInstallationToken(ctx, pending.installation, pending.repository, map[string]string{"checks": "write"})
+	token, err := githubTokens.mintChecks(ctx, conf, pending.installation, pending.repository)
 	if err != nil {
 		app.Logger().Warn("minting a GitHub check token for a deleted service", "service", pending.serviceID, "error", err)
 		return
@@ -133,7 +129,7 @@ func (p *Platform) cancelGitHubChecks(app core.App, pending githubCheckCancellat
 			CompletedAt: time.Now().UTC().Format(time.RFC3339),
 			Output:      output,
 		}
-		if err := github.UpdateCheckRun(ctx, token.Value, pending.repo, runID, update); err != nil {
+		if err := github.UpdateCheckRun(ctx, token, pending.repo, runID, update); err != nil {
 			app.Logger().Warn("cancelling a GitHub check for a deleted service", "service", pending.serviceID, "run", runID, "error", err)
 		}
 	}
@@ -163,12 +159,18 @@ func (p *Platform) runGitHubChecks(ctx context.Context) {
 
 func (p *Platform) sweepGitHubChecks() {
 	cutoff := types.NowDateTime().Add(-24 * time.Hour)
-	deployments, err := p.app.FindRecordsByFilter("deployments", "created > {:c}", "-created", 200, 0, dbx.Params{"c": cutoff.String()})
-	if err != nil {
-		return
-	}
-	for _, deployment := range deployments {
-		p.queueGitHubCheck(deployment.Id)
+	// Page past the newest 200 so older mismatched checks are swept too (bounded).
+	for page := 0; page < 10; page++ {
+		deployments, err := p.app.FindRecordsByFilter("deployments", "created > {:c}", "-created", 200, page*200, dbx.Params{"c": cutoff.String()})
+		if err != nil || len(deployments) == 0 {
+			return
+		}
+		for _, deployment := range deployments {
+			p.queueGitHubCheck(deployment.Id)
+		}
+		if len(deployments) < 200 {
+			return
+		}
 	}
 }
 
@@ -221,11 +223,7 @@ func (p *Platform) reconcileGitHubCheck(id string) {
 	if err != nil {
 		return
 	}
-	client, err := github.NewApp(conf.AppID, conf.PrivateKey)
-	if err != nil {
-		return
-	}
-	token, err := client.MintInstallationToken(ctx, installation, repoID, map[string]string{"checks": "write"})
+	token, err := githubTokens.mintChecks(ctx, conf, installation, repoID)
 	if err != nil {
 		p.app.Logger().Warn("minting a GitHub check token", "deployment", id, "error", err)
 		return
@@ -235,6 +233,16 @@ func (p *Platform) reconcileGitHubCheck(id string) {
 	name := "angelbase/" + service.GetString("name")
 	started := deployment.GetDateTime("created").Time().UTC().Format(time.RFC3339)
 	idHex := deployment.GetString("github_check_run_id")
+	if idHex == "" {
+		// A previous create may have succeeded while its state save failed; adopt that
+		// check instead of creating a duplicate.
+		if existingID, found, lookupErr := github.FindCheckRunByExternalID(ctx, token, service.GetString("git_repo"), commit, deployment.Id); lookupErr == nil && found {
+			idHex = strconv.FormatInt(existingID, 10)
+		} else if lookupErr != nil {
+			p.app.Logger().Warn("looking up an existing GitHub check", "deployment", id, "error", lookupErr)
+			return
+		}
+	}
 	if idHex == "" {
 		request := github.CheckRunRequest{
 			Name: name, HeadSHA: commit, ExternalID: deployment.Id, DetailsURL: detailsURL,
@@ -246,7 +254,7 @@ func (p *Platform) reconcileGitHubCheck(id string) {
 			request.Conclusion = wanted
 			request.CompletedAt = time.Now().UTC().Format(time.RFC3339)
 		}
-		run, err := github.CreateCheckRun(ctx, token.Value, service.GetString("git_repo"), request)
+		run, err := github.CreateCheckRun(ctx, token, service.GetString("git_repo"), request)
 		if err != nil {
 			p.app.Logger().Warn("creating a GitHub check", "deployment", id, "error", err)
 			return
@@ -264,7 +272,7 @@ func (p *Platform) reconcileGitHubCheck(id string) {
 		update.Conclusion = wanted
 		update.CompletedAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	if err := github.UpdateCheckRun(ctx, token.Value, service.GetString("git_repo"), runID, update); err != nil {
+	if err := github.UpdateCheckRun(ctx, token, service.GetString("git_repo"), runID, update); err != nil {
 		var apiErr *github.APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
 			p.saveGitHubCheckState(id, "", "")
@@ -329,6 +337,7 @@ func (p *Platform) handleGitHubRerequest(e *core.RequestEvent, delivery string, 
 	var event struct {
 		Action   string `json:"action"`
 		CheckRun struct {
+			ID  int64 `json:"id"`
 			App struct {
 				ID int64 `json:"id"`
 			} `json:"app"`
@@ -365,7 +374,12 @@ func (p *Platform) handleGitHubRerequest(e *core.RequestEvent, delivery string, 
 		service.GetString("git_installation") != strconv.FormatInt(event.Installation.ID, 10) {
 		return e.JSON(200, map[string]any{"ignored": "The service no longer builds from this repository."})
 	}
+	// Bind the event to the check run we recorded for this deployment, when we have one.
+	if stored := deployment.GetString("github_check_run_id"); stored != "" && strconv.FormatInt(event.CheckRun.ID, 10) != stored {
+		return e.JSON(200, map[string]any{"ignored": "Not the recorded check run for this deployment."})
+	}
 	if wait := p.githubLimits.take(strconv.FormatInt(event.Installation.ID, 10)); wait > 0 {
+		p.recordGitHubRejected(e.App, delivery, "check_run", service.Id, strconv.FormatInt(event.Installation.ID, 10), strconv.FormatInt(event.Repository.ID, 10), serviceRef(service), event.CheckRun.HeadSHA, "Rate limited.")
 		e.Response.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds()+0.999)))
 		return e.TooManyRequestsError("Too many requests. Try again later.", nil)
 	}
@@ -386,6 +400,9 @@ func (p *Platform) handleGitHubRerequest(e *core.RequestEvent, delivery string, 
 		row.Set("outcome", "pending")
 		row.Set("message", "")
 		if err := e.App.Save(row); err != nil {
+			if isGitHubUniqueViolation(err) {
+				return e.JSON(200, map[string]any{"ignored": "Duplicate delivery."})
+			}
 			return err
 		}
 	} else if row.GetString("outcome") == "rejected" {

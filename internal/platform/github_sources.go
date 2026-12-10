@@ -51,12 +51,16 @@ func (p *Platform) listGitHubRepositories(e *core.RequestEvent) error {
 			}
 			continue
 		}
-		list, err := github.Installations(ctx, token)
+		list, installationsTruncated, err := github.Installations(ctx, token)
 		if githubUnauthorized(err) {
 			token, err = githubUserTokenForce(ctx, e.App, connection)
 			if err == nil {
-				list, err = github.Installations(ctx, token)
+				list, installationsTruncated, err = github.Installations(ctx, token)
 			}
+		}
+		if githubUnauthorized(err) {
+			revokeGitHubConnection(e.App, connection)
+			continue
 		}
 		if err != nil {
 			if !errors.Is(err, errGitHubReconnect) {
@@ -70,22 +74,30 @@ func (p *Platform) listGitHubRepositories(e *core.RequestEvent) error {
 				view = &githubInstallationView{
 					ID: strconv.FormatInt(installation.ID, 10), AccountLogin: installation.Account.Login,
 					AccountType: installation.Account.Type, AvatarURL: installation.Account.AvatarURL,
+					Truncated:    installationsTruncated,
 					Repositories: []githubRepositoryView{}, seen: map[int64]bool{},
 				}
 				installations[installation.ID] = view
 			}
-			repos, err := github.InstallationRepositories(ctx, token, installation.ID)
+			repos, reposTruncated, err := github.InstallationRepositories(ctx, token, installation.ID)
 			if githubUnauthorized(err) {
 				token, err = githubUserTokenForce(ctx, e.App, connection)
 				if err == nil {
-					repos, err = github.InstallationRepositories(ctx, token, installation.ID)
+					repos, reposTruncated, err = github.InstallationRepositories(ctx, token, installation.ID)
 				}
+			}
+			if githubUnauthorized(err) {
+				revokeGitHubConnection(e.App, connection)
+				continue
 			}
 			if err != nil {
 				if !errors.Is(err, errGitHubReconnect) {
 					lastErr = err
 				}
 				continue
+			}
+			if reposTruncated {
+				view.Truncated = true
 			}
 			for _, repo := range repos {
 				if view.seen[repo.ID] {
@@ -133,25 +145,29 @@ func (p *Platform) listGitHubRefs(e *core.RequestEvent) error {
 	if access == nil {
 		return e.NotFoundError("Repository not found.", nil)
 	}
-	withToken := func(fn func(string) ([]string, error)) ([]string, error) {
-		out, err := fn(access.UserToken)
+	withToken := func(fn func(string) ([]string, bool, error)) ([]string, bool, error) {
+		out, truncated, err := fn(access.UserToken)
 		if githubUnauthorized(err) {
 			token, refreshErr := githubUserTokenForce(ctx, e.App, access.Connection)
 			if refreshErr != nil {
-				return nil, refreshErr
+				return nil, false, refreshErr
 			}
 			access.UserToken = token
-			out, err = fn(token)
+			out, truncated, err = fn(token)
 		}
-		return out, err
+		if githubUnauthorized(err) {
+			revokeGitHubConnection(e.App, access.Connection)
+			return nil, false, errGitHubReconnect
+		}
+		return out, truncated, err
 	}
-	branches, err := withToken(func(token string) ([]string, error) {
+	branches, branchesTruncated, err := withToken(func(token string) ([]string, bool, error) {
 		return github.Branches(ctx, token, access.Repository.FullName)
 	})
 	if err != nil {
 		return apis.NewApiError(503, "GitHub is unreachable right now. Try again shortly.", nil)
 	}
-	tags, err := withToken(func(token string) ([]string, error) {
+	tags, tagsTruncated, err := withToken(func(token string) ([]string, bool, error) {
 		return github.Tags(ctx, token, access.Repository.FullName)
 	})
 	if err != nil {
@@ -161,7 +177,7 @@ func (p *Platform) listGitHubRefs(e *core.RequestEvent) error {
 		"default_branch": access.Repository.DefaultBranch,
 		"branches":       branches,
 		"tags":           tags,
-		"truncated":      false,
+		"truncated":      branchesTruncated || tagsTruncated,
 	})
 }
 
@@ -178,12 +194,16 @@ func (p *Platform) githubRepoAccess(ctx context.Context, app core.App, namespace
 			}
 			continue
 		}
-		list, err := github.Installations(ctx, token)
+		list, _, err := github.Installations(ctx, token)
 		if githubUnauthorized(err) {
 			token, err = githubUserTokenForce(ctx, app, connection)
 			if err == nil {
-				list, err = github.Installations(ctx, token)
+				list, _, err = github.Installations(ctx, token)
 			}
+		}
+		if githubUnauthorized(err) {
+			revokeGitHubConnection(app, connection)
+			continue
 		}
 		if err != nil {
 			if !errors.Is(err, errGitHubReconnect) {
@@ -195,12 +215,16 @@ func (p *Platform) githubRepoAccess(ctx context.Context, app core.App, namespace
 			if installationID > 0 && installation.ID != installationID {
 				continue
 			}
-			repos, err := github.InstallationRepositories(ctx, token, installation.ID)
+			repos, _, err := github.InstallationRepositories(ctx, token, installation.ID)
 			if githubUnauthorized(err) {
 				token, err = githubUserTokenForce(ctx, app, connection)
 				if err == nil {
-					repos, err = github.InstallationRepositories(ctx, token, installation.ID)
+					repos, _, err = github.InstallationRepositories(ctx, token, installation.ID)
 				}
+			}
+			if githubUnauthorized(err) {
+				revokeGitHubConnection(app, connection)
+				continue
 			}
 			if err != nil {
 				if !errors.Is(err, errGitHubReconnect) {
@@ -241,9 +265,9 @@ func (p *Platform) checkGitHubSource(ctx context.Context, app core.App, r, orig 
 			r.GetString("ref") == orig.GetString("ref") {
 			r.Set("git_repo", orig.GetString("git_repo"))
 			r.Set("git_default_branch", orig.GetString("git_default_branch"))
-			if repo := orig.GetString("git_repo"); repo != "" {
-				r.Set("repo_url", "https://github.com/"+repo+".git")
-			}
+			// Always re-derive the URL: a caller-supplied repo_url must never survive on a
+			// GitHub service, or the clone token could be sent to another host.
+			r.Set("repo_url", "https://github.com/"+orig.GetString("git_repo")+".git")
 			r.Set("git_secret", "")
 			return nil
 		}
@@ -267,7 +291,7 @@ func (p *Platform) checkGitHubSource(ctx context.Context, app core.App, r, orig 
 	if err != nil {
 		return apis.NewApiError(503, "GitHub isn't configured by the operator.", nil)
 	}
-	token, err := githubTokens.mint(ctx, conf, installation, repositoryID)
+	token, err := githubTokens.mintClone(ctx, conf, installation, repositoryID)
 	if err != nil {
 		return githubCredentialError(err)
 	}
@@ -279,10 +303,6 @@ func (p *Platform) checkGitHubSource(ctx context.Context, app core.App, r, orig 
 	r.Set("git_default_branch", repo.DefaultBranch)
 	r.Set("repo_url", "https://github.com/"+repo.FullName+".git")
 	r.Set("git_secret", "")
-	// Keep every service on this repository in step, including a family's other members.
-	if err := p.syncGitHubRepository(app, installation, repositoryID, repo.FullName, repo.DefaultBranch); err != nil {
-		return err
-	}
 	ref := r.GetString("ref")
 	if ref != "" && !fullCommitRe.MatchString(ref) {
 		exists, err := github.BranchExists(ctx, token, repo.FullName, ref)
@@ -299,5 +319,10 @@ func (p *Platform) checkGitHubSource(ctx context.Context, app core.App, r, orig 
 			return apis.NewBadRequestError("Branch or tag \""+ref+"\" wasn't found in "+repo.FullName+".", nil)
 		}
 	}
-	return p.checkRepository(ctx, app, r, r.GetString("repo_url"), probeRef(serviceRef(r)))
+	if err := p.checkRepository(ctx, app, r, r.GetString("repo_url"), probeRef(serviceRef(r))); err != nil {
+		return err
+	}
+	// Only once this save is known good: keep every service on this repository in step,
+	// including a family's other members.
+	return p.syncGitHubRepository(app, installation, repositoryID, repo.FullName, repo.DefaultBranch)
 }

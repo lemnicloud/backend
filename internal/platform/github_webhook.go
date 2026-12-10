@@ -92,8 +92,11 @@ func (p *Platform) handleGitHubPush(e *core.RequestEvent, delivery string, raw [
 		return e.BadRequestError("The push payload couldn't be read.", nil)
 	}
 	branch := strings.TrimPrefix(push.Ref, "refs/heads/")
-	if !strings.HasPrefix(push.Ref, "refs/heads/") || push.Deleted || !commitSHA.MatchString(push.After) || strings.Trim(push.After, "0") == "" {
-		return e.JSON(200, map[string]any{"ignored": "Not a branch push."})
+	if strings.HasPrefix(push.Ref, "refs/tags/") {
+		branch = strings.TrimPrefix(push.Ref, "refs/tags/")
+	}
+	if (!strings.HasPrefix(push.Ref, "refs/heads/") && !strings.HasPrefix(push.Ref, "refs/tags/")) || push.Deleted || !commitSHA.MatchString(push.After) || strings.Trim(push.After, "0") == "" {
+		return e.JSON(200, map[string]any{"ignored": "Not a branch or tag push."})
 	}
 	limitKey := strconv.FormatInt(push.Installation.ID, 10)
 	if wait := p.githubLimits.take(limitKey); wait > 0 {
@@ -105,7 +108,7 @@ func (p *Platform) handleGitHubPush(e *core.RequestEvent, delivery string, raw [
 			}
 		}
 		if !perService {
-			p.recordGitHubRejected(e.App, delivery, "push", "", "Rate limited.")
+			p.recordGitHubRejected(e.App, delivery, "push", "", strconv.FormatInt(push.Installation.ID, 10), strconv.FormatInt(push.Repository.ID, 10), branch, push.After, "Rate limited.")
 		}
 		e.Response.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds()+0.999)))
 		return e.TooManyRequestsError("Too many requests. Try again later.", nil)
@@ -171,10 +174,17 @@ func (p *Platform) handleGitHubPush(e *core.RequestEvent, delivery string, raw [
 		}
 	}
 	var ids []string
+	duplicate := false
 	err = e.App.RunInTransaction(func(tx core.App) error {
 		collection, err := tx.FindCollectionByNameOrId("github_deliveries")
 		if err != nil {
 			return err
+		}
+		// Re-check inside the transaction: a concurrent delivery of the same ID may have
+		// committed between the check above and this insert.
+		if existing, err := tx.FindAllRecords("github_deliveries", dbx.HashExp{"delivery_id": delivery}); err == nil && len(existing) > 0 {
+			duplicate = true
+			return nil
 		}
 		if len(matched) == 0 {
 			row := core.NewRecord(collection)
@@ -205,8 +215,14 @@ func (p *Platform) handleGitHubPush(e *core.RequestEvent, delivery string, raw [
 		}
 		return nil
 	})
+	if isGitHubUniqueViolation(err) {
+		return e.JSON(200, map[string]any{"ignored": "Duplicate delivery."})
+	}
 	if err != nil {
 		return err
+	}
+	if duplicate {
+		return e.JSON(200, map[string]any{"ignored": "Duplicate delivery."})
 	}
 	if len(ids) == 0 {
 		return e.JSON(200, map[string]any{"ignored": "No service deploys this branch."})
@@ -274,7 +290,7 @@ func (p *Platform) handleGitHubAuthorizationEvent(e *core.RequestEvent, raw []by
 	return e.JSON(200, map[string]any{"ok": true})
 }
 
-func (p *Platform) recordGitHubRejected(app core.App, delivery, event, service, message string) {
+func (p *Platform) recordGitHubRejected(app core.App, delivery, event, service, installation, repoID, branch, commit, message string) {
 	row, err := app.FindFirstRecordByFilter("github_deliveries", "delivery_id = {:d} && service = {:s}", dbx.Params{"d": delivery, "s": service})
 	if err != nil {
 		collection, err := app.FindCollectionByNameOrId("github_deliveries")
@@ -288,7 +304,23 @@ func (p *Platform) recordGitHubRejected(app core.App, delivery, event, service, 
 	row.Set("event", event)
 	row.Set("outcome", "rejected")
 	row.Set("message", message)
+	if installation != "" {
+		row.Set("installation", installation)
+	}
+	if repoID != "" {
+		row.Set("repo_id", repoID)
+	}
+	if branch != "" {
+		row.Set("branch", branch)
+	}
+	if commit != "" {
+		row.Set("commit", commit)
+	}
 	_ = app.Save(row)
+}
+
+func isGitHubUniqueViolation(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
 func (p *Platform) newerGitHubPush(app core.App, row *core.Record) bool {
@@ -298,6 +330,45 @@ func (p *Platform) newerGitHubPush(app core.App, row *core.Record) bool {
 	}
 	for _, other := range rows {
 		if other.Id != row.Id && other.GetDateTime("created").Time().After(row.GetDateTime("created").Time()) {
+			return true
+		}
+	}
+	return false
+}
+
+// githubPushSuperseded reports whether this commit was deployed for the service before
+// and a different commit has since taken over. Push payloads carry no timestamp and the
+// delivery ID is unsigned, so a captured signed payload replayed under a fresh delivery
+// ID would otherwise roll the service back; a genuine revert goes through a manual deploy.
+func githubPushSuperseded(app core.App, service *core.Record, commit string) bool {
+	if commit == "" {
+		return false
+	}
+	currentID := service.GetString("release")
+	if currentID == "" {
+		return false
+	}
+	current, err := app.FindRecordById("releases", currentID)
+	if err != nil {
+		return false
+	}
+	currentCommit := pinnedCommit(current)
+	if currentCommit == "" {
+		currentCommit = current.GetString("commit_sha")
+	}
+	if currentCommit == "" || currentCommit == commit {
+		return false
+	}
+	releases, err := app.FindAllRecords("releases", dbx.HashExp{"service": service.Id})
+	if err != nil {
+		return false
+	}
+	for _, rel := range releases {
+		c := pinnedCommit(rel)
+		if c == "" {
+			c = rel.GetString("commit_sha")
+		}
+		if c == commit {
 			return true
 		}
 	}
@@ -319,7 +390,10 @@ func (p *Platform) syncGitHubRepository(app core.App, installationID, repository
 			service.Set("git_repo", fullName)
 			service.Set("git_default_branch", defaultBranch)
 			service.Set("repo_url", "https://github.com/"+fullName+".git")
-			if err := tx.Save(service); err != nil {
+			// SaveNoValidate: these backend-owned fields come from GitHub itself. A
+			// default-branch rename onto a sibling's explicit ref would otherwise fail
+			// family validation and wedge every rename webhook.
+			if err := tx.SaveNoValidate(service); err != nil {
 				return err
 			}
 		}
@@ -383,7 +457,13 @@ func (p *Platform) deployGitHubDelivery(ctx context.Context, id string) {
 		return
 	}
 	if row.GetString("event") == "push" {
-		if !service.GetBool("auto_deploy") || p.newerGitHubPush(p.app, row) {
+		if !service.GetBool("auto_deploy") {
+			row.Set("outcome", "ignored")
+			row.Set("message", "Automatic deploys are off for this service.")
+			_ = p.app.Save(row)
+			return
+		}
+		if p.newerGitHubPush(p.app, row) {
 			row.Set("outcome", "ignored")
 			row.Set("message", "A newer push has arrived since.")
 			_ = p.app.Save(row)
@@ -412,6 +492,20 @@ func (p *Platform) deployGitHubDelivery(ctx context.Context, id string) {
 		service, err := tx.FindRecordById("services", serviceID)
 		if err != nil {
 			return nil
+		}
+		// The service may have switched source or ref while this delivery sat pending;
+		// it must still build from the repository and ref this push was for.
+		if row.GetString("installation") != service.GetString("git_installation") ||
+			row.GetString("repo_id") != service.GetString("git_repo_id") ||
+			(row.GetString("event") == "push" && row.GetString("branch") != serviceRef(service)) {
+			row.Set("outcome", "ignored")
+			row.Set("message", "The service's source changed since this delivery.")
+			return tx.Save(row)
+		}
+		if row.GetString("event") == "push" && githubPushSuperseded(tx, service, row.GetString("commit")) {
+			row.Set("outcome", "ignored")
+			row.Set("message", "This commit was superseded by a newer deploy. Deploy it manually to roll back.")
+			return tx.Save(row)
 		}
 		if row.GetString("event") == "push" && commitDeployed(tx, service, row.GetString("commit")) {
 			row.Set("outcome", "ignored")
