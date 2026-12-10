@@ -21,8 +21,8 @@ If `load_abcli_skill` lists a `use-runtime-<name>` skill for this service's
 runtime, load it and follow it. It gives the setup order and field values for
 that runtime.
 
-Put `--namespace <slug>` before `--` for `service exec`; anything after `--`
-is the command. `action run` accepts it anywhere.
+Put `--namespace <slug>` first, before the subcommand. For `service exec`,
+anything after `--` is the command, so the flag must come before it.
 
 ## Running commands
 
