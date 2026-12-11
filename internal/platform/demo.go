@@ -150,8 +150,8 @@ func demoLanguage(filename string) (name, badge string) {
 	return "JavaScript", "JS"
 }
 
-// An editor window in the site's colors: a title bar with Deploy; an explorer with the
-// project folder and its file; the editor with its tab and line numbers; a panel with the routes
+// An editor window in the site's colors: a title bar with Deploy; the editor with its tab and
+// line numbers; a panel with the routes
 // the code declares, the address the app would get, the editable build script and the
 // read-only start command; and a status bar. The landing page centers it under the headline on
 // wide screens and hides it on narrow ones (theme.css, .hero-grid).
@@ -167,12 +167,7 @@ var demoTmpl = template.Must(template.New("demo").Parse(`<form id="demo" action=
     <span class="min-w-0 flex-1 truncate text-center font-mono text-xs text-muted-foreground">my-app <span class="px-1">/</span> <span class="text-foreground">{{.Filename}}</span></span>
     <button type="submit" class="pixel-corners inline-flex h-8 shrink-0 items-center gap-2 bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/85"><svg viewBox="0 0 4 7" class="h-3 w-auto" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h1v7H0zM1 1h1v5H1zM2 2h1v3H2zM3 3h1v1H3z" fill="currentColor"></path></svg>Deploy</button>
   </div>
-  <div class="demo-body grid min-w-0 grid-cols-[13rem_minmax(0,1fr)_18rem]">
-    <div class="flex min-w-0 flex-col border-r bg-muted/30 text-xs">
-      <p class="demo-heading px-4 pt-3 pb-2">Explorer</p>
-      <button type="button" id="demo-folder" aria-expanded="true" aria-controls="demo-files" class="flex w-full cursor-pointer items-center gap-1.5 px-3 py-1 text-left font-mono text-foreground hover:bg-muted"><svg viewBox="0 0 5 3" class="demo-chevron h-1.5 w-auto text-muted-foreground" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0h1v1h1v1h1V1h1V0h1v1H4v1H3v1H2V2H1V1H0z" fill="currentColor"></path></svg>my-app</button>
-      <div id="demo-files"><button type="button" id="demo-file" class="relative flex w-full cursor-pointer items-center gap-2 bg-primary/10 py-1 pr-3 pl-7 text-left font-mono text-foreground hover:bg-primary/15"><span class="absolute inset-y-0 left-0 w-0.5 bg-primary" aria-hidden="true"></span><span class="w-6 text-[10px] font-semibold text-primary" aria-hidden="true">{{.Badge}}</span><span class="truncate">{{.Filename}}</span></button></div>
-    </div>
+  <div class="demo-body grid min-w-0 grid-cols-[minmax(0,1fr)_18rem]">
     <div class="flex min-w-0 flex-col">
       <div class="flex h-9 items-stretch border-b bg-muted/30 text-xs">
         <span class="relative flex min-w-0 items-center gap-2 border-r bg-card px-4 font-mono"><span class="brand-gradient absolute inset-x-0 top-0 h-0.5" aria-hidden="true"></span><span class="text-[10px] font-semibold text-primary" aria-hidden="true">{{.Badge}}</span><span class="truncate">{{.Filename}}</span></span>
