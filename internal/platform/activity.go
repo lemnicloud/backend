@@ -203,7 +203,15 @@ func (p *Platform) bindActivity() {
 			if _, err := serviceTrafficPolicy(e.App, e.Record, true); err != nil {
 				return e.BadRequestError(err.Error(), nil)
 			}
-			return e.Next()
+			if err := e.Next(); err != nil {
+				return err
+			}
+			// The default routes commit with the service whose create request
+			// the backend seeded (only creates set the flag).
+			if !runtimeDefaultsSeeded(e) || e.Record.GetString("parent") != "" {
+				return nil
+			}
+			return createRuntimeDefaultRoutes(e.App, e.Record)
 		})
 	}
 	p.app.OnRecordCreateRequest("services").BindFunc(commitService)

@@ -1,8 +1,6 @@
 package platform
 
 import (
-	"slices"
-
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
@@ -50,31 +48,23 @@ func seedRuntimeDefaultPorts(app core.App, svc *core.Record) bool {
 	return true
 }
 
-// seededRuntimeDefaults reports whether the service's additional_ports are
-// exactly the runtime defaults. The record-create hook uses it to recognise a
-// service seeded by seedRuntimeDefaultPorts: the create request's info is not
-// available there, and an explicit list matching the defaults gets the same
-// default routes.
-func seededRuntimeDefaults(app core.App, svc *core.Record) bool {
-	values := runtimeDefaultPortValues(app, svc)
-	if len(values) == 0 {
-		return false
-	}
-	var want []additionalPort
-	for _, value := range values {
-		port := additionalPort{Slot: value["slot"].(int), Port: value["port"].(int)}
-		if label, ok := value["label"].(string); ok {
-			port.Label = label
-		}
-		want = append(want, port)
-	}
-	return slices.Equal(additionalPorts(svc), want)
+// runtimeDefaultsSeededKey marks a create request whose additional_ports came
+// from seedRuntimeDefaultPorts rather than from the caller.
+const runtimeDefaultsSeededKey = "runtimeDefaultsSeeded"
+
+// runtimeDefaultsSeeded reports whether this create request's additional_ports
+// are the runtime defaults the backend filled in. Those are the platform's
+// choice, not a port change by the caller, and they get the default routes.
+func runtimeDefaultsSeeded(e *core.RecordRequestEvent) bool {
+	seeded, _ := e.Get(runtimeDefaultsSeededKey).(bool)
+	return seeded
 }
 
 // createRuntimeDefaultRoutes inserts the runtime's default path rules for the
-// listeners the service actually has. The record-create hook calls it after
-// the insert, inside the activity commit transaction, so a failure rolls the
-// service back too.
+// listeners the service actually has. The service commit calls it after the
+// insert, inside the activity commit transaction, so a failure rolls the
+// service back too. Only a request whose ports the backend seeded gets them:
+// a caller that sends additional_ports, like the console, owns its routes.
 func createRuntimeDefaultRoutes(app core.App, svc *core.Record) error {
 	if svc.GetString("type") != "web" {
 		return nil

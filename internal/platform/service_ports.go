@@ -45,8 +45,15 @@ func additionalPortNumbers(r *core.Record) []int {
 }
 
 func defaultServicePort(app core.App, r *core.Record) int {
-	if runtime, err := app.FindRecordById("runtimes", r.GetString("runtime")); err == nil && runtime.GetBool("application") {
-		return runtime.GetInt("default_port")
+	if runtime, err := app.FindRecordById("runtimes", r.GetString("runtime")); err == nil {
+		// An application's port is its own. Any runtime may declare the port a
+		// new service starts on, as the console prefills it.
+		if runtime.GetBool("application") {
+			return runtime.GetInt("default_port")
+		}
+		if port := runtime.GetInt("default_port"); port > 0 && hasPort(r.GetString("type")) {
+			return port
+		}
 	}
 	if r.GetString("type") == "web" {
 		return 3000
@@ -60,7 +67,8 @@ func requireServicePortAdmin(e *core.RecordRequestEvent) error {
 	ports := additionalPorts(r)
 	changed := false
 	if r.IsNew() {
-		changed = len(ports) > 0 || (port != 0 && port != defaultServicePort(e.App, r))
+		// Ports the backend seeded from the runtime defaults are not the caller's.
+		changed = (len(ports) > 0 && !runtimeDefaultsSeeded(e)) || (port != 0 && port != defaultServicePort(e.App, r))
 	} else {
 		before := r.Original()
 		changed = port != before.GetInt("port") || !slices.Equal(ports, additionalPorts(before))
