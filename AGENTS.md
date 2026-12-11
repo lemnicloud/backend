@@ -1,15 +1,20 @@
 # Backend contributor instructions
 
-This repository is angelcloud's control plane. Design documents belong in the
-sibling `docs` repository. Run backend Git and Go commands from this directory.
+This repository is the control plane of angelbase (code name angelcloud). Run
+backend Git and Go commands from this directory.
+
+The detailed design documents, including the permissions plan and the namespace
+activity design referred to below, are maintained separately from this
+repository. The rules in this file are the parts contributors must follow, and
+the tests named here enforce them. Don't add design documents to this
+repository.
 
 ## Route and collection access
 
-Read the [permissions plan](../docs/permissions-plan.md) before adding a route
-or collection. Register every route with `newRoutes(se)` and an access
-declaration from `internal/platform/access.go`, choosing Read, Write, or Delete
-from what the route does, or `userOnly()` or `publicAccess()`. Add a new
-collection to `collectionPolicies` or `keyClosedCollections` in
+Follow these rules when adding a route or collection. Register every route with
+`newRoutes(se)` and an access declaration from `internal/platform/access.go`,
+choosing Read, Write, or Delete from what the route does, or `userOnly()` or
+`publicAccess()`. Add a new collection to `collectionPolicies` or `keyClosedCollections` in
 `collection_access.go`. In handlers, check access with `canAccess` and record
 users with `principalUserID`, never `e.Auth.Id`, because the request's auth
 record can be a namespace API key. Document key-accessible routes in the API
@@ -20,10 +25,10 @@ leave it to `abcli api`, and update the skills that name changed commands.
 
 ## Namespace activity
 
-Read [Namespace activity](../docs/namespace-activity.md) before adding or
-changing a namespace API, including PocketBase record API mutations, custom
-routes, incoming webhooks, and S3 operations, or the automatic runtime upgrade and
-scheduled-action dispatch paths.
+Follow these rules when adding or changing a namespace API, including
+PocketBase record API mutations, custom routes, incoming webhooks, and S3
+operations, or the automatic runtime upgrade and scheduled-action dispatch
+paths.
 
 Activity infrastructure is implemented in `internal/platform/activity.go` and
 `activity_requests.go`. Declare custom mutation actions with `.logs(...)` on the
@@ -31,7 +36,8 @@ route's access declaration,
 keep record mutation fields in the explicit safe-field lists, and use
 `writeActivity` for explicit backend automation. Activity coverage is part of
 completing every new mutation API and in-scope automation handler. Update the
-coverage documentation and tests in the same change.
+coverage tests in the same change, and the separately maintained coverage
+documentation with it.
 
 - Classify the operation by behavior. A POST can be read-only; an upload part can
   be one step of a larger operation. Document explicit exclusions rather than
@@ -46,8 +52,10 @@ coverage documentation and tests in the same change.
   environment values, credentials, tokens, redeem codes, private keys, source
   code, or file contents. Capture safe names before deleting resources.
 - Database mutations and their success events must commit together. External or
-  streamed writes follow the plan's API-boundary recording rules; preserve
-  streaming and do not imply external work can be rolled back with the database.
+  streamed writes are recorded at the API boundary from the API's own observed
+  result: preserve streaming, record an interrupted request's outcome as
+  unknown rather than success or failure, and do not imply external work can be
+  rolled back with the database.
 - Record asynchronous work as requested/accepted. Do not add runner changes,
   protocol fields, reconciliation events, or completion tracking to satisfy
   activity requirements. Automatic runtime upgrades and scheduled dispatch/retention
