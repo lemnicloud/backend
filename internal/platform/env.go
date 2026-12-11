@@ -1,7 +1,6 @@
 package platform
 
 import (
-	"context"
 	"crypto/cipher"
 	"fmt"
 	"maps"
@@ -342,12 +341,11 @@ func (p *Platform) saveEnv(e *core.RequestEvent, svc *core.Record, vars []envVar
 
 // envRelease makes a new release of a service's running code with its current variables,
 // so its cells roll onto them. A service that was never deployed just keeps them for later.
+//
+// It needs no Git credentials, so a GitHub service's change never waits on GitHub: the
+// release is ready, reuses the current checkout (dataset none) and is never sent to a runner
+// as a checkout, which is the only snapshot that carries a clone token.
 func envRelease(app core.App, serviceID, userID string, changed []string) (*core.Record, error) {
-	if svc, err := app.FindRecordById("services", serviceID); err == nil {
-		if err := prepareGitHubCloneToken(context.Background(), app, svc); err != nil {
-			return nil, err
-		}
-	}
 	var dep *core.Record
 	err := app.RunInTransaction(func(tx core.App) error {
 		svc, err := tx.FindRecordById("services", serviceID)
