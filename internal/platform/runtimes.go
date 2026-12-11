@@ -90,7 +90,7 @@ func (p *Platform) bindRuntimes() {
 
 	queue := func(e *core.RecordEvent) error {
 		force := e.Record.GetBool("@pbInternal_rebuild")
-		if _, err := queueRuntimeVersionsWith(e.App, e.Record, force); err != nil {
+		if _, err := queueRuntimeVersions(e.App, e.Record, force); err != nil {
 			e.App.Logger().Error("queueing runtime versions", "runtime", e.Record.Id, "error", err)
 		}
 		return e.Next()
@@ -533,16 +533,10 @@ func releaseEntrypoint(app core.App, svc *core.Record, fallback string) string {
 // queueRuntimeVersions makes sure every pool of an enabled runtime has a version
 // matching the current definition, queueing one where it doesn't. A pool that
 // already has a matching version queued, building, or ready is left alone.
+// With force, a ready version of the same definition still queues a new one; a
+// version of that definition that is still queued or building is left alone.
 // The count is how many versions were queued.
-func queueRuntimeVersions(app core.App, runtime *core.Record) (int, error) {
-	return queueRuntimeVersionsWith(app, runtime, false)
-}
-
-// queueRuntimeVersionsWith queues a fresh version when force is set even if a
-// ready version already matches the definition. A version of the same definition
-// that is still queued or building is left alone, so a repeated rebuild does not
-// build twice.
-func queueRuntimeVersionsWith(app core.App, runtime *core.Record, force bool) (int, error) {
+func queueRuntimeVersions(app core.App, runtime *core.Record, force bool) (int, error) {
 	if !runtime.GetBool("enabled") {
 		return 0, nil
 	}
