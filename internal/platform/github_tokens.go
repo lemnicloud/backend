@@ -192,4 +192,32 @@ func (p *Platform) warmGitHubTokens(ctx context.Context) {
 		_, _ = githubTokens.mintClone(callCtx, conf, installation, repository)
 		cancel()
 	}
+	p.resolveGitHubRefs(ctx)
+}
+
+// resolveGitHubRefs records whether each automatically deployed GitHub service follows a
+// branch or a tag when that was never recorded, before a same-named ref can appear. A push
+// for a service still unresolved is resolved by the deploy job instead.
+func (p *Platform) resolveGitHubRefs(ctx context.Context) {
+	services, err := p.app.FindAllRecords("services", dbx.NewExp("git_provider = 'github' AND auto_deploy = true AND ref != ''"))
+	if err != nil {
+		return
+	}
+	for _, service := range services {
+		if ctx.Err() != nil {
+			return
+		}
+		if githubRefKind(service) != "" {
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		resolved, err := resolveGitHubRef(callCtx, p.app, service)
+		cancel()
+		if err != nil {
+			continue
+		}
+		if err := saveGitHubResolvedRef(p.app, service, resolved); err != nil {
+			p.app.Logger().Warn("saving a GitHub service's resolved ref", "service", service.Id, "error", err)
+		}
+	}
 }

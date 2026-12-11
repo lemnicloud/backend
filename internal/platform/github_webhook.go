@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -91,86 +92,105 @@ func (p *Platform) handleGitHubPush(e *core.RequestEvent, delivery string, raw [
 	if err := json.Unmarshal(raw, &push); err != nil {
 		return e.BadRequestError("The push payload couldn't be read.", nil)
 	}
-	branch := strings.TrimPrefix(push.Ref, "refs/heads/")
-	if strings.HasPrefix(push.Ref, "refs/tags/") {
-		branch = strings.TrimPrefix(push.Ref, "refs/tags/")
+	// A branch and a tag can share a name, so the kind of ref travels with the name.
+	branch, kind := "", ""
+	switch {
+	case strings.HasPrefix(push.Ref, "refs/heads/"):
+		branch, kind = strings.TrimPrefix(push.Ref, "refs/heads/"), "branch"
+	case strings.HasPrefix(push.Ref, "refs/tags/"):
+		branch, kind = strings.TrimPrefix(push.Ref, "refs/tags/"), "tag"
 	}
-	if (!strings.HasPrefix(push.Ref, "refs/heads/") && !strings.HasPrefix(push.Ref, "refs/tags/")) || push.Deleted || !commitSHA.MatchString(push.After) || strings.Trim(push.After, "0") == "" {
+	if kind == "" || push.Deleted || !commitSHA.MatchString(push.After) || strings.Trim(push.After, "0") == "" {
 		return e.JSON(200, map[string]any{"ignored": "Not a branch or tag push."})
 	}
-	limitKey := strconv.FormatInt(push.Installation.ID, 10)
-	if wait := p.githubLimits.take(limitKey); wait > 0 {
-		rows, _ := e.App.FindAllRecords("github_deliveries", dbx.HashExp{"delivery_id": delivery})
-		perService := false
-		for _, row := range rows {
-			if row.GetString("service") != "" {
-				perService = true
-			}
+	installation := strconv.FormatInt(push.Installation.ID, 10)
+	repoID := strconv.FormatInt(push.Repository.ID, 10)
+	// The installation limit only counts deliveries that would deploy something, so a burst of
+	// pushes to branches no service follows can't use it up before a push that matters.
+	rateLimited := func(recordRejected bool) error {
+		wait := p.githubLimits.take(installation)
+		if wait <= 0 {
+			return nil
 		}
-		if !perService {
-			p.recordGitHubRejected(e.App, delivery, "push", "", strconv.FormatInt(push.Installation.ID, 10), strconv.FormatInt(push.Repository.ID, 10), branch, push.After, "Rate limited.")
+		if recordRejected {
+			p.recordGitHubRejected(e.App, delivery, "push", "", installation, repoID, branch, push.After, "Rate limited.")
 		}
 		e.Response.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds()+0.999)))
 		return e.TooManyRequestsError("Too many requests. Try again later.", nil)
 	}
 
 	rows, _ := e.App.FindAllRecords("github_deliveries", dbx.HashExp{"delivery_id": delivery})
-	if len(rows) > 0 {
-		rejected := 0
-		for _, row := range rows {
-			if row.GetString("outcome") == "rejected" {
-				rejected++
-			}
+	perService := false
+	rejected := 0
+	for _, row := range rows {
+		if row.GetString("service") != "" {
+			perService = true
 		}
-		if rejected == 0 {
-			return e.JSON(200, map[string]any{"ignored": "Duplicate delivery."})
-		}
-		if len(rows) == 1 && rows[0].GetString("service") == "" {
-			_ = e.App.Delete(rows[0])
-		} else {
-			var reset []string
-			for _, row := range rows {
-				if row.GetString("service") == "" {
-					_ = e.App.Delete(row)
-					continue
-				}
-				if row.GetString("outcome") != "rejected" {
-					continue
-				}
-				if row.GetString("event") == "push" && p.newerGitHubPush(e.App, row) {
-					row.Set("outcome", "ignored")
-					row.Set("message", "A newer push has arrived since.")
-					_ = e.App.Save(row)
-					continue
-				}
-				row.Set("outcome", "pending")
-				row.Set("message", "")
-				if err := e.App.Save(row); err != nil {
-					return err
-				}
-				reset = append(reset, row.GetString("service"))
-			}
-			if len(reset) > 0 {
-				p.wakeGitHub()
-				return e.JSON(202, map[string]any{"services": reset})
-			}
-			return e.JSON(200, map[string]any{"ignored": "Duplicate delivery."})
+		if row.GetString("outcome") == "rejected" {
+			rejected++
 		}
 	}
+	if len(rows) > 0 && rejected == 0 {
+		return e.JSON(200, map[string]any{"ignored": "Duplicate delivery."})
+	}
+	if perService {
+		// A redelivery retries the rows that couldn't start. Over the limit, those rows
+		// already record the delivery, so nothing is written.
+		if err := rateLimited(false); err != nil {
+			return err
+		}
+		var reset []string
+		for _, row := range rows {
+			if row.GetString("service") == "" {
+				_ = e.App.Delete(row)
+				continue
+			}
+			if row.GetString("outcome") != "rejected" {
+				continue
+			}
+			if row.GetString("event") == "push" && p.newerGitHubPush(e.App, row) {
+				row.Set("outcome", "ignored")
+				row.Set("message", "A newer push has arrived since.")
+				_ = e.App.Save(row)
+				continue
+			}
+			if row.GetString("event") == "push" {
+				row.Set("ref_kind", kind)
+			}
+			row.Set("outcome", "pending")
+			row.Set("message", "")
+			if err := e.App.Save(row); err != nil {
+				return err
+			}
+			reset = append(reset, row.GetString("service"))
+		}
+		if len(reset) > 0 {
+			p.wakeGitHub()
+			return e.JSON(202, map[string]any{"services": reset})
+		}
+		return e.JSON(200, map[string]any{"ignored": "Duplicate delivery."})
+	}
+	// Otherwise this is a new delivery, or one that was rate limited before any service was
+	// matched; its empty-service row is replaced below.
 
 	if err := p.syncGitHubRepository(e.App, push.Installation.ID, push.Repository.ID, push.Repository.FullName, push.Repository.DefaultBranch); err != nil {
 		return err
 	}
 	services, err := e.App.FindAllRecords("services", dbx.NewExp(
 		"git_provider = 'github' AND git_repo_id = {:r} AND git_installation = {:i} AND auto_deploy = true",
-		dbx.Params{"r": strconv.FormatInt(push.Repository.ID, 10), "i": strconv.FormatInt(push.Installation.ID, 10)}))
+		dbx.Params{"r": repoID, "i": installation}))
 	if err != nil {
 		return err
 	}
 	var matched []*core.Record
 	for _, service := range services {
-		if serviceRef(service) == branch {
+		if githubPushMatches(service, branch, kind) {
 			matched = append(matched, service)
+		}
+	}
+	if len(matched) > 0 {
+		if err := rateLimited(true); err != nil {
+			return err
 		}
 	}
 	var ids []string
@@ -181,18 +201,31 @@ func (p *Platform) handleGitHubPush(e *core.RequestEvent, delivery string, raw [
 			return err
 		}
 		// Re-check inside the transaction: a concurrent delivery of the same ID may have
-		// committed between the check above and this insert.
-		if existing, err := tx.FindAllRecords("github_deliveries", dbx.HashExp{"delivery_id": delivery}); err == nil && len(existing) > 0 {
-			duplicate = true
-			return nil
+		// committed between the check above and this insert. A rate-limited row with no
+		// service is the only one this delivery may replace.
+		existing, err := tx.FindAllRecords("github_deliveries", dbx.HashExp{"delivery_id": delivery})
+		if err != nil {
+			return err
+		}
+		for _, row := range existing {
+			if row.GetString("service") != "" || row.GetString("outcome") != "rejected" {
+				duplicate = true
+				return nil
+			}
+		}
+		for _, row := range existing {
+			if err := tx.Delete(row); err != nil {
+				return err
+			}
 		}
 		if len(matched) == 0 {
 			row := core.NewRecord(collection)
 			row.Set("delivery_id", delivery)
 			row.Set("event", "push")
-			row.Set("installation", strconv.FormatInt(push.Installation.ID, 10))
-			row.Set("repo_id", strconv.FormatInt(push.Repository.ID, 10))
+			row.Set("installation", installation)
+			row.Set("repo_id", repoID)
 			row.Set("branch", branch)
+			row.Set("ref_kind", kind)
 			row.Set("commit", push.After)
 			row.Set("outcome", "ignored")
 			row.Set("message", "No service deploys this branch.")
@@ -202,9 +235,10 @@ func (p *Platform) handleGitHubPush(e *core.RequestEvent, delivery string, raw [
 			row := core.NewRecord(collection)
 			row.Set("delivery_id", delivery)
 			row.Set("event", "push")
-			row.Set("installation", strconv.FormatInt(push.Installation.ID, 10))
-			row.Set("repo_id", strconv.FormatInt(push.Repository.ID, 10))
+			row.Set("installation", installation)
+			row.Set("repo_id", repoID)
 			row.Set("branch", branch)
+			row.Set("ref_kind", kind)
 			row.Set("commit", push.After)
 			row.Set("service", service.Id)
 			row.Set("outcome", "pending")
@@ -229,6 +263,37 @@ func (p *Platform) handleGitHubPush(e *core.RequestEvent, delivery string, raw [
 	}
 	p.wakeGitHub()
 	return e.JSON(202, map[string]any{"services": ids})
+}
+
+// githubRefKind is the kind of ref a GitHub service follows: "branch" (an empty ref follows
+// the default branch), "tag", "commit", or "" while the backend hasn't resolved it on GitHub.
+// git_resolved_ref counts only while it still names the service's ref.
+func githubRefKind(service *core.Record) string {
+	ref := service.GetString("ref")
+	switch {
+	case ref == "":
+		return "branch"
+	case fullCommitRe.MatchString(ref):
+		return "commit"
+	}
+	switch service.GetString("git_resolved_ref") {
+	case "refs/heads/" + ref:
+		return "branch"
+	case "refs/tags/" + ref:
+		return "tag"
+	}
+	return ""
+}
+
+// githubPushMatches reports whether a push to a branch or tag (kind) called name is for the
+// ref a service follows. A service whose ref isn't resolved yet matches by name; the deploy
+// job resolves it on GitHub before deploying anything.
+func githubPushMatches(service *core.Record, name, kind string) bool {
+	if serviceRef(service) != name {
+		return false
+	}
+	have := githubRefKind(service)
+	return have == kind || have == ""
 }
 
 func (p *Platform) handleGitHubCheckRun(e *core.RequestEvent, delivery string, raw []byte) error {
@@ -469,6 +534,28 @@ func (p *Platform) deployGitHubDelivery(ctx context.Context, id string) {
 			_ = p.app.Save(row)
 			return
 		}
+		// A service saved before ref kinds were recorded (or a branch service) is resolved
+		// now, so a tag can't deploy a service that follows the branch of that name, or the
+		// other way round.
+		if githubRefKind(service) == "" && serviceRef(service) == row.GetString("branch") {
+			resolved, err := resolveGitHubRef(ctx, p.app, service)
+			if errors.Is(err, errGitHubRefMissing) {
+				row.Set("outcome", "ignored")
+				row.Set("message", "The service's branch or tag wasn't found on GitHub.")
+				_ = p.app.Save(row)
+				return
+			}
+			if err != nil {
+				row.Set("outcome", "rejected")
+				row.Set("message", githubCredentialMessage(err))
+				_ = p.app.Save(row)
+				return
+			}
+			if err := saveGitHubResolvedRef(p.app, service, resolved); err != nil {
+				p.app.Logger().Error("saving a GitHub service's resolved ref", "service", service.Id, "error", err)
+				return
+			}
+		}
 	}
 	if err := prepareGitHubCloneToken(ctx, p.app, service); err != nil {
 		row.Set("outcome", "rejected")
@@ -497,7 +584,7 @@ func (p *Platform) deployGitHubDelivery(ctx context.Context, id string) {
 		// it must still build from the repository and ref this push was for.
 		if row.GetString("installation") != service.GetString("git_installation") ||
 			row.GetString("repo_id") != service.GetString("git_repo_id") ||
-			(row.GetString("event") == "push" && row.GetString("branch") != serviceRef(service)) {
+			(row.GetString("event") == "push" && !githubDeliveryMatches(row, service)) {
 			row.Set("outcome", "ignored")
 			row.Set("message", "The service's source changed since this delivery.")
 			return tx.Save(row)
@@ -548,6 +635,13 @@ func (p *Platform) deployGitHubDelivery(ctx context.Context, id string) {
 	if err != nil {
 		p.app.Logger().Error("deploying a GitHub delivery", "delivery", id, "error", err)
 	}
+}
+
+// githubDeliveryMatches reports whether a push delivery is still for the ref the service
+// follows: the same name and the same kind. A row recorded before kinds were is a branch push.
+func githubDeliveryMatches(row, service *core.Record) bool {
+	kind := cmp.Or(row.GetString("ref_kind"), "branch")
+	return row.GetString("branch") == serviceRef(service) && githubRefKind(service) == kind
 }
 
 func githubCredentialMessage(err error) string {

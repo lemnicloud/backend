@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"angelcloud/backend/internal/github"
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
@@ -269,6 +270,7 @@ func (p *Platform) checkGitHubSource(ctx context.Context, app core.App, r, orig 
 			// GitHub service, or the clone token could be sent to another host.
 			r.Set("repo_url", "https://github.com/"+orig.GetString("git_repo")+".git")
 			r.Set("git_secret", "")
+			r.Set("git_resolved_ref", orig.GetString("git_resolved_ref"))
 			return nil
 		}
 	}
@@ -303,26 +305,76 @@ func (p *Platform) checkGitHubSource(ctx context.Context, app core.App, r, orig 
 	r.Set("git_default_branch", repo.DefaultBranch)
 	r.Set("repo_url", "https://github.com/"+repo.FullName+".git")
 	r.Set("git_secret", "")
+	// Record whether the ref is a branch or a tag: a push matches only the kind followed.
 	ref := r.GetString("ref")
+	resolved := ""
 	if ref != "" && !fullCommitRe.MatchString(ref) {
-		exists, err := github.BranchExists(ctx, token, repo.FullName, ref)
+		resolved, err = githubFullRef(ctx, token, repo.FullName, ref)
+		if errors.Is(err, errGitHubRefMissing) {
+			return apis.NewBadRequestError("Branch or tag \""+ref+"\" wasn't found in "+repo.FullName+".", nil)
+		}
 		if err != nil {
 			return githubCredentialError(err)
 		}
-		if !exists {
-			exists, err = github.TagExists(ctx, token, repo.FullName, ref)
-			if err != nil {
-				return githubCredentialError(err)
-			}
-		}
-		if !exists {
-			return apis.NewBadRequestError("Branch or tag \""+ref+"\" wasn't found in "+repo.FullName+".", nil)
-		}
 	}
+	r.Set("git_resolved_ref", resolved)
 	if err := p.checkRepository(ctx, app, r, r.GetString("repo_url"), probeRef(serviceRef(r))); err != nil {
 		return err
 	}
 	// Only once this save is known good: keep every service on this repository in step,
 	// including a family's other members.
 	return p.syncGitHubRepository(app, installation, repositoryID, repo.FullName, repo.DefaultBranch)
+}
+
+var errGitHubRefMissing = errors.New("github: ref not found")
+
+// githubFullRef finds whether ref is a branch or a tag of the repository and returns its full
+// name. A branch wins when both exist, as it always has when a source is checked.
+func githubFullRef(ctx context.Context, token, repo, ref string) (string, error) {
+	exists, err := github.BranchExists(ctx, token, repo, ref)
+	if err != nil {
+		return "", err
+	}
+	if exists {
+		return "refs/heads/" + ref, nil
+	}
+	exists, err = github.TagExists(ctx, token, repo, ref)
+	if err != nil {
+		return "", err
+	}
+	if exists {
+		return "refs/tags/" + ref, nil
+	}
+	return "", errGitHubRefMissing
+}
+
+// resolveGitHubRef resolves a service's ref on GitHub with a clone token. It is for services
+// whose ref kind was never recorded (saved before kinds were, or created as a branch), and
+// must not run inside a transaction.
+func resolveGitHubRef(ctx context.Context, app core.App, service *core.Record) (string, error) {
+	installation, repository, err := githubServiceIDs(service)
+	if err != nil {
+		return "", errGitHubReconnect
+	}
+	conf, err := githubApp(app)
+	if err != nil {
+		return "", err
+	}
+	token, err := githubTokens.mintClone(ctx, conf, installation, repository)
+	if err != nil {
+		return "", err
+	}
+	return githubFullRef(ctx, token, service.GetString("git_repo"), service.GetString("ref"))
+}
+
+// saveGitHubResolvedRef stores a resolved ref, only while the service still follows that ref.
+// It writes the column directly: the field is backend-owned and the save must not re-run the
+// source checks.
+func saveGitHubResolvedRef(app core.App, service *core.Record, resolved string) error {
+	_, err := app.DB().NewQuery("UPDATE services SET git_resolved_ref = {:v} WHERE id = {:id} AND ref = {:ref}").
+		Bind(dbx.Params{"v": resolved, "id": service.Id, "ref": service.GetString("ref")}).Execute()
+	if err == nil {
+		service.Set("git_resolved_ref", resolved)
+	}
+	return err
 }

@@ -98,9 +98,12 @@ repository needs one; see `service-create`.
 
 ## 5. Automatic deploys and check runs
 
-Automatic deploys are on by default for a GitHub service. Every push deploys
-the pushed commit and creates a GitHub check run without a manual
-`service deploy`. To turn that off:
+Automatic deploys are on by default for a GitHub service. A push to the branch
+the service follows (the default branch when it has no ref), or of the tag it
+follows, deploys the pushed commit and creates a GitHub check run without a
+manual `service deploy`. A branch and a tag with the same name are different
+refs: a tag push never deploys a service that follows that branch, nor a branch
+push a service that follows that tag. To turn automatic deploys off:
 
 ```json
 ["service", "update", "<service>", "--auto-deploy=false"]

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -279,6 +280,11 @@ func TestGitHubServiceCreateUsesConnectionAndCachesToken(t *testing.T) {
 			io.WriteString(w, `{"token":"ghs_clone","expires_at":"`+expires+`"}`)
 		case "/repositories/456":
 			io.WriteString(w, `{"id":456,"full_name":"acme-org/web","private":true,"default_branch":"main"}`)
+		case "/repos/acme-org/web/branches/v2", "/repos/acme-org/web/git/ref/tags/main":
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{}`)
+		case "/repos/acme-org/web/git/ref/tags/v2", "/repos/acme-org/web/branches/main":
+			io.WriteString(w, `{}`)
 		default:
 			t.Errorf("unexpected GitHub path %s", r.URL.Path)
 		}
@@ -355,6 +361,23 @@ func TestGitHubServiceCreateUsesConnectionAndCachesToken(t *testing.T) {
 		t.Fatalf("GitHub repo_url = %q", repoURL)
 	}
 
+	// Saving a ref records whether it is a branch or a tag, and a client can't forge it.
+	activityCall(t, f.app, token, "PATCH", "/api/collections/services/records/"+service.Id, `{"ref":"v2"}`, 200)
+	service, _ = f.app.FindRecordById("services", service.Id)
+	if service.GetString("git_resolved_ref") != "refs/tags/v2" || githubRefKind(service) != "tag" {
+		t.Fatalf("tag ref resolved to %q", service.GetString("git_resolved_ref"))
+	}
+	activityCall(t, f.app, token, "PATCH", "/api/collections/services/records/"+service.Id, `{"ref":"main"}`, 200)
+	service, _ = f.app.FindRecordById("services", service.Id)
+	if service.GetString("git_resolved_ref") != "refs/heads/main" {
+		t.Fatalf("branch ref resolved to %q", service.GetString("git_resolved_ref"))
+	}
+	activityCall(t, f.app, token, "PATCH", "/api/collections/services/records/"+service.Id, `{"git_resolved_ref":"refs/tags/main"}`, 200)
+	service, _ = f.app.FindRecordById("services", service.Id)
+	if service.GetString("git_resolved_ref") != "refs/heads/main" {
+		t.Fatalf("client set the resolved ref to %q", service.GetString("git_resolved_ref"))
+	}
+
 	// An in-progress deploy blocks a source switch.
 	release := mustCreate(t, f.app, "releases", map[string]any{
 		"service": service.Id, "namespace": f.ns.Id, "version": 1, "status": "building",
@@ -424,6 +447,8 @@ func TestGitHubPushWebhookDeploysPinnedCommit(t *testing.T) {
 		case "/repos/acme-org/web/check-runs":
 			w.WriteHeader(http.StatusCreated)
 			io.WriteString(w, `{"id":1}`)
+		case "/repos/acme-org/web/branches/main":
+			io.WriteString(w, `{"name":"main"}`)
 		default:
 			t.Errorf("unexpected GitHub path %s", r.URL.Path)
 		}
@@ -596,10 +621,27 @@ const githubWebhookSecret = "0123456789abcdef"
 
 func githubWebhookSetup(t *testing.T, ref string) (scheduleFixture, *core.Record) {
 	t.Helper()
+	return githubWebhookSetupRefs(t, ref, []string{"main", "develop"}, []string{"v1.0.0"})
+}
+
+// githubWebhookSetupRefs is githubWebhookSetup with the branches and tags the fake GitHub
+// repository has, for resolving a service's ref.
+func githubWebhookSetupRefs(t *testing.T, ref string, branches, tags []string) (scheduleFixture, *core.Record) {
+	t.Helper()
 	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case strings.HasPrefix(r.URL.Path, "/repos/acme-org/web/branches/"):
+			if !slices.Contains(branches, strings.TrimPrefix(r.URL.Path, "/repos/acme-org/web/branches/")) {
+				w.WriteHeader(http.StatusNotFound)
+			}
+			io.WriteString(w, `{}`)
+		case strings.HasPrefix(r.URL.Path, "/repos/acme-org/web/git/ref/tags/"):
+			if !slices.Contains(tags, strings.TrimPrefix(r.URL.Path, "/repos/acme-org/web/git/ref/tags/")) {
+				w.WriteHeader(http.StatusNotFound)
+			}
+			io.WriteString(w, `{}`)
 		case r.URL.Path == "/app/installations/99/access_tokens":
 			w.WriteHeader(http.StatusCreated)
 			io.WriteString(w, `{"token":"ghs_clone","expires_at":"`+expires+`"}`)

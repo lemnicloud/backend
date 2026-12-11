@@ -104,7 +104,7 @@ func (p *Platform) bindServices() {
 		isApp := err == nil && runtime.GetBool("application")
 		if isApp {
 			r.Set("entrypoint", runtime.GetString("entrypoint"))
-			for _, f := range []string{"repo_url", "ref", "root_dir", "build_script", "source_filename", "source_code", "target_binary", "git_provider", "git_installation", "git_repo_id", "git_repo", "git_default_branch"} {
+			for _, f := range []string{"repo_url", "ref", "root_dir", "build_script", "source_filename", "source_code", "target_binary", "git_provider", "git_installation", "git_repo_id", "git_repo", "git_default_branch", "git_resolved_ref"} {
 				r.Set(f, "")
 			}
 			r.Set("compiled", false)
@@ -162,7 +162,7 @@ func (p *Platform) bindServices() {
 				}
 				r.Set("git_secret", "")
 			} else {
-				for _, f := range []string{"git_installation", "git_repo_id", "git_repo", "git_default_branch"} {
+				for _, f := range []string{"git_installation", "git_repo_id", "git_repo", "git_default_branch", "git_resolved_ref"} {
 					r.Set(f, "")
 				}
 				r.Set("auto_deploy", false)
@@ -398,7 +398,7 @@ func hasPort(serviceType string) bool {
 // Fields on services that only the backend writes.
 // parent is set only by POST /api/services/{id}/branches, and ref_missing_since by checkouts
 // and webhooks.
-var backendFields = []string{"release", "waking_since", "env_version", "repo_url_sealed", "source_code_sealed", "parent", "ref_missing_since", "build_cache_generation", "git_generation", "git_cloned_generation", "git_runner_generations", "git_reset_error", "git_repo", "git_default_branch", "runtime_update_attempt"}
+var backendFields = []string{"release", "waking_since", "env_version", "repo_url_sealed", "source_code_sealed", "parent", "ref_missing_since", "build_cache_generation", "git_generation", "git_cloned_generation", "git_runner_generations", "git_reset_error", "git_repo", "git_default_branch", "git_resolved_ref", "runtime_update_attempt"}
 
 func setDefault(r *core.Record, field, value string) {
 	if r.GetString(field) == "" {

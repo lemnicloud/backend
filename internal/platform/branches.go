@@ -300,6 +300,7 @@ func (p *Platform) checkServiceSource(ctx context.Context, app core.App, r, orig
 	r.Set("git_repo_id", "")
 	r.Set("git_repo", "")
 	r.Set("git_default_branch", "")
+	r.Set("git_resolved_ref", "")
 	r.Set("auto_deploy", false)
 	repoURL, err := sealedValue(app, r, "repo_url")
 	if err != nil || repoURL == "" || repoURLKind(repoURL) == "" || repoURLCredentials(repoURL) {
@@ -565,6 +566,13 @@ func (p *Platform) createBranch(e *core.RequestEvent) error {
 	}
 	if err := prepareGitHubCloneToken(e.Request.Context(), e.App, branch); err != nil {
 		return githubCredentialError(err)
+	}
+	if branch.GetString("git_provider") == "github" && githubRefKind(branch) == "" {
+		// Best effort: a branch whose ref can't be resolved now is resolved by the push
+		// that first matches it.
+		if resolved, err := resolveGitHubRef(e.Request.Context(), e.App, branch); err == nil {
+			branch.Set("git_resolved_ref", resolved)
+		}
 	}
 	if err := p.checkRepository(e.Request.Context(), e.App, branch, repoURL, probeRef(req.Ref)); err != nil {
 		return err

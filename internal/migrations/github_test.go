@@ -31,6 +31,17 @@ func TestGitHubMigration(t *testing.T) {
 		}
 	}
 
+	if field := services.Fields.GetByName("git_resolved_ref"); field == nil || !field.GetHidden() {
+		t.Error("services.git_resolved_ref isn't a hidden column")
+	}
+	deliveries, err := app.FindCollectionByNameOrId("github_deliveries")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if field, ok := deliveries.Fields.GetByName("ref_kind").(*core.SelectField); !ok || len(field.Values) != 2 {
+		t.Error("github_deliveries.ref_kind is missing")
+	}
+
 	deployments, err := app.FindCollectionByNameOrId("deployments")
 	if err != nil {
 		t.Fatal(err)

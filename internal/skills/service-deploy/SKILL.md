@@ -51,8 +51,10 @@ with `deployment show <service> --wait`.
 
 ### GitHub pushes
 
-When a GitHub service has automatic deploys on (the default), a push deploys
-the pushed commit and creates a GitHub check run without `service deploy`.
+When a GitHub service has automatic deploys on (the default), a push to the
+branch it follows, or of the tag it follows, deploys the pushed commit and
+creates a GitHub check run without `service deploy`. A same-named tag or branch
+of the other kind doesn't deploy it.
 Follow it with `deployment list <service>` and `deployment show <service>`.
 A failed check is a failed deployment, so use the release-log steps below.
 A GitHub **Re-run** starts a deployment for that commit even when automatic
