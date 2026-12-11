@@ -6,8 +6,8 @@ description: Use when deploying a service or finding why a deploy failed.
 # Deploy a service
 
 Run reads with `run_abcli_read_command` and the deploy with
-`run_abcli_write_command`. Pass one string per argument, and put
-`--namespace <slug>` at the start of the command when the key reaches several namespaces.
+`run_abcli_write_command`. Pass one string per argument, and add `--namespace <slug>` only when the key reaches several
+namespaces.
 
 ## 1. Check it is meant to run
 
@@ -25,7 +25,7 @@ woken by the deployment, and the new release starts a cell. Don't change its cel
 ## 2. Deploy
 
 ```json
-["--namespace", "<slug>", "service", "deploy", "<service>"]
+["service", "deploy", "<service>"]
 ```
 
 Add `--ref <branch, tag, or commit>` to deploy something other than the

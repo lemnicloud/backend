@@ -141,6 +141,9 @@ func (c *Client) WithNamespace(selection string) *Client {
 // selected reports whether the user chose a namespace, so lists should show only it.
 func (c *Client) selected() bool { return c.namespace != "" || c.selection != "" }
 
+// errSeveralNamespaces means no namespace was chosen and the key reaches more than one.
+var errSeveralNamespaces = errors.New("the API key reaches several namespaces. Choose one with --namespace or " + NamespaceEnv)
+
 // namespaceID is the namespace commands act in: the one selected, or the key's only one.
 func (c *Client) namespaceID(ctx context.Context) (string, error) {
 	if c.namespace != "" {
@@ -174,7 +177,7 @@ func (c *Client) namespaceID(ctx context.Context) (string, error) {
 	case len(page.Items) == 0:
 		return "", errors.New("the API key has no accessible namespace")
 	default:
-		return "", errors.New("the API key reaches several namespaces. Choose one with --namespace or " + NamespaceEnv)
+		return "", errSeveralNamespaces
 	}
 }
 

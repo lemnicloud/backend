@@ -164,31 +164,19 @@ type ctx struct {
 	env                       *rootEnv
 }
 
-// parseDynamic parses a Dynamic command's raw arguments with its flags, extra flags such as
-// an action's fields, and the global --namespace and --format.
+// parseDynamic parses a Dynamic command's raw arguments with its flags and extra flags such
+// as an action's fields. parseGlobalFlags has already taken --namespace and --format out.
 func (x *ctx) parseDynamic(extra []flag) error {
 	fs := pflag.NewFlagSet(x.cmd.Name(), pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	for _, f := range append(slices.Clone(x.cmd.Flags), extra...) {
 		addFlag(fs, f)
 	}
-	fs.StringP("namespace", "n", "", "")
-	fs.String("format", x.format, "")
 	fs.BoolP("help", "h", false, "")
 	if err := fs.Parse(x.args); err != nil {
 		return usage("%s\n\nUsage: abcli %s", err, x.cmd.Usage())
 	}
 	x.flags, x.args = fs, fs.Args()
-	if ns, _ := fs.GetString("namespace"); ns != "" {
-		x.client = x.client.WithNamespace(ns)
-	}
-	if fs.Changed("format") {
-		x.format, _ = fs.GetString("format")
-		if err := checkFormat(x.format); err != nil {
-			return err
-		}
-		x.interactive = x.interactive && x.format == FormatHuman
-	}
 	return nil
 }
 
@@ -206,46 +194,53 @@ func (x *ctx) rest(i int) []string {
 	return nil
 }
 
-// parseLeadingGlobalFlags applies the global --namespace and --format flags
-// that appear before the command's positional arguments. Cobra does not parse
-// flags for a Dynamic command, so action run receives them in its args.
-// A namespace after the service or action is not accepted here.
-func (x *ctx) parseLeadingGlobalFlags() error {
-	i := 0
-	for i < len(x.args) {
+// parseGlobalFlags applies the global --namespace (-n) and --format flags
+// wherever they appear before "--", and removes them from the args. Cobra does
+// not parse flags for a Dynamic command, so action run receives them in its
+// args, and it must know the namespace before it resolves the service.
+func (x *ctx) parseGlobalFlags() error {
+	var rest []string
+	for i := 0; i < len(x.args); i++ {
 		arg := x.args[i]
+		value := func() (string, error) {
+			if i+1 >= len(x.args) {
+				return "", usage("%s requires a value", arg)
+			}
+			i++
+			return x.args[i], nil
+		}
 		switch {
+		case arg == "--":
+			rest = append(rest, x.args[i:]...)
+			x.args = rest
+			return nil
 		case arg == "--namespace" || arg == "-n":
-			if i+1 >= len(x.args) {
-				return usage("%s requires a value", arg)
-			}
-			x.selectNamespace(x.args[i+1])
-			i += 2
-		case strings.HasPrefix(arg, "--namespace="):
-			x.selectNamespace(strings.TrimPrefix(arg, "--namespace="))
-			i++
-		case strings.HasPrefix(arg, "-n="):
-			x.selectNamespace(strings.TrimPrefix(arg, "-n="))
-			i++
-		case arg == "--format":
-			if i+1 >= len(x.args) {
-				return usage("--format requires a value")
-			}
-			if err := x.setFormat(x.args[i+1]); err != nil {
+			v, err := value()
+			if err != nil {
 				return err
 			}
-			i += 2
+			x.selectNamespace(v)
+		case strings.HasPrefix(arg, "--namespace="):
+			x.selectNamespace(strings.TrimPrefix(arg, "--namespace="))
+		case strings.HasPrefix(arg, "-n="):
+			x.selectNamespace(strings.TrimPrefix(arg, "-n="))
+		case arg == "--format":
+			v, err := value()
+			if err != nil {
+				return err
+			}
+			if err := x.setFormat(v); err != nil {
+				return err
+			}
 		case strings.HasPrefix(arg, "--format="):
 			if err := x.setFormat(strings.TrimPrefix(arg, "--format=")); err != nil {
 				return err
 			}
-			i++
 		default:
-			x.args = x.args[i:]
-			return nil
+			rest = append(rest, arg)
 		}
 	}
-	x.args = x.args[i:]
+	x.args = rest
 	return nil
 }
 
@@ -317,6 +312,17 @@ func (x *ctx) set(body map[string]any, fields map[string]string) {
 
 // namespace is the selected namespace's ID.
 func (x *ctx) namespace() (string, error) { return x.client.namespaceID(x) }
+
+// listNamespace is the namespace a list command filters by. It is empty when no
+// namespace was chosen and the key reaches several, so the list spans them all.
+// A chosen namespace the key does not reach is an error, never an unfiltered list.
+func (x *ctx) listNamespace() (string, error) {
+	ns, err := x.namespace()
+	if errors.Is(err, errSeveralNamespaces) {
+		return "", nil
+	}
+	return ns, err
+}
 
 // resolve finds a record's ID from its name or ID. parent is "service", "volume", or "".
 func (x *ctx) resolve(kind, ref string, parent ...string) (string, error) {

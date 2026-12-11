@@ -95,12 +95,14 @@ func Run(ctx context.Context, args []string, client *Client, options Options) (s
 		in:             strings.NewReader(""),
 		width:          120,
 	}
-	root := newRoot(env)
-	if leaf, _, err := root.Find(args); err == nil && leaf != nil && !hostedHelp(args) {
-		if level := leafLevel(leaf, args); level != "" && options.Level != "" && level != options.Level {
+	// The gate parses on its own command tree, so the run below starts from
+	// unparsed flags.
+	if leaf, rest, err := newRoot(env).Find(args); err == nil && leaf != nil && !hostedHelp(args) {
+		if level := leafLevel(leaf, rest); level != "" && options.Level != "" && level != options.Level {
 			return "", usage("abcli %s is a %s command. Run it with %s", leaf.CommandPath()[len("abcli "):], levelName(level), ToolForLevel(level))
 		}
 	}
+	root := newRoot(env)
 	var out, errOut bytes.Buffer
 	root.SetArgs(args)
 	root.SetOut(&out)
@@ -123,16 +125,20 @@ func levelName(level string) string {
 	return "Write"
 }
 
-// leafLevel is the access level of the command args name. The api command's level depends on
-// its method.
-func leafLevel(leaf *cobra.Command, args []string) string {
+// leafLevel is the access level of leaf, run with rest (the args after the command path).
+// The api command's level depends on its method, its first positional argument once every
+// flag, global ones such as --namespace included, is parsed out. Args that don't parse
+// can't run, so they count as the strictest level rather than slipping past the gate.
+func leafLevel(leaf *cobra.Command, rest []string) string {
 	level := leaf.Annotations[levelAnnotation]
-	if leaf.Name() == "api" {
-		for _, a := range args[1:] {
-			if !strings.HasPrefix(a, "-") {
-				return apiLevel(a)
-			}
-		}
+	if leaf.Name() != "api" {
+		return level
+	}
+	if err := leaf.ParseFlags(rest); err != nil {
+		return LevelDelete
+	}
+	if positional := leaf.Flags().Args(); len(positional) > 0 {
+		return apiLevel(positional[0])
 	}
 	return level
 }

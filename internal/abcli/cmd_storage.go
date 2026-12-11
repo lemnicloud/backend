@@ -45,7 +45,11 @@ func init() {
 		Examples: []string{"volume list"},
 		Run: func(x *ctx) error {
 			q := url.Values{"perPage": {"500"}, "expand": {"service"}}
-			if ns, err := x.namespace(); err == nil {
+			ns, err := x.listNamespace()
+			if err != nil {
+				return err
+			}
+			if ns != "" {
 				q.Set("namespace", ns)
 			}
 			raw, err := x.get("/api/collections/volumes/records", q)
@@ -248,7 +252,11 @@ func init() {
 		Examples: []string{"network list"},
 		Run: func(x *ctx) error {
 			q := url.Values{"perPage": {"500"}}
-			if ns, err := x.namespace(); err == nil {
+			ns, err := x.listNamespace()
+			if err != nil {
+				return err
+			}
+			if ns != "" {
 				q.Set("namespace", ns)
 			}
 			raw, err := x.get("/api/collections/networks/records", q)

@@ -9,8 +9,8 @@ These are the Actions the console shows on a service. Ready-made applications
 often need them after the first deploy before they are usable. Run
 `action run` with `run_abcli_write_command`; it needs a Read + Write key. Run
 the other commands here with `run_abcli_read_command`. Pass one string per
-argument, and put `--namespace <slug>` at the start of the command when the
-key reaches several namespaces.
+argument, and add `--namespace <slug>` only when the key reaches several
+namespaces.
 
 If you just created or deployed the service, finish `service-deploy` first,
 then come back here. The exception is a runtime whose setup must run before
@@ -21,8 +21,8 @@ If `load_abcli_skill` lists a `use-runtime-<name>` skill for this service's
 runtime, load it and follow it. It gives the setup order and field values for
 that runtime.
 
-Put `--namespace <slug>` first, before the subcommand. For `service exec`,
-anything after `--` is the command, so the flag must come before it.
+For `service exec`, anything after `--` is the command, so a `--namespace`
+flag must come before `--`.
 
 ## Running commands
 
@@ -32,7 +32,7 @@ the exit code. Run it with `run_abcli_write_command`; through MCP it stops
 after 35 seconds. A sleeping On-demand service wakes first.
 
 ```json
-["--namespace", "<slug>", "service", "exec", "blog", "--", "wp plugin list"]
+["service", "exec", "blog", "--", "wp plugin list"]
 ```
 
 - One argument is passed to the shell as written, so pipes and `&&` work.
@@ -48,7 +48,7 @@ after 35 seconds. A sleeping On-demand service wakes first.
 ## 1. List actions
 
 ```json
-["--namespace", "<slug>", "action", "list", "<service>"]
+["action", "list", "<service>"]
 ```
 
 It shows each action, whether it can run now and why not, the setup order, and
@@ -96,7 +96,7 @@ user, also list the defaults you're keeping, so they can change them.
   choices:
 
 ```json
-["--namespace", "<slug>", "network", "services", "<network>"]
+["network", "services", "<network>"]
 ```
 
 - **`{url}` defaults**: these use the service's URL. Pass the flag only for
@@ -108,7 +108,7 @@ user, also list the defaults you're keeping, so they can change them.
 ## 4. Run and follow it
 
 ```json
-["--namespace", "<slug>", "action", "run", "blog", "site.install", "--title", "Blog", "--username", "admin", "--email", "me@example.com"]
+["action", "run", "blog", "site.install", "--title", "Blog", "--username", "admin", "--email", "me@example.com"]
 ```
 
 The run ends `succeeded`, `failed`, or `unknown`. Through MCP the command

@@ -66,7 +66,7 @@ func TestTerminalTree(t *testing.T) {
 	}
 }
 
-func TestLeadingGlobalFlags(t *testing.T) {
+func TestGlobalFlags(t *testing.T) {
 	client, err := NewClient("http://127.0.0.1:1", "key", "ns0000000000001", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -74,27 +74,46 @@ func TestLeadingGlobalFlags(t *testing.T) {
 	format := FormatHuman
 	x := &ctx{client: client, format: FormatHuman, interactive: true, rootFormat: &format,
 		args: []string{"--namespace=lemniskett", "pg", "admin.password"}}
-	if err := x.parseLeadingGlobalFlags(); err != nil {
+	if err := x.parseGlobalFlags(); err != nil {
 		t.Fatal(err)
 	}
 	if x.client.selection != "lemniskett" || strings.Join(x.args, " ") != "pg admin.password" {
 		t.Fatalf("leading namespace: selection = %q, args = %v", x.client.selection, x.args)
 	}
 	x.args = []string{"--format", "json", "--namespace", "other", "pg", "admin.password"}
-	if err := x.parseLeadingGlobalFlags(); err != nil {
+	if err := x.parseGlobalFlags(); err != nil {
 		t.Fatal(err)
 	}
 	if x.client.selection != "other" || x.format != FormatJSON || format != FormatJSON || strings.Join(x.args, " ") != "pg admin.password" {
 		t.Fatalf("leading globals: selection = %q, format = %q, args = %v", x.client.selection, x.format, x.args)
 	}
-	// A namespace after the service does not select one.
+	// Anywhere before "--" selects it, as for every other command.
+	for _, args := range [][]string{
+		{"pg", "admin.password", "--namespace", "middle", "--password", "x"},
+		{"pg", "-n", "middle", "admin.password", "--password", "x"},
+		{"pg", "admin.password", "--password", "x", "-n=middle"},
+	} {
+		x.client = client
+		x.args = args
+		if err := x.parseGlobalFlags(); err != nil {
+			t.Fatal(err)
+		}
+		if x.client.selection != "middle" || strings.Join(x.args, " ") != "pg admin.password --password x" {
+			t.Fatalf("%v: selection = %q, args = %v", args, x.client.selection, x.args)
+		}
+	}
+	// After "--" it is data.
 	x.client = client
-	x.args = []string{"pg", "admin.password", "--namespace", "middle"}
-	if err := x.parseLeadingGlobalFlags(); err != nil {
+	x.args = []string{"pg", "admin.password", "--", "--namespace", "data"}
+	if err := x.parseGlobalFlags(); err != nil {
 		t.Fatal(err)
 	}
-	if x.client.selection != "" || strings.Join(x.args, " ") != "pg admin.password --namespace middle" {
-		t.Fatalf("middle namespace: selection = %q, args = %v", x.client.selection, x.args)
+	if x.client.selection != "" || strings.Join(x.args, " ") != "pg admin.password -- --namespace data" {
+		t.Fatalf("after --: selection = %q, args = %v", x.client.selection, x.args)
+	}
+	x.args = []string{"pg", "admin.password", "--namespace"}
+	if err := x.parseGlobalFlags(); err == nil {
+		t.Fatal("--namespace without a value was accepted")
 	}
 }
 
@@ -113,9 +132,22 @@ func TestHostedLevelGate(t *testing.T) {
 		{LevelWrite, []string{"service", "delete", "web", "--yes"}, MCPDeleteTool},
 		{LevelRead, []string{"api", "DELETE", "/api/x"}, MCPDeleteTool},
 		{LevelWrite, []string{"api", "GET", "/api/x"}, MCPReadTool},
+		// A global flag before or after the command never stands in for the method.
+		{LevelWrite, []string{"--namespace", "prod", "api", "DELETE", "/api/x"}, MCPDeleteTool},
+		{LevelWrite, []string{"--namespace=prod", "api", "DELETE", "/api/x"}, MCPDeleteTool},
+		{LevelWrite, []string{"-n", "api", "api", "DELETE", "/api/x"}, MCPDeleteTool},
+		{LevelWrite, []string{"api", "--namespace", "prod", "DELETE", "/api/x"}, MCPDeleteTool},
+		{LevelWrite, []string{"--format", "json", "api", "DELETE", "/api/x"}, MCPDeleteTool},
+		{LevelRead, []string{"--namespace", "prod", "api", "POST", "/api/x"}, MCPWriteTool},
 	} {
 		if _, err := Run(ctx, tc.args, client, Options{Level: tc.level}); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%v with %s: want %s in error, got %v", tc.args, tc.level, tc.want, err)
+		}
+	}
+	// A leading namespace leaves a read a read.
+	for _, args := range [][]string{{"--namespace", "prod", "api", "GET", "/api/x"}, {"-n", "prod", "api", "-f", "a=1", "GET", "/api/x"}} {
+		if _, err := Run(ctx, args, client, Options{Level: LevelRead}); err != nil && strings.Contains(err.Error(), "Run it with") {
+			t.Errorf("%v under the read tool: %v", args, err)
 		}
 	}
 	// Help runs under any tool.

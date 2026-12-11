@@ -17,7 +17,11 @@ func init() {
 		Examples: []string{"domain list", "domain list web"},
 		Run: func(x *ctx) error {
 			q := url.Values{"perPage": {"500"}}
-			if ns, err := x.namespace(); err == nil {
+			ns, err := x.listNamespace()
+			if err != nil {
+				return err
+			}
+			if ns != "" {
 				q.Set("namespace", ns)
 			}
 			if x.arg(0) != "" {

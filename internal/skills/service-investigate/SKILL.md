@@ -12,7 +12,8 @@ from the user. So don't run `service check`, and run `service show` only with
 never finished, use the `service-deploy` skill instead.
 
 Run every command here with `run_abcli_read_command`. Pass one string per
-argument, and put `--namespace <slug>` at the start of the command when the key reaches several namespaces.
+argument, and add `--namespace <slug>` only when the key reaches several
+namespaces.
 
 ## Start with one observation
 
@@ -20,7 +21,7 @@ Pass the service name directly; use `service list` only when it is missing
 or ambiguous. Don't ask for a time range unless the defaults fall short.
 
 ```json
-["--namespace", "<slug>", "service", "observe", "checkout"]
+["service", "observe", "checkout"]
 ```
 
 This looks back 30 minutes and includes up to 25 HTTP 5xx samples and 25
@@ -49,8 +50,8 @@ change during the incident.
 Example drill-down, using the actual times from the observation:
 
 ```json
-["--namespace", "<slug>", "service", "logs", "checkout", "--status", "502", "--from", "2026-12-03T12:13:00Z", "--to", "2026-12-03T12:16:00Z"]
-["--namespace", "<slug>", "service", "metrics", "checkout", "--from", "2026-12-03T12:13:00Z", "--to", "2026-12-03T12:16:00Z", "--per-cell"]
+["service", "logs", "checkout", "--status", "502", "--from", "2026-12-03T12:13:00Z", "--to", "2026-12-03T12:16:00Z"]
+["service", "metrics", "checkout", "--from", "2026-12-03T12:13:00Z", "--to", "2026-12-03T12:16:00Z", "--per-cell"]
 ```
 
 A logs page holds up to 50 lines. If it has `next_cursor`, repeat the same

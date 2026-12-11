@@ -11,8 +11,8 @@ repository instead: change the code there and deploy with the
 `service-deploy` skill.
 
 Run reads with `run_abcli_read_command` and edits with
-`run_abcli_write_command`. Pass one string per argument, and put
-`--namespace <slug>` at the start of the command when the key reaches several namespaces.
+`run_abcli_write_command`. Pass one string per argument, and add `--namespace <slug>` only when the key reaches several
+namespaces.
 
 ## 1. Read before editing
 
@@ -32,7 +32,7 @@ Never edit code you haven't read in this session.
 ## 2. Edit with exact replacements
 
 ```json
-["--namespace", "<slug>", "source", "replace", "<service>", "--revision", "<revision>", "--old", "<exact current text>", "--new", "<replacement>"]
+["source", "replace", "<service>", "--revision", "<revision>", "--old", "<exact current text>", "--new", "<replacement>"]
 ```
 
 - `--old` must match the saved source exactly, including indentation and line

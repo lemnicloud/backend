@@ -377,7 +377,7 @@ func kebab(key string) string {
 }
 
 func actionRun(x *ctx) error {
-	if err := x.parseLeadingGlobalFlags(); err != nil {
+	if err := x.parseGlobalFlags(); err != nil {
 		return err
 	}
 	var positional []string
