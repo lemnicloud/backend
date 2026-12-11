@@ -1,225 +1,230 @@
-# angelcloud backend
+# angelbase backend
 
-The control plane of **angelcloud**, a self-hosted PaaS that runs every application in its own FreeBSD jail. It is built on [PocketBase](https://pocketbase.io/) used as a Go framework, so the collections, hooks, cron jobs and custom endpoints live in one binary.
+[![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE)
 
-The backend is the source of truth for the platform: namespaces, services, releases, builds, cells, volumes, networks, runtimes and tiers. It does not run workloads. Runners do, and they receive desired state, file operations and shells over a persistent gRPC connection. The backend also gives `kproxy` its route and TLS snapshots over gRPC, issues and renews certificates, and — when given a built console — serves the web console under `/app` and the public landing page at `/`.
+The control plane of angelbase, a PaaS that runs every service in its own FreeBSD jail. It also contains `abcli`, the angelbase command-line client, and the hosted MCP server.
 
-> The hosted edition is branded **angelbase**, which is why the CLI (`abcli`) and some environment variables use `ANGELBASE_` instead of `angelcloud_`. The codebase is the same.
+## What this is
 
-## How it fits
+angelbase is a Heroku- and fly.io-style platform: you push code or pick an application, and the platform builds it, runs it in jails on FreeBSD hosts, and puts it behind HTTPS. Site and user documentation: <https://angelbase.ai.id> and <https://angelbase.ai.id/docs/>.
 
-```text
-                    console / API / landing page
-                                 │
-   runners ──gRPC──►  backend (PocketBase + Go)  ◄──gRPC── kproxy
-                       │  desired state,          routes + certificates
-                       │  deploys, TLS
-                       ▼
-                  SQLite (PocketBase data)
-```
+This repository is the backend. It is built on [PocketBase](https://pocketbase.io/) used as a Go framework, so collections, hooks, cron jobs and custom routes ship in one binary with an embedded SQLite database. The backend is the source of truth for namespaces, services, releases, runtimes, volumes, networks and domains. It does not run workloads itself: runners do, and the edge proxy serves traffic, both driven by the backend over gRPC.
+
+`angelcloud` is the project's code name. It still appears in binary names, service scripts, deploy paths and Go module paths, and those names are kept as they are.
+
+### Related repositories
+
+All in the [lemnicloud](https://github.com/lemnicloud) organization:
 
 | Repository | Role |
 |---|---|
-| `backend` | Control plane: API, collections, deploy orchestration, runner/edge gRPC |
-| `frontend` | Console SPA served under `/app` and the public landing page |
-| `runner` | Per-host agent: builds runtimes and services, runs cells as FreeBSD jails |
-| `kproxy` | Stateless HTTP/1.1, HTTP/2 and HTTP/3 edge |
-| `kproxy-logs-ingest` | Ships kproxy access logs to VictoriaLogs |
-| `runtimes` | Editable runtime catalog (FreeBSD userlands, languages, applications) |
-| `user-docs` | End-user documentation site |
-| `docs` | Design documents and operational runbooks |
+| [backend](https://github.com/lemnicloud/backend) | This repository: control plane, API, MCP server and `abcli` |
+| [frontend](https://github.com/lemnicloud/frontend) | Console SPA served under `/app`, and the landing page |
+| [runner](https://github.com/lemnicloud/runner) | Per-host agent that builds and runs services in FreeBSD jails |
+| [runtimes](https://github.com/lemnicloud/runtimes) | Runtime catalog: languages and applications services run on |
+| [kproxy](https://github.com/lemnicloud/kproxy) | Stateless Rust edge proxy |
+| [kproxy-logs-ingest](https://github.com/lemnicloud/kproxy-logs-ingest) | Collector for kproxy access logs |
+| [cli](https://github.com/lemnicloud/cli) | Small standalone JavaScript client; the full `abcli` is built from this repository |
+| [user-docs](https://github.com/lemnicloud/user-docs) | Source of the user documentation |
 
-Design documents live in the sibling `docs` repository; [`architecture.md`](../docs/architecture.md) is the best starting point.
+FreeBSD builds of software the platform runs: [workerd-freebsd-build](https://github.com/lemnicloud/workerd-freebsd-build), [workerd-example-service](https://github.com/lemnicloud/workerd-example-service), [pocketbase-freebsd-build](https://github.com/lemnicloud/pocketbase-freebsd-build), [vaultwarden-freebsd-build](https://github.com/lemnicloud/vaultwarden-freebsd-build), [wkhtmltopdf-freebsd-build](https://github.com/lemnicloud/wkhtmltopdf-freebsd-build).
+
+## Features
+
+- **Deploys.** A deploy snapshots a service's Git or editor source into a release and hands the build to a runner. Build scripts run in a throwaway jail, then new cells replace old ones slot by slot. Pushes can trigger deploys through GitHub, GitLab, Gitea or generic webhooks, or through the GitHub App integration.
+- **Environment and secrets.** Variables are stored encrypted and versioned per service. Changing them creates a new release that reuses the running code, and cells roll onto the new values.
+- **Placement and scaling.** A service's cells run on one runner, in the runner pool selected by its tier. Services can sleep when idle and wake on the next request.
+- **Runtimes.** Operator-defined runtimes are records that runners build into ZFS templates. The backend pins a runtime version per release and retires unused versions.
+- **Storage.** Volumes, snapshots, scheduled snapshots, volume exports (including to Google Drive), and S3-compatible access to volumes, with access policies the backend sends to runners.
+- **Networks.** Private namespace networks addressed by the backend.
+- **Edge and TLS.** The backend owns routes, ACME certificates, custom domains and encrypted certificate storage, and streams serving snapshots to kproxy edges over gRPC.
+- **Access control.** Browser sessions, namespace and user API keys with Read, Write or Delete access, and an OAuth authorization server for the CLI and MCP clients.
+- **Activity log.** Namespace changes are recorded with sanitized metadata.
+- **Observability.** The console and CLI read service logs and metrics through the backend, which queries VictoriaLogs and VictoriaMetrics. Logs and metrics are not stored in SQLite.
+- **Scheduled jobs** on services, with run history.
+- **Credits.** Tier prices per cell-hour, storage and export prices, and redeemable credit codes.
+- **Website serving.** With a built console, the backend serves the console, landing page, legal pages, API reference, `llms.txt`, and Markdown copies of the user docs.
+
+## Architecture
+
+```text
+   console (browser)      abcli       MCP clients
+          \                 |              /
+           \  HTTPS: REST API, /mcp, OAuth /
+            v               v             v
+        +-------------------------------------+
+        |  backend (PocketBase + Go)          |
+        |  SQLite: collections and state      |
+        +-------------------------------------+
+          ^ gRPC              ^ gRPC        | HTTP queries
+          |                   |             v
+     runners (jails)     kproxy edges   VictoriaLogs / VictoriaMetrics
+```
+
+Runners and edges connect to the backend's gRPC listener. Runners receive desired state, builds, file operations and shells; edges receive routes and certificates. Runners also receive their S3 storage policies this way. The protocols are in `api/runner/v1`, `api/edge/v1` and `api/storage/v1`.
 
 ## Requirements
 
-- Go 1.27.3 or newer (see `go.mod`).
-- PocketBase is a Go module dependency; there is nothing else to install for a basic run.
-- [Bun](https://bun.sh/) 1.4.4+ for `make api-lint` and for building the console.
-- `protoc` plus the pinned `protoc-gen-go` plugins for regenerating gRPC bindings.
-- SQLite is embedded; the database is a single file under `--dir`.
+- Go 1.27.3 or newer (see `go.mod`). PocketBase and SQLite are Go dependencies, so nothing else is needed to build and run the backend.
+- [Bun](https://bun.sh/), for `make api-lint`.
+- `protoc`, for `make proto` and `make proto-check`. The Go plugins are installed at pinned versions by the Makefile.
+- For `make deploy`: `ssh` and `scp` locally, and a FreeBSD host with `sudo`, `sqlite3` and `ansible-playbook`. `make deploy-cli` also needs `python3` locally.
 
-## Quick start
+The backend runs on any platform Go supports for local development. Runners, and therefore real workloads, need FreeBSD.
+
+## Build and run locally
 
 ```sh
-# Create the first superuser (role: operator).
+# Create an operator account.
 go run . superuser upsert admin@example.com '<a strong password>'
 
-# Start the API and dashboard on localhost.
+# Start the API and the PocketBase dashboard.
 go run . serve --http 127.0.0.1:8090
 ```
 
-Open:
+- `http://127.0.0.1:8090/_/` is the PocketBase dashboard, where operators edit platform records.
+- `http://127.0.0.1:8090/api/health` is the health check.
+- `http://127.0.0.1:8090/app/` serves the console when you pass a built console with `--consoleDir`.
 
-- `http://127.0.0.1:8090/_/` — PocketBase dashboard, used by operators to edit platform collections.
-- `http://127.0.0.1:8090/api/health` — liveness.
-- `http://127.0.0.1:8090/app/` — the console, if built and passed with `--consoleDir`.
+To work on the console, run the [frontend](https://github.com/lemnicloud/frontend) dev server instead; it proxies `/api` to `127.0.0.1:8090`.
 
-Without `--consoleDir` the backend serves only the API and dashboard. To develop the console locally, run the frontend's Vite server (it proxies `/api` to `127.0.0.1:8090`).
+A new installation has no regions, runner pools, tiers or runtimes. Operators create them as records. Users can sign in and look around, but can only create or change resources once their account is approved, which happens when they confirm their email or when an operator sets `approved` on the user.
 
-Users must be **approved** before they can create or change resources. On a fresh installation, approve the first account in the dashboard (`users.approved`) or follow the email verification flow described in [`install.md`](../docs/install.md).
-
-## Flags
-
-| Flag | Default | Purpose |
-|---|---|---|
-| `--http` | PocketBase default (`127.0.0.1:8090` for `serve`) | HTTP listen address |
-| `--dir` | `pb_data` | PocketBase data directory (database, uploads) |
-| `--consoleDir` | empty | Built console directory; serves `/app` and the landing page |
-| `--docsDir` | `docs` beside `consoleDir` | Built user docs, for `/llms.txt` and Markdown page variants |
-| `--grpcListen` | `127.0.0.1:7443` | Runner and edge gRPC listener. An empty value disables it |
-| `--grpcCert`, `--grpcKey` | empty | Optional TLS for the gRPC listener; set both or neither |
-
-Plaintext gRPC is the default, including over a private network or WireGuard. Set both certificate flags to require verified TLS.
-
-## What the control plane does
-
-- **Deploys.** `POST /api/services/{id}/deploy` snapshots the service's Git or editor source into a queued release and assigns source preparation to a runner. Build scripts run in a throwaway jail; healthy cells then roll in slot by slot.
-- **Placement and scale.** A service's cells stay on one runner, in the runner pool selected by its tier. Scaling adds cells or moves the service to a bigger tier.
-- **Environment.** Variables are stored encrypted, versioned per service, and applied by creating a new release. Changing only variables reuses the existing source tree.
-- **Runtimes.** Operator-defined FreeBSD userlands are records in `runtimes`; runners build them into ZFS templates. The backend decides which version a release pins and retires unused versions.
-- **Networks and volumes.** Namespace networks, WireGuard/VXLAN addressing, volumes, snapshots and scheduled backups are all coordinated here.
-- **Edge state.** The backend owns kproxy routes, ACME certificates, custom domains and encrypted certificate storage. Proxies receive only serving material, over gRPC.
-- **Observability.** The console and CLI query logs and metrics through backend proxies; logs and metrics never go into PocketBase's SQLite.
-- **Activity.** Namespace mutations are recorded in an append-only activity log with sanitized metadata.
-- **Console and docs.** The backend serves the SPA, the landing page, the API reference, legal pages, `llms.txt` and Markdown copies of user documentation.
-
-### Collections
-
-The full field-level schema and access rules are in [`collections.md`](../docs/collections.md). Collections fall into four groups:
-
-| Group | Collections |
-|---|---|
-| Identity and ownership | `users`, `namespaces`, `namespace_members`, API keys |
-| Services and runtime | `services`, `releases`, `deployments`, `cells`, `env_vars`, `volumes`, `networks`, `domains`, `service_routes` |
-| Platform configuration | `regions`, `runner_pools`, `tier_groups`, `tiers`, `runtimes`, `runtime_versions`, `platform_config`, `credit_codes` |
-| Infrastructure | `runners` (auth), `edges`, `pool_join_tokens`, `repo_orphans`, `repo_drops` |
-
-Runners are an auth collection, so API rules such as `runner = @request.auth.id` limit each agent to its own records. Edges are ordinary records with a separate shared credential used over gRPC.
-
-## API
-
-- **OpenAPI:** [`api/openapi.yaml`](api/openapi.yaml) is the source of truth. The backend embeds and serves it at `/api/openapi.json`; the console's API reference page loads that URL.
-- **Authentication:** browser sessions, namespace API keys, user API keys, and OAuth/MCP tokens. Keys carry Read, Read + Write, or Read + Write + Delete access. See [`api-keys.md`](../docs/api-keys.md).
-- **Runner and edge gRPC:** defined in `api/runner/v1`, `api/edge/v1` and `api/storage/v1`. The runner protocol is documented in [`runner-grpc.md`](../docs/runner-grpc.md); the edge protocol in [`kproxy.md`](../docs/kproxy.md).
-- **Internal endpoints:** `GET /internal/tls/ask` remains for the legacy Caddy edge and TLS permission checks.
-
-Key endpoints:
-
-| Endpoint | Auth | Purpose |
-|---|---|---|
-| `POST /api/services/{id}/deploy` | namespace writer | Queue a release and roll its cells |
-| `GET /api/services/{id}/releases/{release}/build-log` | namespace reader | Tail of the release's build output |
-| `PUT /api/services/{id}/env` | namespace writer | Replace environment variables in one new release |
-| `GET /api/platform/models` | signed-in user | Public tier groups with their tiers and runtimes |
-| `GET /api/namespaces/{id}/usage` | namespace reader | Limits and allocated resources |
-| `GET /api/monitoring/services/{id}` | namespace reader | Grafana dashboard URL with a signed token |
-| `POST /api/services/{id}/shell`, `.../exec` | namespace writer | Interactive shell or one-shot command in a cell |
-| `GET /internal/tls/ask?domain=` | none | Permit a platform host or verified custom domain |
-
-The complete contract is in the OpenAPI spec and the console's API reference.
-
-When you add or change a route, follow [`AGENTS.md`](AGENTS.md) and [`permissions-plan.md`](../docs/permissions-plan.md): register access in `internal/platform/access.go`, add the collection policy, and update `api/openapi.yaml` with `x-access-level`. `make api-lint` validates the spec.
-
-## Layout
-
-| Path | Contents |
-|---|---|
-| `main.go` | App wiring, static console/landing serving, operator subcommands |
-| `api/` | Shared types and generated gRPC bindings imported by the runner; OpenAPI spec |
-| `api/runnerpb/`, `api/edge/`, `api/storage/` | Generated protocol code and helpers |
-| `internal/migrations/` | Hand-written Go migrations, applied in order at startup |
-| `internal/platform/` | Hooks, access control, activity, deploy orchestration, gRPC servers, scheduler, certificates, edges |
-| `internal/platformkey/` | The platform root key and per-purpose derived ciphers |
-| `internal/abcli/` | The full command-line client implementation |
-| `internal/skills/` | Agent skill documents served to AI clients |
-| `cmd/abcli/` | CLI entry point |
-| `s3auth/` | SigV4 validation helpers for direct S3 |
-| `deploy/` | Per-service Ansible playbook and CLI publishing helpers |
-| `rc.d/` | FreeBSD service script |
-
-## Migrations and the database
-
-Migrations are written by hand in `internal/migrations/` and run when the server starts. Never generate them from dashboard edits. Collections are part of the code review, not live schema drift.
-
-The database is SQLite. Back it up with Litestream, `sqlite3 .backup`, or ZFS snapshots plus `zfs send`. The platform key (`platform.key`, stored beside the data directory) encrypts stored certificate keys and namespace keys; **it is not in the database backup**. Keep an off-host copy. If the key is missing while encrypted data exists, the backend refuses to start.
-
-## Tests
+To build the FreeBSD binary:
 
 ```sh
-go test ./...
-make api-lint        # validates api/openapi.yaml
-make proto-check     # regenerates protobuf bindings and fails on drift
+make all    # GOOS=freebsd GOARCH=amd64 by default; writes ./angelcloud-backend
 ```
-
-`go test ./...` includes end-to-end tests that start kproxy and a real gRPC connection when `KPROXY_TEST_BINARY` points at a built `kproxy` binary. See the kproxy README for the full command.
-
-## Command-line client
-
-The full `abcli` is built from this repository:
-
-```sh
-make cli             # cross-platform binaries and SHA256SUMS under dist/abcli/
-go build ./cmd/abcli # or just your current platform
-abcli --help
-```
-
-It authenticates with `ANGELBASE_URL` and `ANGELBASE_API_KEY` (a namespace or user API key), remembers the selected namespace, and covers services, environments, releases, deployments, domains, routes, networks, volumes, snapshots, jobs, backups, members, runtimes, tiers, actions and raw API requests. See [`abcli.md`](../docs/abcli.md) for the command map.
-
-> The standalone JavaScript client in the `cli` repository is a separate, minimal client. Use this binary for the complete command set.
-
-To publish CLI binaries, run `make deploy-cli` from a clean checkout and serve `dist/abcli/` from your download host. [`deploy/cli/Caddyfile`](deploy/cli/Caddyfile) is an example snippet.
-
-## Operator commands
-
-```sh
-angelcloud-backend superuser upsert <email> <password>   # create/update an operator
-angelcloud-backend serve --http 0.0.0.0:3000 --dir /var/db/angelcloud/pb
-angelcloud-backend migrate                               # apply pending migrations only
-angelcloud-backend namespace-zfs-key <namespace id>      # pipe a raw ZFS key to zfs(8)
-angelcloud-backend service-state <service id> running|stopped
-angelcloud-backend edge-configure-kproxy <edge id> \
-  --caddy-storage <caddy-data-dir> --env-file <new-env-file>
-```
-
-`namespace-zfs-key` refuses to write to a terminal; pipe it into the `zfs` command that needs it. `edge-configure-kproxy` imports existing Caddy TLS assets and writes a protected environment file with the new kproxy credential.
-
-## Deployment
-
-Each component is deployed as an Ansible-managed per-service directory (`/data/srv/apps/<component>.service` is one convention). This repository ships [`deploy/angelcloud-backend.service/`](deploy/angelcloud-backend.service/): copy it to the host, put the binary in `bin/` and the built console in `www/console/` (optionally the user docs in `www/docs/`), then run its `ansible.yaml`.
-
-```sh
-make all
-make deploy HOST=your-host.example.com APP=/srv/apps/angelcloud-backend.service
-```
-
-> The Makefile defaults describe the maintainers' development host. Always pass `HOST` and `APP` for your own deployment.
-
-`make deploy` backs up the binary and database, installs the new binary, runs the playbook, and waits for `/api/health`. Migrations run on start. A backend restart pauses new deploys; services that are already running keep serving their last state.
-
-For a first installation, see [`install.md`](../docs/install.md). For upgrades, backups, TLS and the platform key, see [`deploy.md`](../docs/deploy.md) and [`encryption.md`](../docs/encryption.md).
 
 ## Configuration
 
-Platform configuration is data, not code: records in `platform_config` are scoped `global` or `runner:<id>`, validated against a per-key JSON schema, and applied live. Operators edit these records in the dashboard. Secrets such as OAuth client secrets, Cloudflare DNS tokens and GitHub App keys live there (or in the backend's protected environment), not in the repository.
+### Flags
 
-Some features also read environment variables on the backend process:
+| Flag | Default | Purpose |
+|---|---|---|
+| `--http` | PocketBase default (`127.0.0.1:8090`) | HTTP listen address |
+| `--dir` | `pb_data` | PocketBase data directory |
+| `--consoleDir` | empty | Built console; enables `/app`, the landing page and other website routes |
+| `--docsDir` | `docs` beside `--consoleDir` | Built user docs, for `llms.txt` and Markdown pages |
+| `--grpcListen` | `127.0.0.1:7443` | gRPC listener for runners and edges; empty disables it |
+| `--grpcCert`, `--grpcKey` | empty | TLS certificate and key for the gRPC listener |
 
-| Variable | Used for |
+### Platform key
+
+On first start the backend creates `platform.key` beside the data directory (not inside it). It encrypts certificate keys, namespace keys and other sealed fields. Database backups do not include it, so keep a separate copy. If the key is missing while encrypted data exists, the backend refuses to start.
+
+### Platform settings
+
+Most settings are records in the `platform_config` collection, scoped `global` or `runner:<id>`, validated against a schema per key, and applied without a restart. Operators edit them in the dashboard. Credentials such as OAuth client secrets, DNS API tokens and the GitHub App key belong there or in the backend's protected environment file, never in the repository.
+
+For example, Google Drive exports are enabled by setting the global key `storage.export.google_drive` to `{"client_id": "...", "client_secret": "...", "redirect_url": "https://<host>/app/google-drive/callback"}`.
+
+### Environment variables
+
+| Variable | Read by | Purpose |
+|---|---|---|
+| `ANGELBASE_OAUTH_ISSUER` | backend | Public HTTPS origin used as the OAuth issuer. Defaults to `https://angelbase.ai.id` |
+| `CLOUDFLARE_API_TOKEN` | backend, once | Imported into `platform_config` by a migration if no token is stored yet |
+| `ANGELBASE_URL` | abcli | API origin. Defaults to `https://angelbase.ai.id` |
+| `ANGELBASE_API_KEY` | abcli | Namespace or user API key, instead of `abcli login` |
+| `ANGELBASE_NAMESPACE` | abcli | Namespace to use when the credential reaches several |
+| `ANGELBASE_CLI_FORMAT` | abcli | Default output format: `human`, `json`, `yaml` or `toon` |
+
+## Testing
+
+```sh
+go test ./...
+go vet ./...
+make api-lint      # lint api/openapi.yaml
+make proto-check   # regenerate the protobuf bindings and fail if they differ
+```
+
+Some end-to-end tests start a real kproxy. They are skipped unless `KPROXY_TEST_BINARY` points at a built `kproxy` binary.
+
+## Deployment
+
+The backend is deployed as a per-service directory on a FreeBSD host, managed by the Ansible playbook in [`deploy/angelcloud-backend.service/`](deploy/angelcloud-backend.service/ansible.yaml). The playbook installs a launcher and an rc.d script, loads an optional protected `env` file, and starts the `angelcloud_backend` service on `0.0.0.0:3000`. Its `acb_root` variable sets the directory; the default is `/data/srv/apps/angelcloud-backend.service`.
+
+`make deploy` builds the binary, copies it and the playbook to `HOST`, backs up the current binary and database under `APP/data/`, installs the new files, runs the playbook, and waits for `/api/health`. Migrations run when the service starts.
+
+The deploy targets need `HOST` (an ssh destination) and `APP` (the service directory on that host, matching the playbook's `acb_root`). Pass them on the command line:
+
+```sh
+make deploy HOST=deploy.example.com APP=/data/srv/apps/angelcloud-backend.service
+```
+
+or keep them in an untracked `local.mk` beside the Makefile:
+
+```make
+HOST = deploy.example.com
+APP  = /data/srv/apps/angelcloud-backend.service
+```
+
+Without them, `make deploy` and `make deploy-cli` stop with an error. Copy the built console to `APP/www/console/` and, optionally, the user docs to `APP/www/docs/`.
+
+[`rc.d/angelcloud_backend`](rc.d/angelcloud_backend) is a standalone rc.d script for installs that don't use the playbook.
+
+## abcli and the MCP server
+
+`abcli` is the command-line client for angelbase. Commands read as `abcli <noun> <verb>`, for example `abcli service deploy web` or `abcli env set web KEY=value`, and cover services, releases, deployments, environment, secrets, domains, routes, networks, volumes, snapshots, backups, jobs, webhooks, members, GitHub, runtimes and tiers. `abcli api` sends raw API requests.
+
+```sh
+go build ./cmd/abcli   # for this machine
+make cli               # all platforms, with SHA256SUMS, under dist/abcli/
+```
+
+Sign in with `abcli login`, or set `ANGELBASE_API_KEY`. Installing released binaries and using the CLI are covered in the [API keys guide](https://angelbase.ai.id/docs/api-keys/). `make deploy-cli` publishes a clean build to `APP/www/cli/` on `HOST`; [`deploy/cli/Caddyfile`](deploy/cli/Caddyfile) is an example of serving it.
+
+The backend serves an MCP server at `/mcp` (Streamable HTTP), authenticated with an API key or an OAuth access token. Its tools run abcli commands at the caller's access level, and it serves agent skills from [`internal/skills/`](internal/skills/). See the [MCP guide](https://angelbase.ai.id/docs/mcp/) for connecting clients.
+
+## API
+
+[`api/openapi.yaml`](api/openapi.yaml) is the API contract. The backend embeds it and serves it at `/api/openapi.json`; the console renders it at `/api/`. Each key-accessible operation declares the API key access it needs with `x-access-level`.
+
+## Project layout
+
+| Path | Contents |
 |---|---|
-| `ANGELBASE_OAUTH_ISSUER` | Public issuer URL for OAuth discovery |
-| `CLOUDFLARE_API_TOKEN` | One-time migration import of an existing DNS token |
+| `main.go` | App wiring, website serving, operator subcommands |
+| `agent_docs.go` | `llms.txt` and Markdown variants of the user docs |
+| `api/` | OpenAPI spec, shared types, and helpers used by the runner |
+| `api/runner/v1/`, `api/edge/v1/`, `api/storage/v1/` | Protobuf definitions and generated gRPC code |
+| `internal/platform/` | Hooks, access control, activity, deploys, gRPC servers, scheduler, certificates, edges, MCP |
+| `internal/migrations/` | Hand-written schema and data migrations, applied in order at startup |
+| `internal/pbauth/` | OAuth authorization server |
+| `internal/platformkey/` | Platform key and derived ciphers |
+| `internal/github/` | GitHub App and OAuth client |
+| `internal/abcli/` | abcli implementation, also used by the MCP server |
+| `internal/skills/` | Agent skills served over MCP |
+| `internal/apiformat/` | Translation between the API's JSON and YAML or TOON |
+| `cmd/abcli/` | abcli entry point |
+| `backup/` | Volume exports and the Google Drive destination |
+| `s3auth/` | SigV4 request validation, shared with the runner |
+| `deploy/` | Ansible playbook and CLI publishing scripts |
+| `rc.d/` | FreeBSD rc.d script |
 
-Runtime, pool and tier definitions are operator-created records. angelcloud ships with **no** runtimes, pools or tiers, so a new installation starts empty by design.
+### Operator subcommands
 
-Scheduled volume exports can use a user-connected Google Drive account. Set the global `platform_config` key `storage.export.google_drive` to a JSON object with `client_id`, `client_secret` and `redirect_url`; the OAuth callback is `/app/google-drive/callback`. Changes apply without a restart. See [`volume-backups.md`](../docs/volume-backups.md).
+Besides PocketBase's own commands (`serve`, `superuser`, `migrate`), the binary has:
+
+```sh
+angelcloud-backend namespace-zfs-key <namespace id> | zfs ...   # raw ZFS key, refuses a terminal
+angelcloud-backend service-state <service id> running|stopped
+angelcloud-backend edge-configure-kproxy <edge id> --caddy-storage <dir> --env-file <new file>
+```
 
 ## Contributing
 
-- Read [`AGENTS.md`](AGENTS.md) before changing routes, collection access, or namespace activity. It is the repository's contributor contract and applies to humans and agents alike.
-- Keep design docs in the `docs` repository.
-- Run `go test ./...`, `make api-lint` and `make proto-check` before sending a change.
-- Never commit credentials, platform keys, private keys, or production data.
+Issues and pull requests are welcome.
+
+- Read [AGENTS.md](AGENTS.md) before changing routes, collection access, or anything that mutates namespace data. Its rules apply to people and coding agents alike, and tests enforce them.
+- Write migrations by hand in `internal/migrations/`; don't generate them from dashboard edits.
+- Run `go test ./...`, `go vet ./...` and `make api-lint` before sending a change, and `make proto-check` if you touch a `.proto` file.
+- Never commit credentials, platform keys, private keys or production data.
+
+## Security
+
+Please report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 
 ## License
 
