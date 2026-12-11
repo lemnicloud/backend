@@ -68,6 +68,9 @@ type Platform struct {
 	githubWake         chan struct{}
 	githubCheckWake    chan string
 	githubCheckPending sync.Map
+	// githubBackground tracks GitHub calls started from hooks, such as cancelling the checks
+	// of a deleted service, so tests can wait for them.
+	githubBackground sync.WaitGroup
 	// probeLimits allows a burst of probes per service, then one every six seconds.
 	probeLimits *tokenBuckets
 	// probeClient replaces the edge client in tests.
@@ -281,6 +284,7 @@ func Register(app core.App) *Platform {
 			<-githubDone
 			<-githubChecksDone
 			<-githubWarmDone
+			p.githubBackground.Wait()
 			<-certDone
 			return te.Next()
 		})

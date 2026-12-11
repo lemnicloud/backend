@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,7 +54,12 @@ func (p *Platform) bindGitHubChecks() {
 	})
 	p.app.OnRecordAfterDeleteSuccess("services").BindFunc(func(e *core.RecordEvent) error {
 		if pending, ok := p.githubCheckPending.LoadAndDelete(e.Record.Id); ok {
-			p.cancelGitHubChecks(e.App, pending.(githubCheckCancellation))
+			// In the background: a slow GitHub must not hold up the delete request.
+			p.githubBackground.Add(1)
+			go func() {
+				defer p.githubBackground.Done()
+				p.cancelGitHubChecks(p.app, pending.(githubCheckCancellation))
+			}()
 		}
 		return e.Next()
 	})
@@ -118,20 +124,22 @@ func (p *Platform) cancelGitHubChecks(app core.App, pending githubCheckCancellat
 		app.Logger().Warn("minting a GitHub check token for a deleted service", "service", pending.serviceID, "error", err)
 		return
 	}
-	output := github.CheckOutput{
-		Title:   "Service deleted",
-		Summary: fmt.Sprintf("The `%s` service was deleted, so this deploy was cancelled.", pending.serviceName),
-	}
 	for _, runID := range pending.runs {
-		update := github.CheckRunUpdate{
-			Status:      "completed",
-			Conclusion:  "cancelled",
-			CompletedAt: time.Now().UTC().Format(time.RFC3339),
-			Output:      output,
-		}
-		if err := github.UpdateCheckRun(ctx, token, pending.repo, runID, update); err != nil {
+		if err := github.UpdateCheckRun(ctx, token, pending.repo, runID, githubServiceDeletedUpdate(pending.serviceName)); err != nil {
 			app.Logger().Warn("cancelling a GitHub check for a deleted service", "service", pending.serviceID, "run", runID, "error", err)
 		}
+	}
+}
+
+func githubServiceDeletedUpdate(serviceName string) github.CheckRunUpdate {
+	return github.CheckRunUpdate{
+		Status:      "completed",
+		Conclusion:  "cancelled",
+		CompletedAt: time.Now().UTC().Format(time.RFC3339),
+		Output: github.CheckOutput{
+			Title:   "Service deleted",
+			Summary: fmt.Sprintf("The `%s` service was deleted, so this deploy was cancelled.", serviceName),
+		},
 	}
 }
 
@@ -150,32 +158,52 @@ func (p *Platform) runGitHubChecks(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case id := <-p.githubCheckWake:
-			p.reconcileGitHubCheck(id)
+			p.reconcileGitHubCheck(ctx, id)
 		case <-ticker.C:
-			p.sweepGitHubChecks()
+			p.sweepGitHubChecks(ctx)
 		}
 	}
 }
 
-func (p *Platform) sweepGitHubChecks() {
+// githubCheckSweepPages bounds a sweep to the newest 2,000 qualifying deployments.
+const githubCheckSweepPages, githubCheckSweepPage = 10, 200
+
+// sweepGitHubChecks reconciles recent deployments of GitHub services itself. It runs on the
+// goroutine that drains the wake channel, so queueing them there would drop all but the
+// channel's buffer.
+func (p *Platform) sweepGitHubChecks(ctx context.Context) {
 	cutoff := types.NowDateTime().Add(-24 * time.Hour)
-	// Page past the newest 200 so older mismatched checks are swept too (bounded).
-	for page := 0; page < 10; page++ {
-		deployments, err := p.app.FindRecordsByFilter("deployments", "created > {:c}", "-created", 200, page*200, dbx.Params{"c": cutoff.String()})
-		if err != nil || len(deployments) == 0 {
+	for page := 0; page < githubCheckSweepPages; page++ {
+		ids, err := githubCheckSweepIDs(p.app, cutoff, page)
+		if err != nil || len(ids) == 0 {
 			return
 		}
-		for _, deployment := range deployments {
-			p.queueGitHubCheck(deployment.Id)
+		for _, id := range ids {
+			if ctx.Err() != nil {
+				return
+			}
+			p.reconcileGitHubCheck(ctx, id)
 		}
-		if len(deployments) < 200 {
+		if len(ids) < githubCheckSweepPage {
 			return
 		}
 	}
 }
 
-func (p *Platform) reconcileGitHubCheck(id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+// githubCheckSweepIDs is one page of recent deploys of GitHub services, newest first.
+func githubCheckSweepIDs(app core.App, cutoff types.DateTime, page int) ([]string, error) {
+	var ids []string
+	err := app.DB().Select("d.id").From("deployments d").
+		InnerJoin("services s", dbx.NewExp("s.id = d.service")).
+		Where(dbx.NewExp("s.git_provider = 'github' AND d.kind = 'deploy' AND d.created > {:c}", dbx.Params{"c": cutoff.String()})).
+		OrderBy("d.created DESC", "d.id DESC").
+		Limit(githubCheckSweepPage).Offset(int64(page * githubCheckSweepPage)).
+		Column(&ids)
+	return ids, err
+}
+
+func (p *Platform) reconcileGitHubCheck(ctx context.Context, id string) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	deployment, err := p.app.FindRecordById("deployments", id)
 	if err != nil {
@@ -260,6 +288,15 @@ func (p *Platform) reconcileGitHubCheck(id string) {
 			return
 		}
 		p.saveGitHubCheckState(id, strconv.FormatInt(run.ID, 10), wanted)
+		// The service may have been deleted while the run was being created: its delete
+		// captured the runs it could see, which didn't include this one yet.
+		if wanted == "in_progress" {
+			if _, err := p.app.FindRecordById("deployments", id); errors.Is(err, sql.ErrNoRows) {
+				if err := github.UpdateCheckRun(ctx, token, service.GetString("git_repo"), run.ID, githubServiceDeletedUpdate(service.GetString("name"))); err != nil {
+					p.app.Logger().Warn("cancelling a GitHub check for a deleted deployment", "deployment", id, "error", err)
+				}
+			}
+		}
 		return
 	}
 	runID, err := strconv.ParseInt(idHex, 10, 64)

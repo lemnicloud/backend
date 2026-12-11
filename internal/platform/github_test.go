@@ -551,7 +551,7 @@ func TestGitHubCheckRunLifecycle(t *testing.T) {
 		"service": service.Id, "namespace": f.ns.Id, "release": release.Id,
 		"kind": "deploy", "status": "checking_out",
 	})
-	f.p.reconcileGitHubCheck(deployment.Id)
+	f.p.reconcileGitHubCheck(context.Background(), deployment.Id)
 	deployment, _ = f.app.FindRecordById("deployments", deployment.Id)
 	if deployment.GetString("github_check_run_id") != "77" || deployment.GetString("github_check_state") != "in_progress" {
 		t.Fatalf("check state = %+v", deployment.PublicExport())
@@ -563,7 +563,7 @@ func TestGitHubCheckRunLifecycle(t *testing.T) {
 	if err := f.app.Save(deployment); err != nil {
 		t.Fatal(err)
 	}
-	f.p.reconcileGitHubCheck(deployment.Id)
+	f.p.reconcileGitHubCheck(context.Background(), deployment.Id)
 	deployment, _ = f.app.FindRecordById("deployments", deployment.Id)
 	if deployment.GetString("github_check_state") != "success" {
 		t.Fatalf("updated state = %q", deployment.GetString("github_check_state"))
@@ -582,6 +582,7 @@ func TestGitHubCheckRunLifecycle(t *testing.T) {
 	if err := f.app.Delete(service); err != nil {
 		t.Fatalf("delete service: %v", err)
 	}
+	f.p.githubBackground.Wait()
 	if updated == nil || updated["status"] != "completed" || updated["conclusion"] != "cancelled" {
 		t.Fatalf("cancel body = %+v", updated)
 	}
