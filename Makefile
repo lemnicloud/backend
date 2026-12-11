@@ -1,13 +1,29 @@
-# make: cross-compile for the FreeBSD host. make deploy: back up, install the
-# binary and this repo's playbook, run the playbook. Steps: docs/deploy.md.
-HOST   ?= edge.lemniskett.moe
+# make all: cross-compile for the FreeBSD host. make deploy: back up, install the
+# binary and this repo's playbook on HOST, run the playbook.
+#
+# deploy and deploy-cli need HOST (an ssh destination) and APP (the service
+# directory on that host). Pass them on the command line, or keep them in an
+# untracked local.mk beside this file:
+#
+#   HOST = deploy.example.com
+#   APP  = /data/srv/apps/angelcloud-backend.service
+-include local.mk
+
 GOOS   ?= freebsd
 GOARCH ?= amd64
-APP    ?= /data/srv/apps/angelcloud-backend.service
 BIN    := angelcloud-backend
 TMP    := /tmp/angelcloud-backend-deploy
 
 .PHONY: all deploy proto proto-check api-lint cli abcli deploy-cli
+
+ifneq ($(filter deploy deploy-cli,$(MAKECMDGOALS)),)
+ifeq ($(strip $(HOST)),)
+$(error HOST is not set. Pass HOST=<ssh destination> or set it in local.mk)
+endif
+ifeq ($(strip $(APP)),)
+$(error APP is not set. Pass APP=<service directory on HOST> or set it in local.mk)
+endif
+endif
 
 # Pinned beside go.mod. proto-check regenerates and fails if the committed files differ.
 PROTOC_GEN_GO := google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
