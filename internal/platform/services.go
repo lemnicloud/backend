@@ -40,7 +40,16 @@ func (p *Platform) bindServices() {
 				return err
 			}
 		}
-		return e.Next()
+		if err := e.Next(); err != nil {
+			return err
+		}
+		// Routes for runtime-default listeners are created here, after the
+		// insert but still inside the activity commit transaction, so the
+		// create request handler never wraps the source probe in a transaction.
+		if e.Record.GetString("parent") == "" && seededRuntimeDefaults(e.App, e.Record) {
+			return createRuntimeDefaultRoutes(e.App, e.Record)
+		}
+		return nil
 	})
 
 	// The current release and env version are written by the backend, never by users.
@@ -65,22 +74,14 @@ func (p *Platform) bindServices() {
 		}
 		// A create request without additional_ports accepts the runtime's
 		// defaults. An explicit list, including [], is the caller's choice.
-		seeded := false
+		// No transaction here: e.Next() runs the source probe in bindBranches,
+		// and the activity commit (bindActivity) starts its short transaction
+		// only around the final save, where the record-create hook inserts
+		// the default routes.
 		if _, supplied := info.Body["additional_ports"]; !supplied {
-			seeded = seedRuntimeDefaultPorts(e.App, e.Record)
+			seedRuntimeDefaultPorts(e.App, e.Record)
 		}
-		app := e.App
-		return app.RunInTransaction(func(tx core.App) error {
-			e.App = tx
-			defer func() { e.App = app }()
-			if err := e.Next(); err != nil {
-				return err
-			}
-			if !seeded {
-				return nil
-			}
-			return createRuntimeDefaultRoutes(tx, e.Record)
-		})
+		return e.Next()
 	})
 	p.app.OnRecordUpdateRequest("services").BindFunc(func(e *core.RecordRequestEvent) error {
 		if err := requireServicePortAdmin(e); err != nil {
