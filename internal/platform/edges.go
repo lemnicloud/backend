@@ -27,10 +27,11 @@ var (
 		"cells":          {"service", "desired_state", "actual_state", "ip", "ready_at", "release"},
 		"namespaces":     {"slug", "logs_account_id"},
 		"volumes":        {"namespace", "name", "s3", "public", "status", "runner", "desired_state"},
+		"pages":          {"namespace", "name", "region", "volume", "spa", "enabled"},
 		"kproxy_assets":  {"scope", "path", "ciphertext"},
 		"service_routes": {"service", "namespace", "path", "target", "strip_path", "exact", "target_port"},
 		"runtimes":       {"client_ip_header"},
-		"regions":        {"services_domain", "s3_domain"},
+		"regions":        {"services_domain", "s3_domain", "pages_domain"},
 		"runner_pools":   {"region"},
 		"tiers":          {"group"},
 		"tier_groups":    {"pool"},
@@ -94,7 +95,7 @@ func (p *Platform) bindEdges() {
 		}
 		return e.Next()
 	}
-	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs", "volumes", "service_routes", "kproxy_assets", "runtimes", "regions", "runner_pools", "tiers", "tier_groups"}
+	collections := []string{"platform_config", "edges", "services", "cells", "namespaces", "domains", "edge_configs", "volumes", "pages", "service_routes", "kproxy_assets", "runtimes", "regions", "runner_pools", "tiers", "tier_groups"}
 	p.app.OnRecordAfterCreateSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterDeleteSuccess(collections...).BindFunc(createdOrDeleted)
 	p.app.OnRecordAfterUpdateSuccess(collections...).BindFunc(updated)
@@ -105,7 +106,7 @@ func edgeRecordAffectsConfig(app core.App, r *core.Record) bool {
 	switch r.Collection().Name {
 	case "platform_config":
 		return edgePlatformConfigRecord(r) || edgePlatformConfigRecord(orig)
-	case "edges", "namespaces", "domains", "edge_configs", "service_routes", "regions", "runner_pools", "tiers", "tier_groups":
+	case "edges", "namespaces", "domains", "edge_configs", "pages", "service_routes", "regions", "runner_pools", "tiers", "tier_groups":
 		return true
 	case "kproxy_assets":
 		// CertMagic also stores accounts, locks and challenge tokens here. Only the files

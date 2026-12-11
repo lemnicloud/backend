@@ -454,6 +454,8 @@ func (x *ctx) servicePool(service string) (string, error) {
 type platformRegion struct {
 	ID, Name    string
 	DisplayName string `json:"display_name"`
+	S3Domain    string `json:"s3_domain,omitempty"`
+	PagesDomain string `json:"pages_domain,omitempty"`
 }
 
 // region finds a region by name or ID. Empty is the only region, when there is one.

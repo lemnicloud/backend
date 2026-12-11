@@ -112,6 +112,8 @@ tags:
     description: PocketBase deployment records.
   - name: networks
     description: PocketBase private network records.
+  - name: pages
+    description: PocketBase static site records.
   - name: volumes
     description: PocketBase volume records.
   - name: namespace_members
@@ -140,6 +142,7 @@ x-tagGroups:
       - releases
       - deployments
       - networks
+      - pages
       - volumes
       - namespace_members
       - domains
@@ -505,6 +508,105 @@ paths:
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
+  /api/collections/pages/records:
+    get:
+      operationId: listPages
+      x-access-level: read
+      summary: List pages
+      tags: [pages]
+      parameters: *pagination
+      responses:
+        "200": *recordPage
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    post:
+      operationId: createPage
+      x-access-level: write
+      summary: Create a page
+      description: >-
+        Creates a page in a region's pages domain. The region can't change later. A volume
+        can be connected now or later, and must be public, standalone, and in the page's
+        region.
+      tags: [pages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/PageUpdate'
+                - type: object
+                  required: [namespace, name, region]
+                  properties:
+                    namespace: { type: string, description: The key's namespace ID. }
+                    name: { type: string, description: DNS label within the namespace. }
+                    region: { type: string, description: "Region ID, from GET /api/platform/regions." }
+            example: { namespace: ns0000000000001, name: blog, region: rg0000000000001, spa: true }
+      responses:
+        "200":
+          description: Page.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Page' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/collections/pages/records/{id}:
+    get:
+      operationId: getPage
+      x-access-level: read
+      summary: Get a page
+      tags: [pages]
+      parameters: *idParameter
+      responses:
+        "200":
+          description: Page.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Page' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    patch:
+      operationId: updatePage
+      x-access-level: write
+      summary: Update a page
+      description: Connect or disconnect a volume, or change how the page serves.
+      tags: [pages]
+      parameters: *idParameter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PageUpdate' }
+            example: { volume: vol000000000001, spa: true }
+      responses:
+        "200":
+          description: Page.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Page' }
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    delete:
+      operationId: deletePage
+      x-access-level: delete
+      summary: Delete a page
+      description: Deletes the page. Its volume and its public S3 access stay.
+      tags: [pages]
+      parameters: *idParameter
+      responses:
+        "204": *deleted
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
   /api/collections/volumes/records:
     get:
       operationId: listVolumes
@@ -728,7 +830,7 @@ paths:
                   used: { $ref: '#/components/schemas/Usage' }
               example:
                 limits: { limit_build_seconds: 300, limit_build_mb: 1024 }
-                used: { cpu: 0.25, memory_mb: 256, storage_mb: 0, volume_used_bytes: 0, volume_snapshot_used_bytes: 0, networks: 0, credits_per_hour: 0, storage_credits_per_hour: 0, ondemand_estimated_credits_per_hour: 0, repo_mb: 0 }
+                used: { cpu: 0.25, memory_mb: 256, storage_mb: 0, volume_used_bytes: 0, volume_snapshot_used_bytes: 0, networks: 0, pages: 0, credits_per_hour: 0, storage_credits_per_hour: 0, ondemand_estimated_credits_per_hour: 0, repo_mb: 0 }
         "401": *unauthorized
         "404": *notFound
   /api/namespaces/{id}/activity:
@@ -2668,6 +2770,12 @@ components:
             namespace: { type: string, description: The key's namespace ID. }
             name: { type: string, description: DNS label within the namespace. }
             runtime: { type: string, description: Runtime record ID. }
+    PageUpdate:
+      type: object
+      properties:
+        volume: { type: string, description: "Public standalone volume ID in the page's region, or an empty string to disconnect." }
+        spa: { type: boolean, description: Serve index.html for extensionless paths that match no object. }
+        enabled: { type: boolean, description: Serve the page. Off answers 503. }
     VolumeUpdate:
       type: object
       properties:
@@ -2752,11 +2860,30 @@ components:
             limit_memory_mb: { type: integer, description: Memory override in MB. Zero inherits the default and -1 allows none. }
             limit_storage_mb: { type: integer, description: Storage override in MB. Zero inherits the default and -1 allows none. }
             limit_networks: { type: integer, description: Private network count override. Zero inherits the default and -1 allows none. }
+            limit_pages: { type: integer, description: Page count override. Zero inherits the default and -1 allows none. }
             limit_repo_mb: { type: integer, description: Repository quota override in MB. Zero inherits the default and -1 allows none. }
             limit_build_mb: { type: integer, description: Build quota override in MB. Zero inherits the default and -1 allows none. }
             limit_build_seconds: { type: integer, description: Build timeout override in seconds. Zero inherits the default and -1 allows none. }
       examples:
         - { id: ns0000000000001, collectionId: pbc_1736829489, collectionName: namespaces, created: "2026-11-30 10:00:00.000Z", updated: "2026-11-30 10:00:00.000Z", slug: example, kind: shared, credits: 1200000000, limit_cpu: 0 }
+    Page:
+      title: pages
+      allOf:
+        - $ref: '#/components/schemas/Record'
+        - properties:
+            collectionName: { type: string, const: pages }
+            namespace: { type: string, description: Namespace record ID. Fixed after creation. }
+            name: { type: string, description: DNS label within the namespace. Fixed after creation. }
+            region: { type: string, description: Region record ID. Fixed after creation. }
+            volume: { type: string, description: "Connected volume ID, or an empty string." }
+            spa: { type: boolean, description: Serve index.html for extensionless paths that match no object. }
+            enabled: { type: boolean, description: Serve the page. Off answers 503. }
+            host: { type: string, description: "Public hostname, or an empty string when the region or namespace is missing." }
+            url: { type: string, description: "Public URL, or an empty string." }
+            region_name: { type: string, description: The region's name. }
+            volume_name: { type: string, description: "The connected volume's name, or an empty string." }
+            status: { type: string, enum: [ready, disabled, needs_direct_s3, unconfigured, volume_unavailable, volume_wrong_region, volume_in_use, needs_s3, needs_public, namespace_restricted], description: Computed when returned. }
+            status_reason: { type: string, description: A sentence for people when the page is not ready. }
     Service:
       title: services
       allOf:
@@ -2890,6 +3017,7 @@ components:
         memory_mb: { type: integer, description: Memory in MB. }
         storage_mb: { type: integer, description: Volume capacity in MB. }
         networks: { type: integer, description: Private network count. }
+        pages: { type: integer, description: Page count. }
         limit_repo_mb: { type: integer, description: Repository quota in MB. }
         limit_build_mb: { type: integer, description: Build quota in MB. }
         limit_build_seconds: { type: integer, description: Build timeout in seconds. }
@@ -2902,6 +3030,7 @@ components:
         volume_used_bytes: { type: integer, description: Bytes used in volumes. }
         volume_snapshot_used_bytes: { type: integer, description: Bytes used in volume snapshots. }
         networks: { type: integer, description: Private network count. }
+        pages: { type: integer, description: Page count. }
         credits_per_hour: { type: number, description: Estimated total cost per hour in billionths of a US dollar. }
         storage_credits_per_hour: { type: number, description: Estimated storage cost per hour in billionths of a US dollar. }
         ondemand_estimated_credits_per_hour: { type: number, description: "Planning estimate for running on-demand services, in billionths of a US dollar per hour: one cell of each at its tier's rate, awake 25% of the time. Not part of credits_per_hour; billing charges the minutes a cell is awake." }

@@ -414,6 +414,9 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 	if err = appendStorageRoutes(app, edge, snap); err != nil {
 		return nil, err
 	}
+	if err = appendPageSites(app, edge, snap); err != nil {
+		return nil, err
+	}
 	if err = appendKproxyCertificates(app, edge, snap); err != nil {
 		return nil, err
 	}

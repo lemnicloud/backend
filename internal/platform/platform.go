@@ -143,6 +143,7 @@ func Register(app core.App) *Platform {
 	p.bindOnDemand()
 	p.bindBranches()
 	p.bindNetworks()
+	p.bindPages()
 	p.bindVolumes()
 	p.scheduledHandlers = map[string]scheduledJobHandler{"volume.snapshot": snapshotJobHandler{p: p}, "volume.export": backupJobHandler{p: p}}
 	p.bindScheduledJobs()

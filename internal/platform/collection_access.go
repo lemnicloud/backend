@@ -43,6 +43,8 @@ var collectionPolicies = map[string]collectionAccess{
 	"releases":    {namespaceField: "namespace", read: true, expand: map[string]string{"service": "name", "runtime": "name"}},
 	"deployments": {namespaceField: "namespace", read: true, expand: map[string]string{"service": "name", "release": "version", "from_release": "version"}},
 	"networks":    {namespaceField: "namespace", read: true, create: []string{"namespace", "name", "ip_range", "region"}, delete: true},
+	"pages": {namespaceField: "namespace", read: true, create: []string{"namespace", "name", "region", "volume", "spa", "enabled"},
+		update: []string{"volume", "spa", "enabled"}, delete: true, expand: map[string]string{"volume": "name"}},
 	"volumes": {namespaceField: "namespace", read: true, create: append([]string{"namespace", "name", "pool"}, volumeUpdateFields...), update: volumeUpdateFields, delete: true,
 		expand: map[string]string{"service": "name"}},
 	// Members are added by handle through POST /api/namespaces/{id}/members.

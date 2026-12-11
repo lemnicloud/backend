@@ -24,7 +24,7 @@ var activityExplicitActions = map[string]string{
 	"DELETE namespaces/{id}/github/connections/{connection}": "github.connection_disconnected",
 }
 
-var activityCollections = map[string]string{"namespaces": "namespace", "namespace_members": "member", "services": "service", "networks": "network", "volumes": "volume"}
+var activityCollections = map[string]string{"namespaces": "namespace", "namespace_members": "member", "services": "service", "networks": "network", "volumes": "volume", "pages": "page"}
 
 func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 	if e.Auth == nil || (e.Request.Method != "POST" && e.Request.Method != "PUT" && e.Request.Method != "PATCH" && e.Request.Method != "DELETE") {

@@ -216,6 +216,15 @@ func (p *Platform) bindNamespaces() {
 			return e.BadRequestError(msg, nil)
 		}
 		return e.App.RunInTransaction(func(txApp core.App) error {
+			pages, err := txApp.FindAllRecords("pages", dbx.HashExp{"namespace": ns.Id})
+			if err != nil {
+				return err
+			}
+			for _, page := range pages {
+				if err := txApp.Delete(page); err != nil {
+					return err
+				}
+			}
 			networks, err := txApp.FindAllRecords("networks", dbx.HashExp{"namespace": ns.Id})
 			if err != nil {
 				return err

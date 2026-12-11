@@ -112,6 +112,9 @@ func (p *Platform) bindVolumes() {
 				}
 				return apis.NewBadRequestError("Detach this volume from "+name+" first.", nil)
 			}
+			if page, err := tx.FindFirstRecordByFilter("pages", "volume = {:v}", dbx.Params{"v": v.Id}); err == nil && page != nil {
+				return apis.NewBadRequestError("Disconnect this volume from page "+page.GetString("name")+" first.", nil)
+			}
 			enabledSchedules, err := tx.CountRecords("scheduled_jobs", dbx.HashExp{"kind": []any{"volume.snapshot", "volume.export"}, "target_id": v.Id, "enabled": true})
 			if err != nil {
 				return err
@@ -192,6 +195,10 @@ func validateVolume(app core.App, v *core.Record) error {
 	if serviceID == "" {
 		v.Set("mount_path", "")
 		return nil
+	}
+	// A page's files are public, so an application's volume can't also become a website.
+	if page, err := app.FindFirstRecordByFilter("pages", "volume = {:v}", dbx.Params{"v": v.Id}); err == nil && page != nil {
+		return validation.Errors{"service": validation.NewError("validation_page", "This volume is connected to page "+page.GetString("name")+". Disconnect it first.")}
 	}
 	if v.GetString("desired_state") == "deleted" {
 		return validation.Errors{"service": validation.NewError("validation_deleting", "This volume is being deleted.")}

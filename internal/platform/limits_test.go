@@ -46,7 +46,7 @@ func superuserToken(t testing.TB, app core.App) string {
 // setDefaultLimits replaces the default namespace limits with the given keys' values.
 func setDefaultLimits(t testing.TB, app core.App, limits map[string]any) {
 	t.Helper()
-	for _, key := range []string{limitCPUKey, limitMemoryKey, limitStorageKey, limitNetworksKey, limitRepoKey} {
+	for _, key := range []string{limitCPUKey, limitMemoryKey, limitStorageKey, limitNetworksKey, limitPagesKey, limitRepoKey} {
 		if rec, err := app.FindFirstRecordByFilter("platform_config", "key = {:k} && scope = 'global'", map[string]any{"k": key}); err == nil {
 			if err := app.Delete(rec); err != nil {
 				t.Fatal(err)
@@ -63,7 +63,7 @@ func TestDefaultLimitValues(t *testing.T) {
 	for _, bad := range []struct {
 		key   string
 		value any
-	}{{limitCPUKey, "lots"}, {limitCPUKey, -1}, {limitMemoryKey, 1.5}, {limitStorageKey, map[string]any{"mb": 1}}, {limitNetworksKey, 1.5}, {limitRepoKey, 1.5}} {
+	}{{limitCPUKey, "lots"}, {limitCPUKey, -1}, {limitMemoryKey, 1.5}, {limitStorageKey, map[string]any{"mb": 1}}, {limitNetworksKey, 1.5}, {limitPagesKey, 1.5}, {limitRepoKey, 1.5}} {
 		if _, err := create(t, app, "platform_config", map[string]any{"key": bad.key, "scope": "global", "value": bad.value}); err == nil {
 			t.Errorf("%s = %v saved", bad.key, bad.value)
 		}
@@ -390,7 +390,7 @@ func TestNamespaceCreationAndQuota(t *testing.T) {
 				return app
 			},
 			ExpectedStatus:  200,
-			ExpectedContent: []string{`"limits":{"memory_mb":2048,"limit_build_seconds":300,"limit_build_mb":1024}`, `"used":{"cpu":0,"memory_mb":0,"storage_mb":0,"volume_used_bytes":0,"volume_snapshot_used_bytes":0,"networks":0,"credits_per_hour":0,"storage_credits_per_hour":0,"ondemand_estimated_credits_per_hour":0,"repo_mb":0}`},
+			ExpectedContent: []string{`"limits":{"memory_mb":2048,"limit_build_seconds":300,"limit_build_mb":1024}`, `"used":{"cpu":0,"memory_mb":0,"storage_mb":0,"volume_used_bytes":0,"volume_snapshot_used_bytes":0,"networks":0,"pages":0,"credits_per_hour":0,"storage_credits_per_hour":0,"ondemand_estimated_credits_per_hour":0,"repo_mb":0}`},
 		},
 		{
 			Name:            "outsiders don't",
@@ -722,5 +722,26 @@ func TestRepoQuota(t *testing.T) {
 	preparing, _ = app.FindRecordById("releases", preparing.Id)
 	if current.GetString("dataset") != "keep" || preparing.GetString("dataset") != "keep" || old.GetString("dataset") != "drop" {
 		t.Fatalf("datasets = current %s, preparing %s, old %s", current.GetString("dataset"), preparing.GetString("dataset"), old.GetString("dataset"))
+	}
+}
+
+// Pages count against the namespace's page limit and usage like networks.
+func TestPageUsageCounts(t *testing.T) {
+	app, ns, region, _, _ := pagesFixture(t)
+	newPage(t, app, ns, region, "one", "")
+	newPage(t, app, ns, region, "two", "")
+	if u, err := namespaceUsage(app, ns.Id, "", ""); err != nil || u.Pages != 2 {
+		t.Fatalf("usage pages = %d, %v", u.Pages, err)
+	}
+	setConfig(t, app, limitPagesKey, 3)
+	if l := namespaceLimits(app, ns); l.Pages == nil || *l.Pages != 3 {
+		t.Fatalf("default pages limit = %+v", l.Pages)
+	}
+	ns.Set("limit_pages", 1)
+	if err := app.Save(ns); err != nil {
+		t.Fatal(err)
+	}
+	if l := namespaceLimits(app, ns); l.Pages == nil || *l.Pages != 1 {
+		t.Fatalf("namespace pages limit = %+v", l.Pages)
 	}
 }

@@ -548,7 +548,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			return x.print(raw, view{Columns: []string{"name", "display_name", "country", "services_domain", "s3_domain", "ondemand_available"}})
+			return x.print(raw, view{Columns: []string{"name", "display_name", "country", "services_domain", "s3_domain", "pages_domain", "ondemand_available"}})
 		},
 	})
 	addCommand(&command{

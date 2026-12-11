@@ -4,6 +4,7 @@ import (
 	"net"
 	"regexp"
 	"sort"
+	"strings"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
@@ -12,6 +13,9 @@ import (
 
 // hostnameRe is a lowercase DNS name, such as edge1.internal.
 var hostnameRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// regionDomainFields are a region's hostname domains. No two may nest (see nested).
+var regionDomainFields = []string{"services_domain", "s3_domain", "pages_domain"}
 
 // Regions (docs/regions.md): a region has runner pools, edges and networks, and its own service
 // and S3 domains. A service is in its tier's region (tier → group → pool → region), a volume in
@@ -23,18 +27,44 @@ func (p *Platform) bindRegions() {
 		if orig := r.Original(); orig != nil && !r.IsNew() && orig.GetString("name") != r.GetString("name") {
 			return validation.Errors{"name": validation.NewError("validation_fixed", "A region's name can't change.")}
 		}
-		if r.GetString("s3_domain") != "" && r.GetString("s3_domain") == r.GetString("services_domain") {
-			return validation.Errors{"s3_domain": validation.NewError("validation_domain", "Use a different domain for S3 than for services.")}
+		// A domain is one region's only, and no region domain may sit inside another: kproxy
+		// picks a handler by domain suffix, so a nested domain would send hosts to the wrong
+		// one. Only a domain that changed is checked, so existing data that nests for services
+		// and S3 stays editable.
+		changed := func(field string) bool {
+			return r.IsNew() || r.GetString(field) != r.Original().GetString(field)
 		}
-		// A domain is one region's only: no region's service domain may be another's S3 domain.
-		for _, field := range []string{"services_domain", "s3_domain"} {
+		conflict := func(field, domain string) error {
+			for _, own := range regionDomainFields {
+				if own != field {
+					if d := r.GetString(own); d != "" && nested(domain, d) {
+						return validation.Errors{field: validation.NewError("validation_domain", "This domain overlaps "+d+". Use a domain that isn't inside another region domain.")}
+					}
+				}
+			}
+			others, err := e.App.FindAllRecords("regions")
+			if err != nil {
+				return err
+			}
+			for _, other := range others {
+				if other.Id == r.Id {
+					continue
+				}
+				for _, otherField := range regionDomainFields {
+					if d := other.GetString(otherField); d != "" && nested(domain, d) {
+						return validation.Errors{field: validation.NewError("validation_domain", "This domain overlaps "+d+". Use a domain that isn't inside another region domain.")}
+					}
+				}
+			}
+			return nil
+		}
+		for _, field := range regionDomainFields {
 			domain := r.GetString(field)
-			if domain == "" {
+			if domain == "" || !changed(field) {
 				continue
 			}
-			other, err := e.App.FindFirstRecordByFilter("regions", "id != {:id} && (services_domain = {:d} || s3_domain = {:d})", dbx.Params{"id": r.Id, "d": domain})
-			if err == nil && other != nil {
-				return validation.Errors{field: validation.NewError("validation_domain", "Region "+other.GetString("name")+" already uses this domain.")}
+			if err := conflict(field, domain); err != nil {
+				return err
 			}
 		}
 		return e.Next()
@@ -163,7 +193,21 @@ func storageDomain(app core.App, regionID string) string {
 	return ""
 }
 
-// regionDomains lists every region's service and S3 domains: hosts no custom domain may use.
+// pagesDomain is a region's Pages domain, or "" when Pages is off there.
+func pagesDomain(app core.App, regionID string) string {
+	if r := findRegion(app, regionID); r != nil {
+		return r.GetString("pages_domain")
+	}
+	return ""
+}
+
+// nested reports whether a equals b or one is a subdomain of the other.
+func nested(a, b string) bool {
+	return a == b || strings.HasSuffix(a, "."+b) || strings.HasSuffix(b, "."+a)
+}
+
+// regionDomains lists every region's service, S3 and Pages domains: hosts no custom domain
+// may use.
 func regionDomains(app core.App) []string {
 	regions, err := app.FindAllRecords("regions")
 	if err != nil {
@@ -171,7 +215,7 @@ func regionDomains(app core.App) []string {
 	}
 	var out []string
 	for _, r := range regions {
-		for _, field := range []string{"services_domain", "s3_domain"} {
+		for _, field := range regionDomainFields {
 			if d := r.GetString(field); d != "" {
 				out = append(out, d)
 			}
@@ -246,13 +290,15 @@ type RegionInfo struct {
 	Country        string `json:"country"`
 	ServicesDomain string `json:"services_domain"`
 	S3Domain       string `json:"s3_domain,omitempty"`
+	// PagesDomain is where page hostnames live, or "" when Pages is off in this region.
+	PagesDomain string `json:"pages_domain,omitempty"`
 	// OnDemand reports whether On-demand services can sleep and wake in this region.
 	OnDemand bool `json:"ondemand_available"`
 }
 
 func regionInfo(app core.App, r *core.Record) RegionInfo {
 	return RegionInfo{ID: r.Id, Name: r.GetString("name"), DisplayName: r.GetString("display_name"), Country: r.GetString("country"),
-		ServicesDomain: r.GetString("services_domain"), S3Domain: r.GetString("s3_domain"), OnDemand: regionOnDemand(app, r.Id)}
+		ServicesDomain: r.GetString("services_domain"), S3Domain: r.GetString("s3_domain"), PagesDomain: r.GetString("pages_domain"), OnDemand: regionOnDemand(app, r.Id)}
 }
 
 // ListRegions lists the enabled regions in order, with whether any tier is on offer there.

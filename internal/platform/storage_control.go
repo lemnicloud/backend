@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -394,6 +395,40 @@ func appendStorageRoutes(app core.App, edge *core.Record, snap *edgev1.Snapshot)
 		}
 		snap.StorageBuckets = append(snap.StorageBuckets, &edgev1.StorageBucket{NamespaceId: ns.Id, NamespaceSlug: ns.GetString("slug"), VolumeId: v.Id, Name: v.GetString("name"), RunnerId: r.Id, Endpoint: r.GetString("grpc_endpoint"), InstanceId: r.GetString("storage_instance"), EdgeToken: token, LogsAccountId: fmt.Sprint(ns.GetInt("logs_account_id")), CreatedUnixMs: v.GetDateTime("created").Time().UnixMilli()})
 	}
+	return nil
+}
+
+// appendPageSites adds the region's pages, available or not, so the edge answers 503 for a
+// misconfigured page instead of 404.
+func appendPageSites(app core.App, edge *core.Record, snap *edgev1.Snapshot) error {
+	region := edge.GetString("region")
+	snap.PagesDomain = pagesDomain(app, region)
+	if snap.PagesDomain == "" {
+		return nil
+	}
+	pages, err := app.FindRecordsByFilter("pages", "region = {:r}", "id", 0, 0, dbx.Params{"r": region})
+	if err != nil {
+		return err
+	}
+	for _, page := range pages {
+		ns, err := app.FindRecordById("namespaces", page.GetString("namespace"))
+		if err != nil {
+			return err
+		}
+		_, _, available := pageStatus(app, page)
+		snap.PageSites = append(snap.PageSites, &edgev1.PageSite{
+			PageId:        page.Id,
+			PageName:      page.GetString("name"),
+			NamespaceId:   ns.Id,
+			NamespaceSlug: ns.GetString("slug"),
+			VolumeId:      page.GetString("volume"),
+			VolumeName:    relationName(app, "volumes", page.GetString("volume")),
+			Spa:           page.GetBool("spa"),
+			Available:     available,
+			LogsAccountId: fmt.Sprint(ns.GetInt("logs_account_id")),
+		})
+	}
+	sort.Slice(snap.PageSites, func(i, j int) bool { return snap.PageSites[i].PageId < snap.PageSites[j].PageId })
 	return nil
 }
 

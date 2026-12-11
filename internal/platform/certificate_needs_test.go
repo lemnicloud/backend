@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tests"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
@@ -123,5 +124,60 @@ func TestPruneCertificatesKeepsWhatIsNeededOrValid(t *testing.T) {
 	}
 	if !storage.Exists(ctx, valid) || !storage.Exists(ctx, needed) {
 		t.Fatal("a valid or needed certificate was deleted")
+	}
+}
+
+// A page adds its namespace's Pages wildcard, once per namespace and only in its own region.
+func TestCertificateNeedsPages(t *testing.T) {
+	app, svc, _ := domainFixture(t)
+	edge := kproxyEdge(t, app)
+	edge.Set("dns_provider", "cloudflare")
+	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	slug := ns.GetString("slug")
+	region := testRegion(t, app)
+	region.Set("pages_domain", "pages.example.com")
+	if err := app.Save(region); err != nil {
+		t.Fatal(err)
+	}
+	setConfig(t, app, "storage.direct_namespaces", []string{ns.Id})
+	want := "*." + slug + ".pages.example.com"
+	find := func() *certificateNeed {
+		t.Helper()
+		needs, err := certificateNeeds(app, edge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range needs {
+			if needs[i].subject == want {
+				return &needs[i]
+			}
+		}
+		return nil
+	}
+	if find() != nil {
+		t.Fatal("a region without pages asked for a Pages certificate")
+	}
+	mustCreate(t, app, "pages", map[string]any{"namespace": ns.Id, "name": "blog", "region": region.Id, "enabled": true})
+	need := find()
+	if need == nil || !need.dns || need.storage || need.scope != ns.Id {
+		t.Fatalf("a page's certificate: %+v", need)
+	}
+	// A second page in the same namespace still needs one certificate.
+	mustCreate(t, app, "pages", map[string]any{"namespace": ns.Id, "name": "shop", "region": region.Id, "enabled": true})
+	if needs, _ := certificateNeeds(app, edge); len(needs) != 2 {
+		t.Fatalf("two pages asked for %d certificates", len(needs))
+	}
+	// The last page takes it away.
+	pages, err := app.FindAllRecords("pages", dbx.HashExp{"namespace": ns.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pages {
+		if err := app.Delete(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if find() != nil {
+		t.Fatal("the Pages certificate stayed after the last page")
 	}
 }

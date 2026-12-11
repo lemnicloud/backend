@@ -99,6 +99,19 @@ func certificateNeeds(app core.App, edge *core.Record) ([]certificateNeed, error
 		}
 	}
 
+	if domain := region.GetString("pages_domain"); domain != "" {
+		pages, err := app.FindRecordsByFilter("pages", "region = {:r}", "id", 0, 0, dbx.Params{"r": region.Id})
+		if err != nil {
+			return nil, err
+		}
+		for _, page := range pages {
+			ns := page.GetString("namespace")
+			if slug := slugs[ns]; slug != "" {
+				add(certificateNeed{subject: "*." + slug + "." + domain, scope: ns, dns: true})
+			}
+		}
+	}
+
 	domains, err := app.FindAllRecords("domains")
 	if err != nil {
 		return nil, err

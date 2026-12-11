@@ -12,7 +12,7 @@ import (
 // beside the test region.
 func secondRegion(t *testing.T, app core.App, runtimeID string) (region, pool, tier *core.Record) {
 	t.Helper()
-	region = mustCreate(t, app, "regions", map[string]any{"name": "jkt1", "display_name": "Jakarta", "country": "ID", "services_domain": "jkt.example.com", "s3_domain": "s3.jkt.example.com", "enabled": true, "sort_order": 1})
+	region = mustCreate(t, app, "regions", map[string]any{"name": "jkt1", "display_name": "Jakarta", "country": "ID", "services_domain": "jkt.example.com", "s3_domain": "s3-jkt.example.com", "enabled": true, "sort_order": 1})
 	pool = mustCreate(t, app, "runner_pools", map[string]any{"name": "jkt-x", "cpu_overcommit": 1, "memory_overcommit": 1, "region": region.Id})
 	tier = mustCreate(t, app, "tiers", map[string]any{"name": "ax1", "pool": pool.Id, "cpu": 0.25, "memory_mb": 256, "enabled": true, "public": true})
 	rt, err := app.FindRecordById("runtimes", runtimeID)
@@ -188,5 +188,56 @@ func TestEdgesServeOnlyTheirRegion(t *testing.T) {
 	}
 	if got := edgeDialAddress(app, testRegion(t, app).Id); got != "127.0.0.1:443" {
 		t.Fatalf("fallback dial address = %q", got)
+	}
+}
+
+// Region domains may not equal or nest with each other, in this region or across regions.
+// A region's Pages domain keeps custom domains off page hostnames.
+func TestRegionDomainsDoNotNest(t *testing.T) {
+	app := newApp(t)
+	home := testRegion(t, app) // services_domain apps.test
+	for _, tc := range []struct {
+		name   string
+		fields map[string]any
+	}{
+		{"equal services", map[string]any{"services_domain": "apps.test"}},
+		{"under services", map[string]any{"services_domain": "pages.apps.test"}},
+		{"above services", map[string]any{"services_domain": "test"}},
+		{"own s3", map[string]any{"services_domain": "one.example.com", "s3_domain": "s3.one.example.com"}},
+		{"own pages", map[string]any{"services_domain": "two.example.com", "pages_domain": "two.example.com"}},
+	} {
+		fields := map[string]any{"name": strings.ReplaceAll(tc.name, " ", "-"), "display_name": "Bad", "country": "SG", "enabled": true}
+		for k, v := range tc.fields {
+			fields[k] = v
+		}
+		if _, err := create(t, app, "regions", fields); err == nil || !strings.Contains(err.Error(), "overlaps") {
+			t.Errorf("%s was accepted: %v", tc.name, err)
+		}
+	}
+
+	// A label boundary is not nesting, and empty values are ignored.
+	if _, err := create(t, app, "regions", map[string]any{"name": "boundary", "display_name": "Boundary", "country": "SG", "services_domain": "ba.test", "enabled": true}); err != nil {
+		t.Errorf("ba.test was taken for apps.test: %v", err)
+	}
+
+	// Across regions, a new region may not use or sit inside another region's domains.
+	secondRegion(t, app, mustCreate(t, app, "runtimes", map[string]any{"name": "pagesrt", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "enabled": true}).Id)
+	for _, domain := range []string{"jkt.example.com", "pages.jkt.example.com"} {
+		if _, err := create(t, app, "regions", map[string]any{"name": "cross" + strings.ReplaceAll(domain, ".", "-"), "display_name": "Cross", "country": "SG", "services_domain": domain, "enabled": true}); err == nil {
+			t.Errorf("%s was taken for another region's domain", domain)
+		}
+	}
+
+	// A custom domain may not be a page hostname or sit under the Pages domain.
+	home, _ = app.FindRecordById("regions", home.Id)
+	home.Set("pages_domain", "pages.test")
+	if err := app.Save(home); err != nil {
+		t.Fatal(err)
+	}
+	if customHostnameAllowed(app, "blog.pages.test") || customHostnameAllowed(app, "pages.test") {
+		t.Error("a custom domain under the Pages domain was allowed")
+	}
+	if !customHostnameAllowed(app, "notpages.test") {
+		t.Error("an unrelated custom domain was refused")
 	}
 }

@@ -25,6 +25,7 @@ var resolveKinds = map[string]resolveKind{
 	"service":    {collection: "services", field: "name"},
 	"volume":     {collection: "volumes", field: "name"},
 	"network":    {collection: "networks", field: "name"},
+	"page":       {collection: "pages", field: "name"},
 	"secret":     {collection: "secrets", field: "name", nocase: true},
 	"job":        {collection: "scheduled_jobs", field: "name"},
 	"backup":     {collection: "backup_connections", field: "name"},

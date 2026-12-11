@@ -43,6 +43,7 @@ type Limits struct {
 	MemoryMB  *int     `json:"memory_mb,omitempty"`
 	StorageMB *int     `json:"storage_mb,omitempty"`
 	Networks  *int     `json:"networks,omitempty"`
+	Pages     *int     `json:"pages,omitempty"`
 	// RepoQuotaMB caps the namespace's repository datasets, in MB.
 	RepoQuotaMB *int `json:"limit_repo_mb,omitempty"`
 	// BuildSeconds is the longest one build may run, in seconds. 0 allows no builds.
@@ -60,6 +61,7 @@ type Usage struct {
 	VolumeUsedBytes         int64 `json:"volume_used_bytes"`
 	VolumeSnapshotUsedBytes int64 `json:"volume_snapshot_used_bytes"`
 	Networks                int   `json:"networks"`
+	Pages                   int   `json:"pages"`
 	// CreditsPerHour is the running cells plus storage, at the sizes now.
 	CreditsPerHour float64 `json:"credits_per_hour"`
 	// StorageCreditsPerHour is the storage part of CreditsPerHour: repository bytes and volume
@@ -89,6 +91,7 @@ const (
 	limitMemoryKey    = "namespaces.limit_memory_mb"
 	limitStorageKey   = "namespaces.limit_storage_mb"
 	limitNetworksKey  = "namespaces.limit_networks"
+	limitPagesKey     = "namespaces.limit_pages"
 	limitRepoKey      = "namespaces.limit_repo_mb"
 	limitBuildSecKey  = "namespaces.limit_build_seconds"
 	limitBuildMBKey   = "namespaces.limit_build_mb"
@@ -105,7 +108,7 @@ func validateLimitConfig(key, raw string) error {
 		switch key {
 		case limitCPUKey:
 			msg = "Must be a number of vCPU, 0 or more."
-		case limitNetworksKey:
+		case limitNetworksKey, limitPagesKey:
 			msg = "Must be a whole number, 0 or more."
 		case limitRepoKey, limitBuildMBKey:
 			msg = "Must be a whole number of MB, 0 or more."
@@ -153,7 +156,7 @@ func userMayCreateNamespaces(app core.App, user *core.Record) bool {
 
 // namespaceLimitFields are a namespace's own limits: 0 uses the default, -1 allows none.
 // credits is not one of them. 0 is an empty balance and a negative number is debt.
-var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "limit_networks", "limit_repo_mb", "limit_build_seconds", "limit_build_mb"}
+var namespaceLimitFields = []string{"limit_cpu", "limit_memory_mb", "limit_storage_mb", "limit_networks", "limit_pages", "limit_repo_mb", "limit_build_seconds", "limit_build_mb"}
 
 // namespaceLimits is a namespace's effective limits: the platform default, with the
 // namespace's own limit fields taking precedence one by one.
@@ -177,6 +180,10 @@ func namespaceLimits(app core.App, ns *core.Record) Limits {
 		networks := int(v)
 		l.Networks = &networks
 	}
+	if v, ok := configNumber(app, limitPagesKey); ok {
+		pages := int(v)
+		l.Pages = &pages
+	}
 	if v := ns.GetFloat("limit_cpu"); v != 0 {
 		cpu := max(v, 0)
 		l.CPU = &cpu
@@ -192,6 +199,10 @@ func namespaceLimits(app core.App, ns *core.Record) Limits {
 	if v := ns.GetInt("limit_networks"); v != 0 {
 		networks := max(v, 0)
 		l.Networks = &networks
+	}
+	if v := ns.GetInt("limit_pages"); v != 0 {
+		pages := max(v, 0)
+		l.Pages = &pages
 	}
 	if v, ok := configNumber(app, limitRepoKey); ok {
 		repo := int(v)
@@ -286,7 +297,12 @@ func namespaceUsage(app core.App, namespaceID, exceptService, exceptVolume strin
 	if err != nil {
 		return u, err
 	}
+	pages, err := app.CountRecords("pages", dbx.HashExp{"namespace": namespaceID})
+	if err != nil {
+		return u, err
+	}
 	u.CPU, u.MemoryMB, u.StorageMB, u.VolumeUsedBytes, u.Networks, u.CreditsPerHour = compute.CPU, compute.Memory, storage.MB, 0, int(networks), compute.Credits
+	u.Pages = int(pages)
 	u.OndemandEstimatedCreditsPerHour = compute.Ondemand * ondemandAwakeShare
 	var usedBytes struct {
 		Bytes     int64 `db:"bytes"`
@@ -489,6 +505,34 @@ func checkNetworkLimits(app core.App, network *core.Record) error {
 	return validation.Errors{"namespace": validation.NewError("validation_limit_networks", fmt.Sprintf(
 		"This namespace can have %s, and it already has %s.",
 		formatCount(*limit, "network"), formatCount(int(used), "network")))}
+}
+
+// checkPageLimits refuses another page once the namespace is at its limit.
+func checkPageLimits(app core.App, page *core.Record) error {
+	if !page.IsNew() {
+		return nil
+	}
+	ns, err := app.FindRecordById("namespaces", page.GetString("namespace"))
+	if err != nil {
+		return nil // validated elsewhere
+	}
+	limit := namespaceLimits(app, ns).Pages
+	if limit == nil {
+		return nil
+	}
+	used, err := app.CountRecords("pages", dbx.HashExp{"namespace": ns.Id})
+	if err != nil {
+		return err
+	}
+	if used < int64(*limit) {
+		return nil
+	}
+	if *limit == 0 {
+		return validation.Errors{"namespace": validation.NewError("validation_limit_pages", "This namespace can't have a page.")}
+	}
+	return validation.Errors{"namespace": validation.NewError("validation_limit_pages", fmt.Sprintf(
+		"This namespace can have %s, and it already has %s.",
+		formatCount(*limit, "page"), formatCount(int(used), "page")))}
 }
 
 func formatCount(n int, noun string) string {
