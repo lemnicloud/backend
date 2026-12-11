@@ -89,11 +89,21 @@ func (p *Platform) bindRuntimes() {
 	})
 
 	queue := func(e *core.RecordEvent) error {
-		if _, err := queueRuntimeVersions(e.App, e.Record); err != nil {
+		force := e.Record.GetBool("@pbInternal_rebuild")
+		if _, err := queueRuntimeVersionsWith(e.App, e.Record, force); err != nil {
 			e.App.Logger().Error("queueing runtime versions", "runtime", e.Record.Id, "error", err)
 		}
 		return e.Next()
 	}
+	// rebuild is an operator switch. Setting it stores false again and queues a
+	// new version even when the definition already has one, like charge_credits.
+	p.app.OnRecordUpdate("runtimes").BindFunc(func(e *core.RecordEvent) error {
+		if e.Record.GetBool("rebuild") {
+			e.Record.Set("rebuild", false)
+			e.Record.Set("@pbInternal_rebuild", true)
+		}
+		return e.Next()
+	})
 	// Versions that become unused after the newest build stay until the next day.
 	// A new version is queued only when the definition hash changes.
 	p.app.Cron().MustAdd("retireRuntimeVersions", "@daily", func() { retireUnusedRuntimeVersions(p.app) })
@@ -429,7 +439,8 @@ func parseDefaultAdditionalPorts(raw string, primary int) ([]RuntimeAdditionalPo
 
 // parseRuntimeRequirements reads a runtime's requirements. An empty field means none.
 // Unknown keys are refused, so a typo is not silently ignored.
-func parseRuntimeRequirements(raw string) (*RuntimeRequirements, error) {	raw = strings.TrimSpace(raw)
+func parseRuntimeRequirements(raw string) (*RuntimeRequirements, error) {
+	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "null" {
 		return nil, nil
 	}
@@ -524,6 +535,14 @@ func releaseEntrypoint(app core.App, svc *core.Record, fallback string) string {
 // already has a matching version queued, building, or ready is left alone.
 // The count is how many versions were queued.
 func queueRuntimeVersions(app core.App, runtime *core.Record) (int, error) {
+	return queueRuntimeVersionsWith(app, runtime, false)
+}
+
+// queueRuntimeVersionsWith queues a fresh version when force is set even if a
+// ready version already matches the definition. A version of the same definition
+// that is still queued or building is left alone, so a repeated rebuild does not
+// build twice.
+func queueRuntimeVersionsWith(app core.App, runtime *core.Record, force bool) (int, error) {
 	if !runtime.GetBool("enabled") {
 		return 0, nil
 	}
@@ -543,15 +562,26 @@ func queueRuntimeVersions(app core.App, runtime *core.Record) (int, error) {
 			}
 			latest := 0
 			current := false
+			pending := false
 			for _, v := range existing {
 				latest = max(latest, v.GetInt("version"))
 				status := v.GetString("status")
-				if v.GetString("definition_hash") == hash && status != "failed" && status != "retired" {
+				if v.GetString("definition_hash") != hash {
+					continue
+				}
+				if status == "queued" || status == "building" {
+					pending = true
+				}
+				if status != "failed" && status != "retired" {
 					current = true
 				}
 			}
+			// A rebuild is not repeated while this definition is still building.
+			if pending {
+				continue
+			}
 			// A definition change still queues beside an in-progress build of the old one.
-			if current {
+			if current && !force {
 				continue
 			}
 			v := core.NewRecord(col)

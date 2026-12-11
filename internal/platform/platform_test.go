@@ -350,6 +350,55 @@ func TestRuntimeVersionsQueueOnDefinitionChange(t *testing.T) {
 	}
 }
 
+func TestRuntimeRebuildQueuesAgain(t *testing.T) {
+	app := newApp(t)
+	pool := mustCreate(t, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	rt := mustCreate(t, app, "runtimes", map[string]any{
+		"name": "none", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true,
+	})
+	versions := func() []*core.Record {
+		vs, err := app.FindAllRecords("runtime_versions", dbx.HashExp{"runtime": rt.Id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return vs
+	}
+	vs := versions()
+	if len(vs) != 1 {
+		t.Fatalf("want one queued version, got %d", len(vs))
+	}
+	// A finished build of the current definition would otherwise leave rebuild a no-op.
+	vs[0].Set("status", "ready")
+	if err := app.Save(vs[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	hash := rt.GetString("definition_hash")
+	rt.Set("rebuild", true)
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	if rt.GetBool("rebuild") {
+		t.Error("rebuild stayed true after the save")
+	}
+	vs = versions()
+	if len(vs) != 2 {
+		t.Fatalf("rebuild queued %d versions, want 2", len(vs))
+	}
+	if vs[1].GetInt("version") != 2 || vs[1].GetString("definition_hash") != hash || vs[1].GetString("status") != "queued" {
+		t.Errorf("rebuild queued v%d %s %s", vs[1].GetInt("version"), vs[1].GetString("definition_hash"), vs[1].GetString("status"))
+	}
+
+	// A queued rebuild is not repeated while it is still building.
+	rt.Set("rebuild", true)
+	if err := app.Save(rt); err != nil {
+		t.Fatal(err)
+	}
+	if vs = versions(); len(vs) != 2 {
+		t.Errorf("rebuild queued %d versions while one was pending, want 2", len(vs))
+	}
+}
+
 func TestPlatformConfigSchema(t *testing.T) {
 	app := newApp(t)
 	schema := `{"type": "integer", "minimum": 1}`
