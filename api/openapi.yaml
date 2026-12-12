@@ -1125,7 +1125,7 @@ paths:
       description: >-
         Lists the enabled regions that have tiers on offer, in display order: each region's
         id, name, display_name, country (ISO 3166-1 alpha-2), services_domain, s3_domain,
-        and whether On-demand services can sleep and wake there (ondemand_available). A
+        pages_domain (the domain its pages are served under, when it has one), and whether On-demand services can sleep and wake there (ondemand_available). A
         service runs in its tier's region; a network belongs to one region.
       tags: [Platform]
       responses:

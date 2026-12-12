@@ -8,7 +8,7 @@ import (
 )
 
 func init() {
-	addNoun(noun{Name: "page", Short: "Publish a static site from a volume", Group: "storage"})
+	addNoun(noun{Name: "page", Short: "Publish static sites from volumes", Group: "storage"})
 
 	pageFlags := []flag{
 		{Name: "spa", Kind: kindBool, Help: "Serve index.html for extensionless paths that match no object."},

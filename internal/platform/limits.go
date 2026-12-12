@@ -21,6 +21,7 @@ import (
 //   - storage_mb: the sizes of its volumes (thin, so this is what may be written, not
 //     what has been).
 //   - networks: how many private networks it has.
+//   - pages: how many pages (static sites) it has.
 //   - limit_repo_mb: the cap on the namespace's repository datasets. The runner sets it
 //     as the ZFS quota of repos/<namespace>. It is not checked when a service is saved.
 //   - limit_build_seconds: the longest one build may run. The runner stops a build that
@@ -30,10 +31,10 @@ import (
 //
 // Operators set one default for every namespace in platform_config, a plain number per key
 // (namespaces.limit_cpu, namespaces.limit_memory_mb, namespaces.limit_storage_mb,
-// namespaces.limit_networks, namespaces.limit_repo_mb, namespaces.limit_build_seconds,
-// namespaces.limit_build_mb), and override any of them on one namespace with its limit_cpu,
-// limit_memory_mb, limit_storage_mb, limit_networks, limit_repo_mb, limit_build_seconds and
-// limit_build_mb fields: 0 uses the default, -1 allows none, above 0 is its own limit. A
+// namespaces.limit_networks, namespaces.limit_pages, namespaces.limit_repo_mb,
+// namespaces.limit_build_seconds, namespaces.limit_build_mb), and override any of them on one
+// namespace with its limit_cpu, limit_memory_mb, limit_storage_mb, limit_networks, limit_pages,
+// limit_repo_mb, limit_build_seconds and limit_build_mb fields: 0 uses the default, -1 allows none, above 0 is its own limit. A
 // limit set in neither place is no limit. System namespaces have none. Only a change that
 // adds to a namespace's allocation is checked, so lowering a limit never breaks what's running.
 

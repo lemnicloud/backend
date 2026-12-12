@@ -16,7 +16,7 @@ import (
 
 // userWritableCollections are the collections users write through the records API. Releases,
 // environment variables and the rest are written by the backend, behind deploy and putEnv.
-var userWritableCollections = []string{"namespaces", "namespace_members", "services", "networks", "volumes"}
+var userWritableCollections = []string{"namespaces", "namespace_members", "services", "networks", "volumes", "pages"}
 
 func accessDeniedMessage(auth *core.Record) string {
 	if auth != nil && auth.Verified() {

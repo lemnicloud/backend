@@ -11,11 +11,19 @@ import (
 
 func TestUnapprovedUsers(t *testing.T) {
 	headers := map[string]string{}
-	var svcID, nsID string
+	var svcID, nsID, regionID, pageID string
 	factory := func(t testing.TB) *tests.TestApp {
 		app := newApp(t)
 		svc, _, _ := deployFixture(t, app, 1) // erin's service, in her personal namespace
 		svcID, nsID = svc.Id, svc.GetString("namespace")
+		region := testRegion(t, app)
+		region.Set("pages_domain", "pages.test")
+		if err := app.Save(region); err != nil {
+			t.Fatal(err)
+		}
+		setConfig(t, app, "storage.direct_namespaces", []string{nsID})
+		regionID = region.Id
+		pageID = mustCreate(t, app, "pages", map[string]any{"namespace": nsID, "name": "blog", "region": regionID, "enabled": true}).Id
 		erin, _ := app.FindFirstRecordByData("users", "handle", "erin")
 		erin.Set("approved", false)
 		if err := app.Save(erin); err != nil {
@@ -40,6 +48,18 @@ func TestUnapprovedUsers(t *testing.T) {
 			Headers: headers, TestAppFactory: factory, ExpectedStatus: 403, ExpectedContent: refused,
 		},
 		{
+			Name: "or a page", Method: http.MethodPost, URL: "/api/collections/pages/records",
+			Headers: headers, TestAppFactory: factory, ExpectedStatus: 403, ExpectedContent: refused,
+		},
+		{
+			Name: "or change a page", Method: http.MethodPatch, URL: "/api/collections/pages/records/{page}",
+			Body: strings.NewReader(`{"spa": true}`), Headers: headers, TestAppFactory: factory, ExpectedStatus: 403, ExpectedContent: refused,
+		},
+		{
+			Name: "or delete a page", Method: http.MethodDelete, URL: "/api/collections/pages/records/{page}",
+			Headers: headers, TestAppFactory: factory, ExpectedStatus: 403, ExpectedContent: refused,
+		},
+		{
 			Name: "or change a service", Method: http.MethodPatch, URL: "/api/collections/services/records/{svc}",
 			Body: strings.NewReader(`{"cell_count": 2}`), Headers: headers, TestAppFactory: factory, ExpectedStatus: 403, ExpectedContent: refused,
 		},
@@ -57,9 +77,12 @@ func TestUnapprovedUsers(t *testing.T) {
 		url, build := s.URL, s.TestAppFactory
 		s.TestAppFactory = func(t testing.TB) *tests.TestApp {
 			app := build(t)
-			s.URL = strings.ReplaceAll(url, "{svc}", svcID)
+			s.URL = strings.NewReplacer("{svc}", svcID, "{page}", pageID).Replace(url)
 			if strings.HasSuffix(url, "/networks/records") {
 				s.Body = strings.NewReader(`{"name": "backend", "ip_range": "10.10.0.0/24", "namespace": "` + nsID + `"}`)
+			}
+			if strings.HasSuffix(url, "/pages/records") {
+				s.Body = strings.NewReader(`{"name": "shop", "region": "` + regionID + `", "namespace": "` + nsID + `"}`)
 			}
 			return app
 		}

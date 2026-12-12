@@ -56,7 +56,8 @@ func validatePage(app core.App, page *core.Record) error {
 		}
 	}
 	if page.IsNew() {
-		if slices.Contains(reservedServiceNames, page.GetString("name")) {
+		// "new" is the console's page creation address, /ns/<ns>/pages/new.
+		if slices.Contains(reservedServiceNames, page.GetString("name")) || page.GetString("name") == "new" {
 			return validation.Errors{"name": validation.NewError("validation_reserved", "This name is reserved.")}
 		}
 		region := findRegion(app, page.GetString("region"))
@@ -73,7 +74,9 @@ func validatePage(app core.App, page *core.Record) error {
 			return err
 		}
 	}
-	if page.GetString("volume") != "" {
+	// Check the volume only when it is connected or changed: a volume made private or without
+	// S3 later leaves its page saved, shown as needs_public or needs_s3.
+	if page.GetString("volume") != "" && (page.IsNew() || page.Original().GetString("volume") != page.GetString("volume")) {
 		if err := validatePageVolume(app, page); err != nil {
 			return err
 		}

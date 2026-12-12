@@ -110,6 +110,8 @@ func TestPagesAPI(t *testing.T) {
 
 	// One name per namespace, and a page never changes its name or region.
 	create(pageBody("blog"), 400)
+	create(pageBody("new"), 400)
+	create(pageBody("www"), 400)
 	activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, `{"name":"shop"}`, 400)
 	activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, fmt.Sprintf(`{"region":%q}`, "regionaaaaaaaaa"), 400)
 	if raw = activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, `{"spa":true}`, 200); !strings.Contains(string(raw), `"spa":true`) {
@@ -296,4 +298,98 @@ func TestPageLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	create("three", 400)
+}
+
+// A volume turned private or without S3 later leaves its page editable; the page shows why it
+// isn't served.
+func TestPageKeepsVolumeThatChangedLater(t *testing.T) {
+	app, ns, region, runner, _ := pagesFixture(t)
+	token := userToken(t, app, "erin")
+	volume := readyVolume(t, app, ns.Id, runner.GetString("pool"), "data", true, true)
+	page := newPage(t, app, ns, region, "blog", volume.Id)
+	volume.Set("public", false)
+	if err := app.Save(volume); err != nil {
+		t.Fatal(err)
+	}
+	raw := activityCall(t, app, token, "PATCH", pagesPath+"/"+page.Id, `{"enabled":false}`, 200)
+	var got pageJSON
+	if err := json.Unmarshal(raw, &got); err != nil || got.Enabled || got.Volume != volume.Id {
+		t.Fatalf("patch: %v %+v", err, got)
+	}
+	raw = activityCall(t, app, token, "PATCH", pagesPath+"/"+page.Id, `{"enabled":true}`, 200)
+	if err := json.Unmarshal(raw, &got); err != nil || got.Status != "needs_public" {
+		t.Fatalf("status after re-enabling: %v %+v", err, got)
+	}
+
+	// Reconnecting a private volume, or connecting it to another page, is still checked.
+	activityCall(t, app, token, "PATCH", pagesPath+"/"+page.Id, `{"volume":""}`, 200)
+	activityCall(t, app, token, "PATCH", pagesPath+"/"+page.Id, fmt.Sprintf(`{"volume":%q}`, volume.Id), 400)
+}
+
+// Page mutations record one event each, naming the user or key that made them, in the page's
+// namespace only. Reads and refused probes from another namespace record nothing.
+func TestPageActivity(t *testing.T) {
+	app, ns, region, _, _ := pagesFixture(t)
+	erin, err := app.FindFirstRecordByData("users", "handle", "erin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := userToken(t, app, "erin")
+	writeKey := issueKey(t, app, session, ns.Id, "write")
+	deleteKey := issueKey(t, app, session, ns.Id, "delete")
+	events := func(filter string) []*core.Record {
+		t.Helper()
+		rows, err := app.FindRecordsByFilter("activity_events", filter, "sequence", 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	base := len(events("resource_type = 'page'"))
+
+	raw := activityCall(t, app, session, "POST", pagesPath, fmt.Sprintf(`{"namespace":%q,"name":"blog","region":%q}`, ns.Id, region.Id), 200)
+	var page pageJSON
+	if err := json.Unmarshal(raw, &page); err != nil {
+		t.Fatal(err)
+	}
+	activityCall(t, app, writeKey.Token, "PATCH", pagesPath+"/"+page.ID, `{"spa":true}`, 200)
+	activityCall(t, app, session, "GET", pagesPath+"/"+page.ID, "", 200)
+	activityCall(t, app, session, "GET", pagesPath+"?filter=namespace='"+ns.Id+"'", "", 200)
+
+	// Someone outside the namespace can't see the page, and their probes stay out of its feed.
+	stranger, err := newUser(t, app, "page-stranger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	strangerToken, _ := stranger.NewAuthToken()
+	activityCall(t, app, strangerToken, "PATCH", pagesPath+"/"+page.ID, `{"spa":false}`, 404)
+	activityCall(t, app, strangerToken, "DELETE", pagesPath+"/"+page.ID, "", 404)
+
+	activityCall(t, app, deleteKey.Token, "DELETE", pagesPath+"/"+page.ID, "", 204)
+
+	rows := events("resource_type = 'page'")
+	if len(rows) != base+3 {
+		for _, row := range rows {
+			t.Log(string(activityJSON(row)))
+		}
+		t.Fatalf("got %d page events, want %d", len(rows), base+3)
+	}
+	want := []struct{ action, actorKind, actor string }{
+		{"page.created", "user", erin.Id},
+		{"page.updated", "api_key", writeKey.ID},
+		{"page.deleted", "api_key", deleteKey.ID},
+	}
+	for i, w := range want {
+		event := rows[base+i]
+		if event.GetString("action") != w.action || event.GetString("actor_kind") != w.actorKind || event.GetString("actor_id") != w.actor ||
+			event.GetString("namespace") != ns.Id || event.GetString("resource_id") != page.ID || event.GetString("resource_name") != "blog" || event.GetString("result") != "succeeded" {
+			t.Errorf("event %d: %s", i, activityJSON(event))
+		}
+	}
+	if !strings.Contains(rows[base+1].GetString("details"), "spa") {
+		t.Errorf("update details: %s", rows[base+1].GetString("details"))
+	}
+	if n := len(events("actor_id = '" + stranger.Id + "'")); n != 0 {
+		t.Errorf("a stranger's probes recorded %d events", n)
+	}
 }
