@@ -118,14 +118,16 @@ func TestPagesAPI(t *testing.T) {
 		t.Error("spa wasn't saved")
 	}
 
-	// The root folder is stored without leading, trailing or doubled slashes.
-	if raw = activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, `{"root":"/build//site/"}`, 200); !strings.Contains(string(raw), `"root":"build/site"`) {
+	// The root folder is stored with one leading slash and no trailing or doubled ones.
+	if raw = activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, `{"root":"build//site/"}`, 200); !strings.Contains(string(raw), `"root":"/build/site"`) {
 		t.Errorf("root wasn't normalized: %s", raw)
 	}
 	for _, bad := range []string{"../etc", "a/./b", `a\\b`} {
 		activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, fmt.Sprintf(`{"root":%q}`, bad), 400)
 	}
-	activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, `{"root":""}`, 200)
+	if raw = activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, `{"root":""}`, 200); !strings.Contains(string(raw), `"root":"/"`) {
+		t.Errorf("an empty root should be stored as /: %s", raw)
+	}
 
 	// A volume must be public, standalone and in the page's region. Pages may share one.
 	hidden := readyVolume(t, app, ns.Id, runner.GetString("pool"), "hidden", true, false)

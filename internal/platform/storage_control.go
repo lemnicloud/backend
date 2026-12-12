@@ -437,7 +437,8 @@ func appendPageSites(app core.App, edge *core.Record, snap *edgev1.Snapshot) err
 			VolumeId:      page.GetString("volume"),
 			VolumeName:    relationName(app, "volumes", page.GetString("volume")),
 			Spa:           page.GetBool("spa"),
-			Root:          page.GetString("root"),
+			// The edge prefixes keys with the root, so it gets the folder without slashes.
+			Root:          strings.Trim(page.GetString("root"), "/"),
 			Available:     available,
 			LogsAccountId: fmt.Sprint(ns.GetInt("logs_account_id")),
 		}
