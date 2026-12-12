@@ -76,7 +76,7 @@ func (p *Platform) activityOperation(e *core.RequestEvent) *activityOperation {
 		} else {
 			return nil
 		}
-	} else if len(parts) >= 3 && (parts[0] == "services" || parts[0] == "namespaces" || parts[0] == "volumes") {
+	} else if len(parts) >= 3 && (parts[0] == "services" || parts[0] == "namespaces" || parts[0] == "volumes" || parts[0] == "pages") {
 		collection := parts[0]
 		target, _ = e.App.FindRecordById(collection, parts[1])
 		if target == nil {

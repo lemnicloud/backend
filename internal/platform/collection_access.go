@@ -50,7 +50,7 @@ var collectionPolicies = map[string]collectionAccess{
 	// Members are added by handle through POST /api/namespaces/{id}/members.
 	"namespace_members": {namespaceField: "namespace", read: true, update: []string{"role"}, delete: true},
 	// Domains and path routes change through their service routes.
-	"domains":        {namespaceField: "namespace", read: true, expand: map[string]string{"service": "name"}},
+	"domains":        {namespaceField: "namespace", read: true, expand: map[string]string{"service": "name", "page": "name"}},
 	"service_routes": {namespaceField: "namespace", read: true, expand: map[string]string{"service": "name", "target": "name"}},
 }
 

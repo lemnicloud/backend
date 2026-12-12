@@ -1765,6 +1765,141 @@ paths:
         "401": *unauthorized
         "403": *forbidden
         "404": *notFound
+  /api/pages/{id}/domains:
+    parameters: &pageParameter
+      - $ref: '#/components/parameters/PageId'
+    post:
+      operationId: createPageDomain
+      x-access-level: write
+      summary: Add a custom domain to a page
+      description: Set the returned DNS record, then check the domain.
+      tags: [pages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hostname]
+              properties:
+                hostname: { type: string }
+            example: { hostname: app.example.org }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/pages/{id}/domains/{domain}/verification:
+    parameters: &pageDomainParameters
+      - $ref: '#/components/parameters/PageId'
+      - { name: domain, in: path, required: true, description: Domain record ID., schema: { type: string } }
+    put:
+      operationId: setPageDomainVerification
+      x-access-level: write
+      summary: Choose page domain verification
+      description: Switching methods requires the domain to verify again. A root domain uses TXT.
+      tags: [pages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [method]
+              properties:
+                method: { type: string, enum: [cname, txt] }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/pages/{id}/domains/{domain}/redirect:
+    parameters: *pageDomainParameters
+    put:
+      operationId: setPageDomainRedirect
+      x-access-level: write
+      summary: Redirect the page address to a custom domain
+      description: Redirects the page's default address to this verified domain.
+      tags: [pages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/pages/{id}/domains/{domain}/certificate:
+    parameters: *pageDomainParameters
+    put:
+      operationId: putPageDomainCertificate
+      x-access-level: write
+      summary: Upload a certificate for a page domain
+      description: Uses your own certificate for the domain. Each PEM value can be up to 32 KiB.
+      tags: [pages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [certificate, private_key]
+              properties:
+                certificate: { type: string, description: PEM certificate chain. }
+                private_key: { type: string, description: PEM private key. It is stored encrypted and never returned. }
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+    delete:
+      operationId: useAutomaticPageDomainCertificate
+      x-access-level: delete
+      summary: Use an automatic certificate for a page domain
+      description: "Removes an uploaded certificate and returns to automatic certificates."
+      tags: [pages]
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/pages/{id}/domains/{domain}/check:
+    parameters: *pageDomainParameters
+    post:
+      operationId: checkPageDomain
+      x-access-level: write
+      summary: Check a page domain's DNS
+      tags: [pages]
+      responses:
+        "200": *json
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
+  /api/pages/{id}/domains/{domain}:
+    parameters: *pageDomainParameters
+    delete:
+      operationId: deletePageDomain
+      x-access-level: delete
+      summary: Remove a custom domain from a page
+      tags: [pages]
+      responses:
+        "204": *deleted
+        "400": *badRequest
+        "401": *unauthorized
+        "403": *forbidden
+        "404": *notFound
   /api/services/{id}/routes/{route}:
     parameters:
       - $ref: '#/components/parameters/ServiceId'
@@ -2545,6 +2680,12 @@ components:
       required: true
       description: Service record ID. GET /api/namespaces/{id}/resolve finds it from the name.
       schema: { type: string, example: svc000000000001 }
+    PageId:
+      name: id
+      in: path
+      required: true
+      description: Page record ID. GET /api/namespaces/{id}/resolve finds it from the name.
+      schema: { type: string, example: pg0000000000001 }
     OperationKey:
       name: operation
       in: path

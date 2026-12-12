@@ -21,7 +21,7 @@ var (
 	edgePlatformConfigKeys = []string{"storage.direct_namespaces", "edge.acme_ca", onDemandIdleTimeoutKey, onDemandWakeTimeoutKey}
 	edgeConfigFields       = map[string][]string{
 		"edges":          {"certificate_file", "private_key_file", "dns_provider", "dns_token_env", "acme_email", "token_hash", "trusted_proxy_cidrs", "client_ip_headers"},
-		"domains":        {"service", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
+		"domains":        {"service", "page", "hostname", "verified_at", "verified_target", "verification_method", "certificate_mode", "certificate_pem", "certificate_key_encrypted", "redirect_default"},
 		"services":       {"namespace", "name", "type", "port", "additional_ports", "edge_configs", "tier", "ondemand", "desired_state", "cell_count", "release"},
 		"edge_configs":   {"name", "config", "kind", "hidden"},
 		"cells":          {"service", "desired_state", "actual_state", "ip", "ready_at", "release"},

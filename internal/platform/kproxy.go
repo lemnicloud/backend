@@ -189,6 +189,21 @@ func (s *edgeServer) GetACMEChallenge(ctx context.Context, req *edgev1.ACMEChall
 	return &edgev1.ACMEChallengeResponse{KeyAuthorization: challenge.KeyAuthorization}, nil
 }
 
+// appendUploadedDomainCertificate adds a domain's uploaded pair to the snapshot, restricted
+// to its hostname, unless another active owner conflicts with its names.
+func appendUploadedDomainCertificate(app core.App, lookup *domainLookup, snap *edgev1.Snapshot, d *core.Record) error {
+	if d.GetString("certificate_mode") != "uploaded" || lookup.uploadedConflict(d) != "" {
+		return nil
+	}
+	m, err := domainUploadedMaterial(app, d)
+	if err != nil {
+		return err
+	}
+	// Restrict selection to this domain even when the supplied certificate covers others.
+	snap.Certificates = append(snap.Certificates, &edgev1.Certificate{Names: []string{d.GetString("hostname")}, CertificatePem: m.chain, PrivateKeyPem: m.key})
+	return nil
+}
+
 // renderKproxySnapshot is what an edge serves: its region's web services, custom domains,
 // routes and S3 buckets, on that region's domains.
 func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, error) {
@@ -377,13 +392,8 @@ func renderKproxySnapshot(app core.App, edge *core.Record) (*edgev1.Snapshot, er
 			if d.GetBool("redirect_default") {
 				redirect = d.GetString("hostname")
 			}
-			if d.GetString("certificate_mode") == "uploaded" && lookup.uploadedConflict(d) == "" {
-				m, err := domainUploadedMaterial(app, d)
-				if err != nil {
-					return nil, err
-				}
-				// Restrict selection to this domain even when the supplied certificate covers others.
-				snap.Certificates = append(snap.Certificates, &edgev1.Certificate{Names: []string{d.GetString("hostname")}, CertificatePem: m.chain, PrivateKeyPem: m.key})
+			if err := appendUploadedDomainCertificate(app, lookup, snap, d); err != nil {
+				return nil, err
 			}
 		}
 		if redirect != "" {

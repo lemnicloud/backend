@@ -167,8 +167,8 @@ func (l *domainLookup) certificateConflict(d *core.Record, names []string) strin
 			}
 		}
 		for _, other := range domains {
-			if other.GetString("service") != d.GetString("service") && l.active(other) && certificateNameCovers(name, other.GetString("hostname")) {
-				return "The certificate also covers " + other.GetString("hostname") + ", which another service uses. Upload a certificate that covers only your hostnames."
+			if !sameDomainOwner(l.owner(other), l.owner(d)) && l.active(other) && certificateNameCovers(name, other.GetString("hostname")) {
+				return "The certificate also covers " + other.GetString("hostname") + ", which another service or page uses. Upload a certificate that covers only your hostnames."
 			}
 		}
 	}
@@ -234,11 +234,7 @@ func domainCertificateCipher(app core.App, id string) (cipher.AEAD, string, erro
 	if err != nil {
 		return nil, "", err
 	}
-	svc, err := app.FindRecordById("services", d.GetString("service"))
-	if err != nil {
-		return nil, "", err
-	}
-	ns, err := app.FindRecordById("namespaces", svc.GetString("namespace"))
+	ns, err := app.FindRecordById("namespaces", d.GetString("namespace"))
 	if err != nil {
 		return nil, "", err
 	}
@@ -279,16 +275,20 @@ func decryptDomainMaterial(app core.App, id, field, encrypted string) (string, e
 	return string(value), err
 }
 
-func domainForAdmin(e *core.RequestEvent) (*core.Record, error) {
-	svc, err := domainService(e, "admins")
+func domainForAdmin(e *core.RequestEvent, kinds ...string) (domainOwner, *core.Record, error) {
+	kind := "service"
+	if len(kinds) > 0 {
+		kind = kinds[0]
+	}
+	owner, err := domainOwnerFromRequest(e, kind, "admins")
 	if err != nil {
-		return nil, err
+		return owner, nil, err
 	}
 	d, err := e.App.FindRecordById("domains", e.Request.PathValue("domain"))
-	if err != nil || d.GetString("service") != svc.Id {
-		return nil, e.NotFoundError("Domain not found.", nil)
+	if err != nil || d.GetString(owner.field()) != owner.id() {
+		return owner, nil, e.NotFoundError("Domain not found.", nil)
 	}
-	return d, nil
+	return owner, d, nil
 }
 
 // updateDomain applies change to a fresh copy of the domain inside a transaction and
@@ -322,7 +322,15 @@ func resetDomainHTTPS(tx core.App, d *core.Record) {
 }
 
 func (p *Platform) setDomainVerification(e *core.RequestEvent) error {
-	d, err := domainForAdmin(e)
+	return p.setDomainVerificationFor(e, "service")
+}
+
+func (p *Platform) setPageDomainVerification(e *core.RequestEvent) error {
+	return p.setDomainVerificationFor(e, "page")
+}
+
+func (p *Platform) setDomainVerificationFor(e *core.RequestEvent, kind string) error {
+	_, d, err := domainForAdmin(e, kind)
 	if err != nil {
 		return err
 	}
@@ -353,7 +361,15 @@ func (p *Platform) setDomainVerification(e *core.RequestEvent) error {
 }
 
 func (p *Platform) putDomainCertificate(e *core.RequestEvent) error {
-	d, err := domainForAdmin(e)
+	return p.putDomainCertificateFor(e, "service")
+}
+
+func (p *Platform) putPageDomainCertificate(e *core.RequestEvent) error {
+	return p.putDomainCertificateFor(e, "page")
+}
+
+func (p *Platform) putDomainCertificateFor(e *core.RequestEvent, kind string) error {
+	_, d, err := domainForAdmin(e, kind)
 	if err != nil {
 		return err
 	}
@@ -401,7 +417,15 @@ func (p *Platform) putDomainCertificate(e *core.RequestEvent) error {
 }
 
 func (p *Platform) automaticDomainCertificate(e *core.RequestEvent) error {
-	d, err := domainForAdmin(e)
+	return p.automaticDomainCertificateFor(e, "service")
+}
+
+func (p *Platform) automaticPageDomainCertificate(e *core.RequestEvent) error {
+	return p.automaticDomainCertificateFor(e, "page")
+}
+
+func (p *Platform) automaticDomainCertificateFor(e *core.RequestEvent, kind string) error {
+	_, d, err := domainForAdmin(e, kind)
 	if err != nil {
 		return err
 	}

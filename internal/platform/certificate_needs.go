@@ -120,14 +120,29 @@ func certificateNeeds(app core.App, edge *core.Record) ([]certificateNeed, error
 	for _, svc := range services {
 		webServices[svc.Id] = svc
 	}
+	regionPages, err := app.FindRecordsByFilter("pages", "region = {:r}", "id", 0, 0, dbx.Params{"r": region.Id})
+	if err != nil {
+		return nil, err
+	}
+	pagesInRegion := make(map[string]bool, len(regionPages))
+	for _, page := range regionPages {
+		pagesInRegion[page.Id] = true
+	}
 	lookup := newDomainLookup(app)
 	lookup.domains = domains
 	for _, d := range domains {
 		svc := webServices[d.GetString("service")]
-		if svc == nil || d.GetString("certificate_mode") == "uploaded" || !lookup.active(d) {
+		if svc == nil && !pagesInRegion[d.GetString("page")] {
 			continue
 		}
-		add(certificateNeed{subject: d.GetString("hostname"), scope: svc.GetString("namespace")})
+		if d.GetString("certificate_mode") == "uploaded" || !lookup.active(d) {
+			continue
+		}
+		scope := d.GetString("namespace")
+		if svc != nil {
+			scope = svc.GetString("namespace")
+		}
+		add(certificateNeed{subject: d.GetString("hostname"), scope: scope})
 	}
 
 	sort.Slice(needs, func(i, j int) bool { return needs[i].subject < needs[j].subject })

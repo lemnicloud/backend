@@ -3,6 +3,7 @@ package platform
 import (
 	"strconv"
 	"testing"
+	"time"
 
 	edgev1 "angelcloud/backend/api/edge/v1"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -52,6 +53,23 @@ func TestKproxySnapshotPages(t *testing.T) {
 	site = snap.PageSites[0]
 	if !site.Available || site.VolumeId != volume.Id || site.VolumeName != "blog-data" {
 		t.Fatalf("connected page site: %+v", site)
+	}
+
+	// A verified custom domain rides along with its hostname and the redirect target.
+	domain := mustCreate(t, app, "domains", map[string]any{"namespace": ns.Id, "page": page.Id, "hostname": "shop.example.com", "status": "pending", "verification_method": "cname", "certificate_mode": "automatic"})
+	target := pageHost(app, page)
+	if err := saveDomainDNS(app, domain.Id, target, target, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	domain, _ = app.FindRecordById("domains", domain.Id)
+	domain.Set("redirect_default", true)
+	if err := app.Save(domain); err != nil {
+		t.Fatal(err)
+	}
+	snap = render()
+	site = snap.PageSites[0]
+	if len(site.Domains) != 1 || site.Domains[0].Hostname != "shop.example.com" || site.Domains[0].DomainId != domain.Id || site.RedirectHost != "shop.example.com" {
+		t.Fatalf("custom page domain in the snapshot: %+v", site)
 	}
 
 	// The revision changes with spa, and not with credits.

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
+	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 	"golang.org/x/net/idna"
@@ -67,6 +68,106 @@ func domainActive(app core.App, d *core.Record) bool {
 	return newDomainLookup(app).active(d)
 }
 
+// domainOwner is a domain's owner: a service or a page. field names the domains relation,
+// claimField the domain_targets column that tombstones its hostname.
+type domainOwner struct {
+	kind   string // "service" or "page"
+	record *core.Record
+}
+
+func (o domainOwner) field() string {
+	if o.kind == "page" {
+		return "page"
+	}
+	return "service"
+}
+
+func (o domainOwner) claimField() string {
+	if o.kind == "page" {
+		return "page_id"
+	}
+	return "service_id"
+}
+
+func (o domainOwner) id() string {
+	if o.record == nil {
+		return ""
+	}
+	return o.record.Id
+}
+
+func (o domainOwner) namespace() string {
+	if o.record == nil {
+		return ""
+	}
+	return o.record.GetString("namespace")
+}
+
+func (o domainOwner) collection() string {
+	if o.kind == "page" {
+		return "pages"
+	}
+	return "services"
+}
+
+// regionID is the region whose edge serves the owner.
+func (o domainOwner) regionID(app core.App) string {
+	if o.record == nil {
+		return ""
+	}
+	if o.kind == "page" {
+		return o.record.GetString("region")
+	}
+	return serviceRegionID(app, o.record)
+}
+
+// target is the hostname a custom domain points at: the owner's platform hostname.
+func (o domainOwner) target(app core.App) string {
+	return newDomainLookup(app).targetOwner(o)
+}
+
+func (o domainOwner) claimedMessage(infinitive, gerund string) string {
+	if o.kind == "page" {
+		return "This page address was previously used for custom domains by a deleted page. Create the page under another name to " + infinitive + " domains."
+	}
+	return "This service hostname was previously used for custom domains by another service. Rename this service before " + gerund + " domains."
+}
+
+func (o domainOwner) capMessage() string {
+	if o.kind == "page" {
+		return "A page can have up to 20 custom domains."
+	}
+	return "A service can have up to 20 custom domains."
+}
+
+func (o domainOwner) changedMessage() string {
+	if o.kind == "page" {
+		return "The page address changed. Refresh and try again."
+	}
+	return "The service hostname changed. Refresh and try again."
+}
+
+func (o domainOwner) addressWord() string {
+	if o.kind == "page" {
+		return "page address"
+	}
+	return "service hostname"
+}
+
+// domainOwnerOf resolves a domain's owner from its service or page relation.
+func domainOwnerOf(app core.App, d *core.Record) domainOwner {
+	if id := d.GetString("page"); id != "" {
+		record, _ := app.FindRecordById("pages", id)
+		return domainOwner{kind: "page", record: record}
+	}
+	record, _ := app.FindRecordById("services", d.GetString("service"))
+	return domainOwner{kind: "service", record: record}
+}
+
+func sameDomainOwner(a, b domainOwner) bool {
+	return a.kind == b.kind && a.id() != "" && a.id() == b.id()
+}
+
 // domainLookup answers questions about custom domains, reading each config value and record
 // once. It lives for one pass over the domains, so it never outlasts a change.
 type domainLookup struct {
@@ -76,12 +177,13 @@ type domainLookup struct {
 	console    string
 	monitoring string
 	services   map[string]*core.Record
+	pages      map[string]*core.Record
 	namespaces map[string]*core.Record
 	domains    []*core.Record
 }
 
 func newDomainLookup(app core.App) *domainLookup {
-	return &domainLookup{app: app, services: map[string]*core.Record{}, namespaces: map[string]*core.Record{}}
+	return &domainLookup{app: app, services: map[string]*core.Record{}, pages: map[string]*core.Record{}, namespaces: map[string]*core.Record{}}
 }
 
 func (l *domainLookup) readConfig() {
@@ -138,6 +240,33 @@ func (l *domainLookup) service(id string) *core.Record {
 	return r
 }
 
+func (l *domainLookup) page(id string) *core.Record {
+	if r, ok := l.pages[id]; ok {
+		return r
+	}
+	r, err := l.app.FindRecordById("pages", id)
+	if err != nil {
+		r = nil
+	}
+	l.pages[id] = r
+	return r
+}
+
+func (l *domainLookup) owner(d *core.Record) domainOwner {
+	if id := d.GetString("page"); id != "" {
+		return domainOwner{kind: "page", record: l.page(id)}
+	}
+	return domainOwner{kind: "service", record: l.service(d.GetString("service"))}
+}
+
+// targetOwner is the hostname an owner's domains point at.
+func (l *domainLookup) targetOwner(o domainOwner) string {
+	if o.kind == "page" {
+		return pageHost(l.app, o.record)
+	}
+	return l.target(o.record)
+}
+
 func (l *domainLookup) namespace(id string) *core.Record {
 	if r, ok := l.namespaces[id]; ok {
 		return r
@@ -169,15 +298,15 @@ func (l *domainLookup) active(d *core.Record) bool {
 	if d.GetDateTime("verified_at").IsZero() || !l.hostnameAllowed(d.GetString("hostname")) {
 		return false
 	}
-	svc := l.service(d.GetString("service"))
-	if svc == nil || svc.GetString("namespace") != d.GetString("namespace") {
+	owner := l.owner(d)
+	if owner.record == nil || owner.namespace() != d.GetString("namespace") {
 		return false
 	}
-	target := l.target(svc)
+	target := l.targetOwner(owner)
 	if target == "" {
 		return false
 	}
-	// A TXT token proves ownership on its own; the service hostname may change later.
+	// A TXT token proves ownership on its own; the owner hostname may change later.
 	if d.GetString("verification_method") == "txt" {
 		return true
 	}
@@ -196,28 +325,62 @@ func (l *domainLookup) allDomains() ([]*core.Record, error) {
 	return domains, nil
 }
 
-func domainService(e *core.RequestEvent, role string) (*core.Record, error) {
-	svc, err := e.App.FindRecordById("services", e.Request.PathValue("id"))
+// domainOwnerFromRequest reads the service or page in the path and checks access to its
+// namespace. Not found and no access are the same answer.
+func domainOwnerFromRequest(e *core.RequestEvent, kind, role string) (domainOwner, error) {
+	owner := domainOwner{kind: kind}
+	collection := "services"
+	if kind == "page" {
+		collection = "pages"
+	}
+	record, err := e.App.FindRecordById(collection, e.Request.PathValue("id"))
 	if err != nil {
-		return nil, e.NotFoundError("Service not found.", nil)
+		return owner, e.NotFoundError(capitalized(kind)+" not found.", nil)
 	}
-	ns, err := e.App.FindRecordById("namespaces", svc.GetString("namespace"))
+	ns, err := e.App.FindRecordById("namespaces", record.GetString("namespace"))
 	if err != nil || e.Auth == nil || !canAccess(e.App, e.Auth, ns, role) {
-		return nil, e.NotFoundError("Service not found.", nil)
+		return owner, e.NotFoundError(capitalized(kind)+" not found.", nil)
 	}
-	return svc, nil
+	owner.record = record
+	return owner, nil
+}
+
+func domainService(e *core.RequestEvent, role string) (*core.Record, error) {
+	owner, err := domainOwnerFromRequest(e, "service", role)
+	if err != nil {
+		return nil, err
+	}
+	return owner.record, nil
+}
+
+func capitalized(kind string) string {
+	if kind == "" {
+		return kind
+	}
+	return strings.ToUpper(kind[:1]) + kind[1:]
 }
 
 func (p *Platform) createDomain(e *core.RequestEvent) error {
-	svc, err := domainService(e, "admins")
+	return p.createDomainFor(e, "service")
+}
+
+func (p *Platform) createPageDomain(e *core.RequestEvent) error {
+	return p.createDomainFor(e, "page")
+}
+
+func (p *Platform) createDomainFor(e *core.RequestEvent, kind string) error {
+	owner, err := domainOwnerFromRequest(e, kind, "admins")
 	if err != nil {
 		return err
 	}
 	if configString(e.App, "edge.tls_ask_url") == "" {
 		return e.BadRequestError("An operator must configure edge.tls_ask_url before custom domains can be added.", nil)
 	}
-	target := domainTarget(e.App, svc)
+	target := owner.target(e.App)
 	if target == "" {
+		if kind == "page" {
+			return e.BadRequestError("Custom domains need the region to offer Pages.", nil)
+		}
 		return e.BadRequestError("Custom domains require a web service with a platform hostname.", nil)
 	}
 	var body struct {
@@ -242,22 +405,22 @@ func (p *Platform) createDomain(e *core.RequestEvent) error {
 	}
 	var result *core.Record
 	err = e.App.RunInTransaction(func(tx core.App) error {
-		current, err := tx.FindRecordById("services", svc.Id)
+		current, err := tx.FindRecordById(owner.collection(), owner.id())
 		if err != nil {
 			return err
 		}
-		if domainTarget(tx, current) != target {
-			return e.BadRequestError("The service hostname changed. Refresh and try again.", nil)
+		if (domainOwner{kind: kind, record: current}).target(tx) != target {
+			return e.BadRequestError(owner.changedMessage(), nil)
 		}
 		claim, err := tx.FindFirstRecordByData("domain_targets", "hostname", target)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if claim != nil && claim.GetString("service_id") != svc.Id {
-			return e.BadRequestError("This service hostname was previously used for custom domains by another service. Rename this service before adding domains.", nil)
+		if claim != nil && claim.GetString(owner.claimField()) != owner.id() {
+			return e.BadRequestError(owner.claimedMessage("add", "adding"), nil)
 		}
 		if claim == nil {
-			if _, err := newRecord(tx, "domain_targets", map[string]any{"hostname": target, "service_id": svc.Id}); err != nil {
+			if _, err := newRecord(tx, "domain_targets", map[string]any{"hostname": target, owner.claimField(): owner.id()}); err != nil {
 				return err
 			}
 		}
@@ -274,21 +437,21 @@ func (p *Platform) createDomain(e *core.RequestEvent) error {
 				return e.BadRequestError("This hostname already has a domain binding.", nil)
 			}
 		}
-		count, err := tx.CountRecords("domains", dbx.HashExp{"service": svc.Id})
+		count, err := tx.CountRecords("domains", dbx.HashExp{owner.field(): owner.id()})
 		if err != nil {
 			return err
 		}
 		if count >= 20 {
-			return e.BadRequestError("A service can have up to 20 custom domains.", nil)
+			return e.BadRequestError(owner.capMessage(), nil)
 		}
-		inNamespace, err := tx.CountRecords("domains", dbx.HashExp{"namespace": svc.GetString("namespace")})
+		inNamespace, err := tx.CountRecords("domains", dbx.HashExp{"namespace": owner.namespace()})
 		if err != nil {
 			return err
 		}
 		if inNamespace >= maxNamespaceDomains {
 			return e.BadRequestError(fmt.Sprintf("A namespace can have up to %d custom domains.", maxNamespaceDomains), nil)
 		}
-		result, err = newRecord(tx, "domains", map[string]any{"namespace": svc.GetString("namespace"), "service": svc.Id, "hostname": host, "apex": apex, "status": "pending", "verification_method": method, "verification_token": rand.Text(), "certificate_mode": "automatic", "expires_at": types.NowDateTime().Add(7 * 24 * time.Hour)})
+		result, err = newRecord(tx, "domains", map[string]any{"namespace": owner.namespace(), owner.field(): owner.id(), "hostname": host, "apex": apex, "status": "pending", "verification_method": method, "verification_token": rand.Text(), "certificate_mode": "automatic", "expires_at": types.NowDateTime().Add(7 * 24 * time.Hour)})
 		return err
 	})
 	if err != nil {
@@ -298,12 +461,20 @@ func (p *Platform) createDomain(e *core.RequestEvent) error {
 }
 
 func (p *Platform) deleteDomain(e *core.RequestEvent) error {
-	svc, err := domainService(e, "admins")
+	return p.deleteDomainFor(e, "service")
+}
+
+func (p *Platform) deletePageDomain(e *core.RequestEvent) error {
+	return p.deleteDomainFor(e, "page")
+}
+
+func (p *Platform) deleteDomainFor(e *core.RequestEvent, kind string) error {
+	owner, err := domainOwnerFromRequest(e, kind, "admins")
 	if err != nil {
 		return err
 	}
 	d, err := e.App.FindRecordById("domains", e.Request.PathValue("domain"))
-	if err != nil || d.GetString("service") != svc.Id {
+	if err != nil || d.GetString(owner.field()) != owner.id() {
 		return e.NotFoundError("Domain not found.", nil)
 	}
 	if err := e.App.Delete(d); err != nil {
@@ -313,12 +484,20 @@ func (p *Platform) deleteDomain(e *core.RequestEvent) error {
 }
 
 func (p *Platform) checkDomain(e *core.RequestEvent) error {
-	svc, err := domainService(e, "admins")
+	return p.checkDomainFor(e, "service")
+}
+
+func (p *Platform) checkPageDomain(e *core.RequestEvent) error {
+	return p.checkDomainFor(e, "page")
+}
+
+func (p *Platform) checkDomainFor(e *core.RequestEvent, kind string) error {
+	owner, err := domainOwnerFromRequest(e, kind, "admins")
 	if err != nil {
 		return err
 	}
 	d, err := e.App.FindRecordById("domains", e.Request.PathValue("domain"))
-	if err != nil || d.GetString("service") != svc.Id {
+	if err != nil || d.GetString(owner.field()) != owner.id() {
 		return e.NotFoundError("Domain not found.", nil)
 	}
 	// Reject obvious cooldown retries before DNS, then claim atomically at commit.
@@ -331,11 +510,11 @@ func (p *Platform) checkDomain(e *core.RequestEvent) error {
 	}
 	return activityTransaction(e, func() error {
 		// Namespace access and child ownership may change during network I/O.
-		if _, err := domainService(e, "admins"); err != nil {
+		if _, err := domainOwnerFromRequest(e, kind, "admins"); err != nil {
 			return err
 		}
 		fresh, err := e.App.FindRecordById("domains", d.Id)
-		if err != nil || fresh.GetString("service") != svc.Id {
+		if err != nil || fresh.GetString(owner.field()) != owner.id() {
 			return e.NotFoundError("Domain not found.", nil)
 		}
 		// Only one concurrent result may claim the cooldown and commit verification.
@@ -383,11 +562,11 @@ func lookupDomain(ctx context.Context, app core.App, id string) (*domainVerifica
 	if err != nil {
 		return nil, err
 	}
-	svc, err := app.FindRecordById("services", d.GetString("service"))
-	if err != nil {
-		return nil, err
+	owner := domainOwnerOf(app, d)
+	if owner.record == nil {
+		return nil, errors.New("the domain's " + owner.kind + " no longer exists")
 	}
-	result := &domainVerification{id: id, target: domainTarget(app, svc), method: cmp.Or(d.GetString("verification_method"), "cname")}
+	result := &domainVerification{id: id, target: owner.target(app), method: cmp.Or(d.GetString("verification_method"), "cname")}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if result.method == "txt" {
@@ -418,15 +597,15 @@ func saveDomainVerification(app core.App, id, target, method, token string, matc
 		if err != nil {
 			return err
 		}
-		svc, err := tx.FindRecordById("services", d.GetString("service"))
-		if err != nil {
-			return err
+		owner := domainOwnerOf(tx, d)
+		if owner.record == nil {
+			return nil
 		}
-		// Obsolete in-flight result: the method, token or service hostname changed meanwhile.
+		// Obsolete in-flight result: the method, token or owner hostname changed meanwhile.
 		if cmp.Or(d.GetString("verification_method"), "cname") != method || d.GetString("verification_token") != token && method == "txt" {
 			return nil
 		}
-		if target == "" || domainTarget(tx, svc) != target {
+		if target == "" || owner.target(tx) != target {
 			return nil
 		}
 		d.Set("last_checked_at", now.UTC().Format(types.DefaultDateLayout))
@@ -436,15 +615,15 @@ func saveDomainVerification(app core.App, id, target, method, token string, matc
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
-				if claim != nil && claim.GetString("service_id") != svc.Id {
+				if claim != nil && claim.GetString(owner.claimField()) != owner.id() {
 					d.Set("status", "attention")
 					d.Set("verified_at", "")
 					d.Set("verified_target", "")
-					d.Set("last_error", "This service hostname was previously used for custom domains by another service. Rename this service before verifying domains.")
+					d.Set("last_error", owner.claimedMessage("verify", "verifying"))
 					return tx.Save(d)
 				}
 				if claim == nil {
-					if _, err := newRecord(tx, "domain_targets", map[string]any{"hostname": target, "service_id": svc.Id}); err != nil {
+					if _, err := newRecord(tx, "domain_targets", map[string]any{"hostname": target, owner.claimField(): owner.id()}); err != nil {
 						return err
 					}
 				}
@@ -480,9 +659,32 @@ func saveDomainVerification(app core.App, id, target, method, token string, matc
 }
 
 // Invalidation is transactional with the rename/type change; render and ask also
-// check the current target so no stale verification can authorize a changed service.
+// check the current target so no stale verification can authorize a changed owner.
 func (p *Platform) bindDomains() {
+	// A domain belongs to exactly one owner, in the domain's own namespace.
+	p.app.OnRecordValidate("domains").BindFunc(func(e *core.RecordEvent) error {
+		d := e.Record
+		serviceID, pageID := d.GetString("service"), d.GetString("page")
+		if (serviceID == "") == (pageID == "") {
+			field := "service"
+			if serviceID != "" {
+				field = "page"
+			}
+			return validation.Errors{field: validation.NewError("validation_domain_owner", "A domain belongs to exactly one service or page.")}
+		}
+		owner := domainOwnerOf(e.App, d)
+		if owner.record == nil {
+			return validation.Errors{owner.field(): validation.NewError("validation_domain_owner", "Choose an existing "+owner.kind+".")}
+		}
+		if owner.namespace() != d.GetString("namespace") {
+			return validation.Errors{"namespace": validation.NewError("validation_domain_namespace", "The domain's namespace must match its "+owner.kind+".")}
+		}
+		return e.Next()
+	})
+
 	p.app.OnRecordUpdate("services", "namespaces", "regions").BindFunc(func(e *core.RecordEvent) error {
+		// Each change resets only the domains whose target it moves.
+		var servicesDomainChanged, pagesDomainChanged bool
 		changed := false
 		switch e.Record.Collection().Name {
 		case "services":
@@ -492,7 +694,9 @@ func (p *Platform) bindDomains() {
 		case "namespaces":
 			changed = fieldsChanged(e.Record, "slug")
 		case "regions":
-			changed = fieldsChanged(e.Record, "services_domain")
+			servicesDomainChanged = fieldsChanged(e.Record, "services_domain")
+			pagesDomainChanged = fieldsChanged(e.Record, "pages_domain")
+			changed = servicesDomainChanged || pagesDomainChanged
 		}
 		if !changed {
 			return e.Next()
@@ -506,7 +710,7 @@ func (p *Platform) bindDomains() {
 			if e.Record.Collection().Name == "namespaces" {
 				field = "namespace"
 			}
-			// A region's services domain changes the hostname of every service in it. An empty
+			// A region domain change moves the hostname of every owner in it. An empty
 			// HashExp builds an invalid WHERE (), so all domains are read without one.
 			var filters []dbx.Expression
 			if e.Record.Collection().Name != "regions" {
@@ -517,11 +721,17 @@ func (p *Platform) bindDomains() {
 				return err
 			}
 			for _, d := range domains {
+				owner := domainOwnerOf(tx, d)
 				if e.Record.Collection().Name == "regions" {
-					svc, err := tx.FindRecordById("services", d.GetString("service"))
-					if err != nil || serviceRegionID(tx, svc) != e.Record.Id {
+					if owner.kind == "page" && !pagesDomainChanged {
 						continue
 					}
+					if owner.kind != "page" && !servicesDomainChanged {
+						continue
+					}
+				}
+				if e.Record.Collection().Name == "regions" && owner.regionID(tx) != e.Record.Id {
+					continue
 				}
 				if d.GetString("verification_method") == "txt" && domainActive(tx, d) {
 					continue
@@ -532,7 +742,11 @@ func (p *Platform) bindDomains() {
 				d.Set("last_checked_at", "")
 				d.Set("https_checked_at", "")
 				d.Set("dns_failed_since", "")
-				d.Set("last_error", "The service hostname changed. Update the CNAME and check DNS again.")
+				if owner.kind == "page" {
+					d.Set("last_error", "The page address changed. Update the CNAME and check DNS again.")
+				} else {
+					d.Set("last_error", "The service hostname changed. Update the CNAME and check DNS again.")
+				}
 				if err := tx.Save(d); err != nil {
 					return err
 				}
@@ -637,8 +851,8 @@ func (p *Platform) checkDomainHTTPS(ctx context.Context) {
 		var conflict string
 		var probeErr error
 		edge := "127.0.0.1:443"
-		if svc := lookup.service(d.GetString("service")); svc != nil {
-			edge = edgeDialAddress(p.app, serviceRegionID(p.app, svc))
+		if owner := lookup.owner(d); owner.record != nil && owner.regionID(p.app) != "" {
+			edge = edgeDialAddress(p.app, owner.regionID(p.app))
 		}
 		if d.GetString("certificate_mode") == "uploaded" {
 			if conflict = uploadedCertificateConflict(p.app, d); conflict != "" {
@@ -680,7 +894,11 @@ func (p *Platform) checkDomainHTTPS(ctx context.Context) {
 				fresh.Set("last_error", "Waiting for the edge to serve the uploaded certificate and domain route.")
 			default:
 				fresh.Set("status", "configuring")
-				fresh.Set("last_error", "Waiting for the edge route and a trusted HTTPS certificate. Check that DNS points to the service hostname and ports 80 and 443 are reachable.")
+				address := "service hostname"
+				if domainOwnerOf(p.app, fresh).kind == "page" {
+					address = "page address"
+				}
+				fresh.Set("last_error", "Waiting for the edge route and a trusted HTTPS certificate. Check that DNS points to the "+address+" and ports 80 and 443 are reachable.")
 			}
 			return tx.Save(fresh)
 		})
@@ -689,7 +907,15 @@ func (p *Platform) checkDomainHTTPS(ctx context.Context) {
 
 // The edge redirects only while the domain stays verified; enabling needs it verified now.
 func (p *Platform) setDomainRedirect(e *core.RequestEvent) error {
-	d, err := domainForAdmin(e)
+	return p.setDomainRedirectFor(e, "service")
+}
+
+func (p *Platform) setPageDomainRedirect(e *core.RequestEvent) error {
+	return p.setDomainRedirectFor(e, "page")
+}
+
+func (p *Platform) setDomainRedirectFor(e *core.RequestEvent, kind string) error {
+	owner, d, err := domainForAdmin(e, kind)
 	if err != nil {
 		return err
 	}
@@ -700,11 +926,11 @@ func (p *Platform) setDomainRedirect(e *core.RequestEvent) error {
 		return e.BadRequestError("Send enabled true or false.", nil)
 	}
 	if body.Enabled && !domainActive(e.App, d) {
-		return e.BadRequestError("Verify this domain before redirecting the service hostname to it.", nil)
+		return e.BadRequestError("Verify this domain before redirecting the "+owner.addressWord()+" to it.", nil)
 	}
 	var saved *core.Record
 	err = e.App.RunInTransaction(func(tx core.App) error {
-		domains, err := tx.FindAllRecords("domains", dbx.HashExp{"service": d.GetString("service")})
+		domains, err := tx.FindAllRecords("domains", dbx.HashExp{owner.field(): owner.id()})
 		if err != nil {
 			return err
 		}

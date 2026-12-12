@@ -399,7 +399,9 @@ func appendStorageRoutes(app core.App, edge *core.Record, snap *edgev1.Snapshot)
 }
 
 // appendPageSites adds the region's pages, available or not, so the edge answers 503 for a
-// misconfigured page instead of 404.
+// misconfigured page instead of 404. Active custom domains ride along: the edge indexes
+// each hostname to the same site, answers the domain probe on it, and redirects the default
+// address when redirect_host is set.
 func appendPageSites(app core.App, edge *core.Record, snap *edgev1.Snapshot) error {
 	region := edge.GetString("region")
 	snap.PagesDomain = pagesDomain(app, region)
@@ -410,13 +412,24 @@ func appendPageSites(app core.App, edge *core.Record, snap *edgev1.Snapshot) err
 	if err != nil {
 		return err
 	}
+	domains, err := app.FindRecordsByFilter("domains", "page != ''", "hostname", 0, 0)
+	if err != nil {
+		return err
+	}
+	lookup := newDomainLookup(app)
+	byPage := map[string][]*core.Record{}
+	for _, d := range domains {
+		if lookup.active(d) {
+			byPage[d.GetString("page")] = append(byPage[d.GetString("page")], d)
+		}
+	}
 	for _, page := range pages {
 		ns, err := app.FindRecordById("namespaces", page.GetString("namespace"))
 		if err != nil {
 			return err
 		}
 		_, _, available := pageStatus(app, page)
-		snap.PageSites = append(snap.PageSites, &edgev1.PageSite{
+		site := &edgev1.PageSite{
 			PageId:        page.Id,
 			PageName:      page.GetString("name"),
 			NamespaceId:   ns.Id,
@@ -426,7 +439,19 @@ func appendPageSites(app core.App, edge *core.Record, snap *edgev1.Snapshot) err
 			Spa:           page.GetBool("spa"),
 			Available:     available,
 			LogsAccountId: fmt.Sprint(ns.GetInt("logs_account_id")),
-		})
+		}
+		// Domains were read sorted by hostname, so each page's list and any redirect target
+		// are deterministic.
+		for _, d := range byPage[page.Id] {
+			site.Domains = append(site.Domains, &edgev1.PageDomain{Hostname: d.GetString("hostname"), DomainId: d.Id})
+			if d.GetBool("redirect_default") && site.RedirectHost == "" {
+				site.RedirectHost = d.GetString("hostname")
+			}
+			if err := appendUploadedDomainCertificate(app, lookup, snap, d); err != nil {
+				return err
+			}
+		}
+		snap.PageSites = append(snap.PageSites, site)
 	}
 	sort.Slice(snap.PageSites, func(i, j int) bool { return snap.PageSites[i].PageId < snap.PageSites[j].PageId })
 	return nil
