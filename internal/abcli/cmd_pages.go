@@ -13,10 +13,11 @@ func init() {
 	pageFlags := []flag{
 		{Name: "spa", Kind: kindBool, Help: "Serve index.html for extensionless paths that match no object."},
 		{Name: "enabled", Kind: kindBool, Help: "Serve the page. Off answers 503."},
+		{Name: "root", Kind: kindString, Help: "Folder in the volume to serve, such as static. Empty serves the top level."},
 	}
 	pageBody := func(x *ctx) map[string]any {
 		body := map[string]any{}
-		x.set(body, map[string]string{"spa": "spa", "enabled": "enabled"})
+		x.set(body, map[string]string{"spa": "spa", "enabled": "enabled", "root": "root"})
 		return body
 	}
 
@@ -77,8 +78,9 @@ func init() {
 			{Name: "region", Kind: kindString, Help: "Region, such as sgp1. abcli region list shows them."},
 			{Name: "volume", Kind: kindString, Help: "Public volume to serve. Can be connected later."},
 			{Name: "spa", Kind: kindBool, Help: "Serve index.html for extensionless paths that match no object."},
+			{Name: "root", Kind: kindString, Help: "Folder in the volume to serve, such as static. Empty serves the top level."},
 		},
-		Examples: []string{"page create blog --region sgp1", "page create blog --region sgp1 --volume blog-data --spa"},
+		Examples: []string{"page create blog --region sgp1", "page create blog --region sgp1 --volume blog-data --spa", "page create docs --region sgp1 --volume site --root static"},
 		Run: func(x *ctx) error {
 			ns, err := x.namespace()
 			if err != nil {
@@ -96,7 +98,7 @@ func init() {
 				}
 				body["volume"] = id
 			}
-			x.set(body, map[string]string{"spa": "spa"})
+			x.set(body, map[string]string{"spa": "spa", "root": "root"})
 			raw, err := x.call(http.MethodPost, "/api/collections/pages/records", nil, body)
 			if err != nil {
 				return err

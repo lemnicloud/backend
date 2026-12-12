@@ -118,6 +118,15 @@ func TestPagesAPI(t *testing.T) {
 		t.Error("spa wasn't saved")
 	}
 
+	// The root folder is stored without leading, trailing or doubled slashes.
+	if raw = activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, `{"root":"/build//site/"}`, 200); !strings.Contains(string(raw), `"root":"build/site"`) {
+		t.Errorf("root wasn't normalized: %s", raw)
+	}
+	for _, bad := range []string{"../etc", "a/./b", `a\\b`} {
+		activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, fmt.Sprintf(`{"root":%q}`, bad), 400)
+	}
+	activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, `{"root":""}`, 200)
+
 	// A volume must be public, standalone, in the page's region, and used by one page.
 	hidden := readyVolume(t, app, ns.Id, runner.GetString("pool"), "hidden", true, false)
 	activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, fmt.Sprintf(`{"volume":%q}`, hidden.Id), 400)

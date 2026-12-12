@@ -1,7 +1,9 @@
 package platform
 
 import (
+	"errors"
 	"slices"
+	"strings"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
@@ -46,7 +48,33 @@ func (p *Platform) bindPages() {
 	})
 }
 
+// normalizePageRoot turns a folder such as "/static/" or "build//site" into "static" or
+// "build/site". Empty is the volume's top level. Each segment is a plain file name: no "."
+// or "..", no backslash or control characters, at most 200 characters in all.
+func normalizePageRoot(raw string) (string, error) {
+	var segments []string
+	for _, segment := range strings.Split(strings.TrimSpace(raw), "/") {
+		if segment == "" {
+			continue
+		}
+		if segment == "." || segment == ".." || strings.Contains(segment, "\\") || strings.IndexFunc(segment, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			return "", errors.New("Use a folder path such as static or build/site, without . or .. segments.")
+		}
+		segments = append(segments, segment)
+	}
+	root := strings.Join(segments, "/")
+	if len(root) > 200 {
+		return "", errors.New("Use a folder path of at most 200 characters.")
+	}
+	return root, nil
+}
+
 func validatePage(app core.App, page *core.Record) error {
+	root, err := normalizePageRoot(page.GetString("root"))
+	if err != nil {
+		return validation.Errors{"root": validation.NewError("validation_root", err.Error())}
+	}
+	page.Set("root", root)
 	if !page.IsNew() {
 		orig := page.Original()
 		for _, field := range []string{"namespace", "name", "region"} {

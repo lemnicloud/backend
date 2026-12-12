@@ -668,7 +668,10 @@ type PageSite struct {
 	LogsAccountId string                 `protobuf:"bytes,9,opt,name=logs_account_id,json=logsAccountId,proto3" json:"logs_account_id,omitempty"`
 	Domains       []*PageDomain          `protobuf:"bytes,10,rep,name=domains,proto3" json:"domains,omitempty"`
 	// The page's default address redirects here when set: one verified, active domain.
-	RedirectHost  string `protobuf:"bytes,11,opt,name=redirect_host,json=redirectHost,proto3" json:"redirect_host,omitempty"`
+	RedirectHost string `protobuf:"bytes,11,opt,name=redirect_host,json=redirectHost,proto3" json:"redirect_host,omitempty"`
+	// The folder in the volume the page serves, without leading or trailing slashes. Empty is
+	// the volume's top level.
+	Root          string `protobuf:"bytes,12,opt,name=root,proto3" json:"root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -776,6 +779,13 @@ func (x *PageSite) GetDomains() []*PageDomain {
 func (x *PageSite) GetRedirectHost() string {
 	if x != nil {
 		return x.RedirectHost
+	}
+	return ""
+}
+
+func (x *PageSite) GetRoot() string {
+	if x != nil {
+		return x.Root
 	}
 	return ""
 }
@@ -1694,7 +1704,7 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\x19ondemand_wake_timeout_sec\x18\f \x01(\rR\x16ondemandWakeTimeoutSec\x12;\n" +
 	"\n" +
 	"page_sites\x18\r \x03(\v2\x1c.angelcloud.edge.v1.PageSiteR\tpageSites\x12!\n" +
-	"\fpages_domain\x18\x0e \x01(\tR\vpagesDomainJ\x04\b\a\x10\bR\x12challenge_upstream\"\xff\x02\n" +
+	"\fpages_domain\x18\x0e \x01(\tR\vpagesDomainJ\x04\b\a\x10\bR\x12challenge_upstream\"\x93\x03\n" +
 	"\bPageSite\x12\x17\n" +
 	"\apage_id\x18\x01 \x01(\tR\x06pageId\x12\x1b\n" +
 	"\tpage_name\x18\x02 \x01(\tR\bpageName\x12!\n" +
@@ -1708,7 +1718,8 @@ const file_api_edge_v1_edge_proto_rawDesc = "" +
 	"\x0flogs_account_id\x18\t \x01(\tR\rlogsAccountId\x128\n" +
 	"\adomains\x18\n" +
 	" \x03(\v2\x1e.angelcloud.edge.v1.PageDomainR\adomains\x12#\n" +
-	"\rredirect_host\x18\v \x01(\tR\fredirectHost\"E\n" +
+	"\rredirect_host\x18\v \x01(\tR\fredirectHost\x12\x12\n" +
+	"\x04root\x18\f \x01(\tR\x04root\"E\n" +
 	"\n" +
 	"PageDomain\x12\x1a\n" +
 	"\bhostname\x18\x01 \x01(\tR\bhostname\x12\x1b\n" +

@@ -51,8 +51,21 @@ func TestKproxySnapshotPages(t *testing.T) {
 	}
 	snap = render()
 	site = snap.PageSites[0]
-	if !site.Available || site.VolumeId != volume.Id || site.VolumeName != "blog-data" {
+	if !site.Available || site.VolumeId != volume.Id || site.VolumeName != "blog-data" || site.Root != "" {
 		t.Fatalf("connected page site: %+v", site)
+	}
+
+	// The root folder rides along as stored.
+	page.Set("root", "static")
+	if err := app.Save(page); err != nil {
+		t.Fatal(err)
+	}
+	if site = render().PageSites[0]; site.Root != "static" {
+		t.Fatalf("root %q", site.Root)
+	}
+	page.Set("root", "")
+	if err := app.Save(page); err != nil {
+		t.Fatal(err)
 	}
 
 	// A verified custom domain rides along with its hostname and the redirect target.

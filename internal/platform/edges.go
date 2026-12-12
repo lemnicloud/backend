@@ -27,7 +27,7 @@ var (
 		"cells":          {"service", "desired_state", "actual_state", "ip", "ready_at", "release"},
 		"namespaces":     {"slug", "logs_account_id"},
 		"volumes":        {"namespace", "name", "s3", "public", "status", "runner", "desired_state"},
-		"pages":          {"namespace", "name", "region", "volume", "spa", "enabled"},
+		"pages":          {"namespace", "name", "region", "volume", "spa", "enabled", "root"},
 		"kproxy_assets":  {"scope", "path", "ciphertext"},
 		"service_routes": {"service", "namespace", "path", "target", "strip_path", "exact", "target_port"},
 		"runtimes":       {"client_ip_header"},
