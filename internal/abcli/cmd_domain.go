@@ -8,13 +8,14 @@ import (
 )
 
 func init() {
-	addNoun(noun{Name: "domain", Short: "Add custom domains to web services", Group: "network"})
+	addNoun(noun{Name: "domain", Short: "Add custom domains to web services and pages", Group: "network"})
 	addNoun(noun{Name: "route", Short: "Send a path of a web service to another service", Group: "network"})
 
 	addCommand(&command{
 		Noun: "domain", Verb: "list", Short: "List custom domains and their status",
-		Args:     []arg{{Name: "service", Help: "Only this service's domains.", Optional: true}},
-		Examples: []string{"domain list", "domain list web"},
+		Args:     []arg{{Name: "service", Help: "Only this service's domains, or this page's with --page.", Optional: true}},
+		Flags:    []flag{{Name: "page", Kind: kindBool, Help: "The name is a page, not a service."}},
+		Examples: []string{"domain list", "domain list web", "domain list blog --page"},
 		Run: func(x *ctx) error {
 			q := url.Values{"perPage": {"500"}}
 			ns, err := x.listNamespace()
@@ -25,30 +26,33 @@ func init() {
 				q.Set("namespace", ns)
 			}
 			if x.arg(0) != "" {
-				id, err := x.resolve("service", x.arg(0))
+				kind := domainOwnerKind(x)
+				id, err := x.resolve(kind, x.arg(0))
 				if err != nil {
 					return err
 				}
-				q.Set("service", id)
+				q.Set(kind, id)
 			}
-			q.Set("expand", "service")
+			q.Set("expand", "service,page")
 			raw, err := x.get("/api/collections/domains/records", q)
 			if err != nil {
 				return err
 			}
-			return x.print(raw, view{Columns: []string{"hostname", "service", "status", "certificate_mode", "redirect_default", "last_error"}, Expand: map[string]string{"service": "name"}})
+			return x.print(raw, view{Columns: []string{"hostname", "service", "page", "status", "certificate_mode", "redirect_default", "last_error"}, Expand: map[string]string{"service": "name", "page": "name"}})
 		},
 	})
 	addCommand(&command{
 		Noun: "domain", Verb: "add", Short: "Add a custom domain and print the DNS record to create", Level: LevelWrite,
-		Args:     []arg{serviceArg, {Name: "hostname", Help: "Domain, such as www.example.com."}},
-		Examples: []string{"domain add web www.example.com"},
+		Args:     []arg{{Name: "service", Help: "Service name, or page name with --page."}, {Name: "hostname", Help: "Domain, such as www.example.com."}},
+		Flags:    []flag{{Name: "page", Kind: kindBool, Help: "Add it to a page instead of a service."}},
+		Examples: []string{"domain add web www.example.com", "domain add blog docs.example.com --page"},
 		Run: func(x *ctx) error {
-			id, err := x.resolve("service", x.arg(0))
+			kind := domainOwnerKind(x)
+			id, err := x.resolve(kind, x.arg(0))
 			if err != nil {
 				return err
 			}
-			raw, err := x.call(http.MethodPost, "/api/services/"+pathID(id)+"/domains", nil, map[string]any{"hostname": x.arg(1)})
+			raw, err := x.call(http.MethodPost, "/api/"+kind+"s/"+pathID(id)+"/domains", nil, map[string]any{"hostname": x.arg(1)})
 			if err != nil {
 				return err
 			}
@@ -63,7 +67,7 @@ func init() {
 			Flags:    flags,
 			Examples: examples,
 			Run: func(x *ctx) error {
-				service, id, err := x.domain(x.arg(0))
+				base, err := x.domain(x.arg(0))
 				if err != nil {
 					return err
 				}
@@ -78,7 +82,7 @@ func init() {
 						return err
 					}
 				}
-				raw, err := x.call(method, "/api/services/"+pathID(service)+"/domains/"+pathID(id)+suffix, nil, b)
+				raw, err := x.call(method, base+suffix, nil, b)
 				if err != nil {
 					return err
 				}
@@ -92,7 +96,7 @@ func init() {
 	}
 	domainAction("check", "Check a domain's DNS and certificate", http.MethodPost, "/check", LevelWrite, nil, nil, "", "domain check www.example.com")
 	domainAction("remove", "Remove a custom domain", http.MethodDelete, "", LevelDelete, []flag{yesFlag}, nil, "Removed", "domain remove www.example.com --yes")
-	domainAction("redirect", "Redirect the service's platform URL to this domain", http.MethodPut, "/redirect", LevelWrite,
+	domainAction("redirect", "Redirect the service's or page's default address to this domain", http.MethodPut, "/redirect", LevelWrite,
 		[]flag{{Name: "off", Kind: kindBool, Help: "Stop redirecting."}},
 		func(x *ctx) (map[string]any, error) { return map[string]any{"enabled": !x.on("off")}, nil },
 		"Updated the redirect for", "domain redirect www.example.com", "domain redirect www.example.com --off")
@@ -207,18 +211,32 @@ func init() {
 }
 
 // domain finds a custom domain's service and record ID by hostname.
-func (x *ctx) domain(hostname string) (service, id string, err error) {
-	id, err = x.resolve("domain", hostname)
+// domain finds a custom domain by hostname and returns its endpoint, under the service or the
+// page that owns it: /api/services/<id>/domains/<id> or /api/pages/<id>/domains/<id>.
+func (x *ctx) domain(hostname string) (string, error) {
+	id, err := x.resolve("domain", hostname)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	raw, err := x.get("/api/collections/domains/records/"+pathID(id), url.Values{"fields": {"service"}})
+	raw, err := x.get("/api/collections/domains/records/"+pathID(id), url.Values{"fields": {"service,page"}})
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	var d struct{ Service string }
+	var d struct{ Service, Page string }
 	if err := json.Unmarshal(raw, &d); err != nil {
-		return "", "", err
+		return "", err
 	}
-	return d.Service, id, nil
+	if d.Page != "" {
+		return "/api/pages/" + pathID(d.Page) + "/domains/" + pathID(id), nil
+	}
+	return "/api/services/" + pathID(d.Service) + "/domains/" + pathID(id), nil
+}
+
+// domainOwnerKind is "page" with --page, else "service": the record kind a domain command's
+// first argument names.
+func domainOwnerKind(x *ctx) string {
+	if x.on("page") {
+		return "page"
+	}
+	return "service"
 }

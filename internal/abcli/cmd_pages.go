@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 func init() {
@@ -130,7 +131,7 @@ func init() {
 	addCommand(&command{
 		Noun: "page", Verb: "connect", Short: "Serve a volume from a page", Level: LevelWrite,
 		Args:     []arg{{Name: "page", Help: "Page name."}},
-		Flags:    []flag{{Name: "volume", Kind: kindString, Help: "Public standalone volume in the page's region."}},
+		Flags:    []flag{{Name: "volume", Kind: kindString, Help: "Public S3 volume in the page's region. Pages may share one, each with its own --root."}},
 		Examples: []string{"page connect blog --volume blog-data"},
 		Run: func(x *ctx) error {
 			if !x.changed("volume") || x.str("volume") == "" {
@@ -196,6 +197,7 @@ func (x *ctx) pageSyncCommand(raw []byte) (string, error) {
 		Namespace  string `json:"namespace"`
 		Region     string `json:"region"`
 		VolumeName string `json:"volume_name"`
+		Root       string `json:"root"`
 	}
 	if err := json.Unmarshal(raw, &page); err != nil || page.VolumeName == "" {
 		return "", nil
@@ -210,5 +212,10 @@ func (x *ctx) pageSyncCommand(raw []byte) (string, error) {
 	if err != nil || ns.Slug == "" || region.S3Domain == "" {
 		return "", nil
 	}
-	return fmt.Sprintf("aws s3 sync ./dist s3://%s --endpoint-url https://%s.%s", page.VolumeName, ns.Slug, region.S3Domain), nil
+	// The page serves its root folder, so the build goes there: s3://<volume>/static.
+	target := page.VolumeName
+	if folder := strings.Trim(page.Root, "/"); folder != "" {
+		target += "/" + folder
+	}
+	return fmt.Sprintf("aws s3 sync ./dist s3://%s --endpoint-url https://%s.%s", target, ns.Slug, region.S3Domain), nil
 }
