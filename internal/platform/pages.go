@@ -126,9 +126,8 @@ func validatePageVolume(app core.App, page *core.Record) error {
 	if volume.GetString("desired_state") == "deleted" {
 		return fail("validation_volume_deleted", "This volume is being deleted.")
 	}
-	if volume.GetString("service") != "" {
-		return fail("validation_volume_service", "This volume is attached to a service. Use a standalone volume.")
-	}
+	// A volume attached to a service can be served too: a public volume is readable over S3
+	// anyway, so the only requirement is public S3.
 	if !volume.GetBool("s3") {
 		return fail("validation_volume_s3", "Turn on S3 for this volume first.")
 	}
@@ -162,9 +161,6 @@ func pageStatus(app core.App, page *core.Record) (status, reason string, availab
 	}
 	if region := findRegion(app, page.GetString("region")); region == nil || volumeRegionID(app, volume) != region.Id {
 		return "volume_wrong_region", "The connected volume is in another region.", false
-	}
-	if volume.GetString("service") != "" {
-		return "volume_in_use", "The connected volume is attached to a service.", false
 	}
 	if !volume.GetBool("s3") {
 		return "needs_s3", "Turn on S3 for the connected volume.", false

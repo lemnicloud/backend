@@ -177,7 +177,7 @@ func TestKproxySnapshotPageAvailability(t *testing.T) {
 			volume := readyVolume(t, app, ns.Id, pool.Id, "far", true, true)
 			return setPageVolume(t, app, newPage(t, app, ns, region, "blog", ""), volume.Id)
 		}},
-		{"volume in use", "volume_in_use", false, func(t *testing.T, app *tests.TestApp, ns, region, runner, svc *core.Record) *core.Record {
+		{"attached volume", "ready", true, func(t *testing.T, app *tests.TestApp, ns, region, runner, svc *core.Record) *core.Record {
 			volume := mustCreate(t, app, "volumes", map[string]any{"namespace": ns.Id, "pool": runner.GetString("pool"), "name": "busy", "size_mb": 1024, "s3": true, "public": true, "service": svc.Id, "mount_path": "data"})
 			volume, err := app.FindRecordById("volumes", volume.Id)
 			if err != nil {

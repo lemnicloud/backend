@@ -196,10 +196,6 @@ func validateVolume(app core.App, v *core.Record) error {
 		v.Set("mount_path", "")
 		return nil
 	}
-	// A page's files are public, so an application's volume can't also become a website.
-	if names := volumePageNames(app, v.Id); names != "" {
-		return validation.Errors{"service": validation.NewError("validation_page", "This volume is connected to "+names+". Disconnect it first.")}
-	}
 	if v.GetString("desired_state") == "deleted" {
 		return validation.Errors{"service": validation.NewError("validation_deleting", "This volume is being deleted.")}
 	}

@@ -144,9 +144,14 @@ func TestPagesAPI(t *testing.T) {
 	activityCall(t, app, token, "PATCH", pagesPath+"/"+other.ID, fmt.Sprintf(`{"volume":%q,"root":"docs"}`, data.Id), 200)
 	activityCall(t, app, token, "PATCH", pagesPath+"/"+other.ID, `{"volume":""}`, 200)
 
-	// A page's volume can't be attached to a service or deleted.
+	// A page's volume can also be attached to a service, and the page keeps serving it. It
+	// can't be deleted while a page serves it.
 	volumes := "/api/collections/volumes/records/" + data.Id
-	activityCall(t, app, token, "PATCH", volumes, fmt.Sprintf(`{"service":%q,"mount_path":"data"}`, svc.Id), 400)
+	activityCall(t, app, token, "PATCH", volumes, fmt.Sprintf(`{"service":%q,"mount_path":"data"}`, svc.Id), 200)
+	if raw = activityCall(t, app, token, "GET", pagesPath+"/"+page.ID, "", 200); !strings.Contains(string(raw), `"status":"ready"`) {
+		t.Errorf("a page on an attached volume should serve: %s", raw)
+	}
+	activityCall(t, app, token, "PATCH", volumes, `{"service":""}`, 200)
 	activityCall(t, app, token, "DELETE", volumes, "", 400)
 
 	// Deleting the page leaves the volume.
@@ -236,7 +241,7 @@ func TestPageStatus(t *testing.T) {
 		page := setPageVolume(t, app, newPage(t, app, ns, region, "blog", ""), volume.Id)
 		check(t, app, page, "volume_wrong_region", "The connected volume is in another region.", false)
 	})
-	t.Run("volume in use", func(t *testing.T) {
+	t.Run("attached volume", func(t *testing.T) {
 		app, ns, region, runner, svc := pagesFixture(t)
 		volume := mustCreate(t, app, "volumes", map[string]any{"namespace": ns.Id, "pool": runner.GetString("pool"), "name": "busy", "size_mb": 1024, "s3": true, "public": true, "service": svc.Id, "mount_path": "data"})
 		volume, err := app.FindRecordById("volumes", volume.Id)
@@ -248,7 +253,7 @@ func TestPageStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 		page := setPageVolume(t, app, newPage(t, app, ns, region, "blog", ""), volume.Id)
-		check(t, app, page, "volume_in_use", "The connected volume is attached to a service.", false)
+		check(t, app, page, "ready", "", true)
 	})
 	t.Run("needs S3", func(t *testing.T) {
 		app, ns, region, runner, _ := pagesFixture(t)

@@ -3023,7 +3023,7 @@ components:
             url: { type: string, description: "Public URL, or an empty string." }
             region_name: { type: string, description: The region's name. }
             volume_name: { type: string, description: "The connected volume's name, or an empty string." }
-            status: { type: string, enum: [ready, disabled, needs_direct_s3, unconfigured, volume_unavailable, volume_wrong_region, volume_in_use, needs_s3, needs_public, namespace_restricted], description: Computed when returned. }
+            status: { type: string, enum: [ready, disabled, needs_direct_s3, unconfigured, volume_unavailable, volume_wrong_region, needs_s3, needs_public, namespace_restricted], description: Computed when returned. }
             status_reason: { type: string, description: A sentence for people when the page is not ready. }
     Service:
       title: services
