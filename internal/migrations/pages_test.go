@@ -61,14 +61,15 @@ func TestPagesMigration(t *testing.T) {
 	if err := insert("pageaaaaaaaaaa3", "namespacebbbbbb", "blog", ""); err != nil {
 		t.Errorf("a name was unique across namespaces, not per namespace: %v", err)
 	}
-	// Two pages with no volume are fine; the unique index only covers a set volume.
+	// Two pages with no volume are fine.
 	if err := insert("pageaaaaaaaaaa4", "namespaceaaaaaa", "shop", ""); err != nil {
 		t.Errorf("two pages with no volume: %v", err)
 	}
 	if err := insert("pageaaaaaaaaaa5", "namespaceaaaaaa", "docs", "volumeaaaaaaaaa"); err != nil {
 		t.Fatal(err)
 	}
-	if err := insert("pageaaaaaaaaaa6", "namespacebbbbbb", "docs", "volumeaaaaaaaaa"); err == nil {
-		t.Error("one volume was connected to two pages")
+	// Pages may share a volume since 1764600000_pages_share_volumes.
+	if err := insert("pageaaaaaaaaaa6", "namespacebbbbbb", "docs", "volumeaaaaaaaaa"); err != nil {
+		t.Errorf("two pages couldn't share a volume: %v", err)
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"ganigeorgiev.com/pocketbase/dbx"
 	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
@@ -136,10 +135,7 @@ func validatePageVolume(app core.App, page *core.Record) error {
 	if !volume.GetBool("public") {
 		return fail("validation_volume_public", "Make this volume public first.")
 	}
-	other, err := app.FindFirstRecordByFilter("pages", "volume = {:v} && id != {:id}", dbx.Params{"v": volume.Id, "id": page.Id})
-	if err == nil && other != nil {
-		return fail("validation_volume_page", "This volume is already connected to page "+other.GetString("name")+".")
-	}
+	// Several pages may share a volume, each serving its own root folder.
 	return nil
 }
 

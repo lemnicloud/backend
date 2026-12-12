@@ -127,7 +127,7 @@ func TestPagesAPI(t *testing.T) {
 	}
 	activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, `{"root":""}`, 200)
 
-	// A volume must be public, standalone, in the page's region, and used by one page.
+	// A volume must be public, standalone and in the page's region. Pages may share one.
 	hidden := readyVolume(t, app, ns.Id, runner.GetString("pool"), "hidden", true, false)
 	activityCall(t, app, token, "PATCH", pagesPath+"/"+page.ID, fmt.Sprintf(`{"volume":%q}`, hidden.Id), 400)
 	data := readyVolume(t, app, ns.Id, runner.GetString("pool"), "data", true, true)
@@ -141,7 +141,8 @@ func TestPagesAPI(t *testing.T) {
 	otherRaw := create(pageBody("other"), 200)
 	var other pageJSON
 	_ = json.Unmarshal(otherRaw, &other)
-	activityCall(t, app, token, "PATCH", pagesPath+"/"+other.ID, fmt.Sprintf(`{"volume":%q}`, data.Id), 400)
+	activityCall(t, app, token, "PATCH", pagesPath+"/"+other.ID, fmt.Sprintf(`{"volume":%q,"root":"docs"}`, data.Id), 200)
+	activityCall(t, app, token, "PATCH", pagesPath+"/"+other.ID, `{"volume":""}`, 200)
 
 	// A page's volume can't be attached to a service or deleted.
 	volumes := "/api/collections/volumes/records/" + data.Id
@@ -330,7 +331,7 @@ func TestPageKeepsVolumeThatChangedLater(t *testing.T) {
 		t.Fatalf("status after re-enabling: %v %+v", err, got)
 	}
 
-	// Reconnecting a private volume, or connecting it to another page, is still checked.
+	// Reconnecting a private volume is still checked.
 	activityCall(t, app, token, "PATCH", pagesPath+"/"+page.Id, `{"volume":""}`, 200)
 	activityCall(t, app, token, "PATCH", pagesPath+"/"+page.Id, fmt.Sprintf(`{"volume":%q}`, volume.Id), 400)
 }

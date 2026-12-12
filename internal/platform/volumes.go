@@ -112,8 +112,8 @@ func (p *Platform) bindVolumes() {
 				}
 				return apis.NewBadRequestError("Detach this volume from "+name+" first.", nil)
 			}
-			if page, err := tx.FindFirstRecordByFilter("pages", "volume = {:v}", dbx.Params{"v": v.Id}); err == nil && page != nil {
-				return apis.NewBadRequestError("Disconnect this volume from page "+page.GetString("name")+" first.", nil)
+			if names := volumePageNames(tx, v.Id); names != "" {
+				return apis.NewBadRequestError("Disconnect this volume from "+names+" first.", nil)
 			}
 			enabledSchedules, err := tx.CountRecords("scheduled_jobs", dbx.HashExp{"kind": []any{"volume.snapshot", "volume.export"}, "target_id": v.Id, "enabled": true})
 			if err != nil {
@@ -197,8 +197,8 @@ func validateVolume(app core.App, v *core.Record) error {
 		return nil
 	}
 	// A page's files are public, so an application's volume can't also become a website.
-	if page, err := app.FindFirstRecordByFilter("pages", "volume = {:v}", dbx.Params{"v": v.Id}); err == nil && page != nil {
-		return validation.Errors{"service": validation.NewError("validation_page", "This volume is connected to page "+page.GetString("name")+". Disconnect it first.")}
+	if names := volumePageNames(app, v.Id); names != "" {
+		return validation.Errors{"service": validation.NewError("validation_page", "This volume is connected to "+names+". Disconnect it first.")}
 	}
 	if v.GetString("desired_state") == "deleted" {
 		return validation.Errors{"service": validation.NewError("validation_deleting", "This volume is being deleted.")}
@@ -428,4 +428,21 @@ func volumesInUseElsewhere(app core.App, serviceID string, mounts []mount) (bool
 		}
 	}
 	return false, nil
+}
+
+// volumePageNames names the pages serving a volume, for messages: "page blog", "pages blog
+// and docs", "pages blog, docs and shop". Empty when no page serves it.
+func volumePageNames(app core.App, volumeID string) string {
+	pages, err := app.FindRecordsByFilter("pages", "volume = {:v}", "name", 0, 0, dbx.Params{"v": volumeID})
+	if err != nil || len(pages) == 0 {
+		return ""
+	}
+	names := make([]string, len(pages))
+	for i, page := range pages {
+		names[i] = page.GetString("name")
+	}
+	if len(names) == 1 {
+		return "page " + names[0]
+	}
+	return "pages " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
