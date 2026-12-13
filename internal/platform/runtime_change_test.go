@@ -196,3 +196,20 @@ func TestServiceRuntimeChangeIsLogged(t *testing.T) {
 		t.Fatalf("the change was recorded as %v", values)
 	}
 }
+
+func BenchmarkListModelsHistory(b *testing.B) {
+	app := newApp(b)
+	pool := mustCreate(b, app, "runner_pools", map[string]any{"name": "aarch64", "cpu_overcommit": 1, "memory_overcommit": 1})
+	rt := mustCreate(b, app, "runtimes", map[string]any{"name": "bun", "base_packages": []string{"FreeBSD-set-minimal-jail"}, "pools": []string{pool.Id}, "enabled": true})
+	mustCreate(b, app, "tiers", map[string]any{"name": "x1", "pool": pool.Id, "cpu": 0.5, "memory_mb": 512, "enabled": true, "public": true})
+	for n := 2; n <= 501; n++ {
+		mustCreate(b, app, "runtime_versions", map[string]any{"runtime": rt.Id, "pool": pool.Id, "version": n, "status": "ready", "runtime_version": "1.5.0"})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		models, err := ListModels(app)
+		if err != nil || len(models) != 1 || models[0].Runtimes[0].Version != "1.5.0" {
+			b.Fatalf("models = %+v, error = %v", models, err)
+		}
+	}
+}

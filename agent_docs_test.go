@@ -126,12 +126,31 @@ func TestAgentDocsRoutes(t *testing.T) {
 
 	// Names can't leave the docs build, even before the router cleans the path.
 	for _, name := range []string{"../console/landing.html", "/../../etc/passwd", "mcp/../../console/404.html", ""} {
-		if file, ok := docsFile(docsDir, name); ok && !strings.HasPrefix(file, docsDir+string(filepath.Separator)) {
-			t.Fatalf("docsFile(%q) escaped to %s", name, file)
+		if file, ok := openBuildFile(docsDir, name); ok {
+			file.Close()
+			t.Fatalf("unexpectedly opened %q", name)
 		}
 	}
-	if _, ok := docsFile(docsDir, "../console/landing.html"); ok {
-		t.Fatal("docsFile must not reach the console build")
+	if err := os.Symlink(consoleDir, filepath.Join(docsDir, "outside")); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/docs/outside/landing.html", nil))
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "<h1>Landing</h1>") {
+		t.Fatalf("unexpected response for external symlink: %d %q", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/llms-full.txt", nil))
+	modified := rec.Header().Get("Last-Modified")
+	if modified == "" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unexpected document headers: %v", rec.Header())
+	}
+	conditional := httptest.NewRequest(http.MethodGet, "/llms-full.txt", nil)
+	conditional.Header.Set("If-Modified-Since", modified)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, conditional)
+	if rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
+		t.Fatalf("conditional request: %d, %d bytes", rec.Code, rec.Body.Len())
 	}
 
 	// Without a docs build, the agent files are website 404s and / is the landing page.
@@ -147,7 +166,7 @@ func TestAgentDocsRoutes(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Header.Set("Accept", "text/markdown")
-	rec := httptest.NewRecorder()
+	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<h1>Landing</h1>") {
 		t.Fatalf("/ without docs should fall back to the landing page: %d %q", rec.Code, rec.Body.String())

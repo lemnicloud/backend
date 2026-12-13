@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"html"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
+	"path"
 	"strings"
+	"sync"
+	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase"
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
@@ -20,6 +26,12 @@ import (
 	_ "angelcloud/backend/internal/migrations"
 	"angelcloud/backend/internal/platform"
 )
+
+// Limit slow headers and unused keep-alives separately from long uploads and downloads.
+func configureHTTPServer(server *http.Server) {
+	server.ReadHeaderTimeout = 10 * time.Second
+	server.IdleTimeout = 90 * time.Second
+}
 
 func main() {
 	app := pocketbase.New()
@@ -44,6 +56,11 @@ func main() {
 
 	app.RootCmd.AddCommand(namespaceZFSKeyCommand(app), serviceStateCommand(app), provisionKproxyCommand(app))
 
+	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		configureHTTPServer(se.Server)
+		return se.Next()
+	})
+
 	p := platform.Register(app)
 	p.SetGRPC(platform.GRPCConfig{Listen: grpcListen, CertFile: grpcCert, KeyFile: grpcKey})
 
@@ -56,13 +73,8 @@ func main() {
 			// The console is a single-page app: unknown paths under /app fall back to index.html.
 			// index.html is filled per request so the sample host uses the live services domain.
 			// The public landing page is landing.html, at /.
-			files := apis.Static(os.DirFS(consoleDir), true)
+			files := apis.Static(buildFS(consoleDir), false)
 			se.Router.GET("/app/{path...}", func(e *core.RequestEvent) error {
-				if strings.HasPrefix(e.Request.URL.Path, "/app/consent/") {
-					e.Response.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
-					e.Response.Header().Set("Referrer-Policy", "no-referrer")
-					e.Response.Header().Set("Cache-Control", "no-store")
-				}
 				return serveConsoleOrFile(e, consoleDir, files)
 			})
 			se.Router.GET("/app", func(e *core.RequestEvent) error {
@@ -160,7 +172,7 @@ func serviceStateCommand(app core.App) *cobra.Command {
 // serveLanding sends the public page. The sizes block is filled on each request from the
 // public tier groups, so a change in the console shows up without a new frontend build.
 func serveLanding(e *core.RequestEvent, consoleDir string) error {
-	raw, err := os.ReadFile(filepath.Join(consoleDir, "landing.html"))
+	raw, err := fs.ReadFile(buildFS(consoleDir), "landing.html")
 	if err != nil {
 		return e.Redirect(http.StatusFound, "/app/")
 	}
@@ -171,22 +183,27 @@ func serveLanding(e *core.RequestEvent, consoleDir string) error {
 	}
 	const marker = "<!-- angel-sizes -->"
 	const runtimesMarker = "<!-- angel-runtimes -->"
-	if strings.Contains(page, marker) || strings.Contains(page, runtimesMarker) {
+	sizes, showRuntimes := strings.Contains(page, marker), strings.Contains(page, runtimesMarker)
+	if sizes || showRuntimes {
 		models, err := platform.ListModels(e.App)
 		if err != nil {
 			return err
 		}
-		runtimes, err := platform.RenderRuntimes(models)
-		if err != nil {
-			return err
+		if showRuntimes {
+			runtimes, err := platform.RenderRuntimes(models)
+			if err != nil {
+				return err
+			}
+			page = strings.Replace(page, runtimesMarker, runtimes, 1)
 		}
-		page = strings.Replace(page, runtimesMarker, runtimes, 1)
-		disk, s3 := platform.StoragePrices(e.App)
-		fragment, err := platform.RenderSizes(models, disk, s3, platform.ExportPrice(e.App))
-		if err != nil {
-			return err
+		if sizes {
+			disk, s3 := platform.StoragePrices(e.App)
+			fragment, err := platform.RenderSizes(models, disk, s3, platform.ExportPrice(e.App))
+			if err != nil {
+				return err
+			}
+			page = strings.Replace(page, marker, fragment, 1)
 		}
-		page = strings.Replace(page, marker, fragment, 1)
 	}
 	e.Response.Header().Set("Cache-Control", "no-cache")
 	return e.HTML(http.StatusOK, page)
@@ -214,18 +231,19 @@ func fillDemo(page string, app core.App) (string, error) {
 // serveConsoleOrFile serves built assets as files. The console document is index.html,
 // filled on each request, including the SPA fallback for client routes.
 func serveConsoleOrFile(e *core.RequestEvent, consoleDir string, files func(*core.RequestEvent) error) error {
+	e.Response.Header().Set("X-Content-Type-Options", "nosniff")
+	if strings.HasPrefix(e.Request.URL.Path, "/app/consent/") {
+		e.Response.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		e.Response.Header().Set("Referrer-Policy", "no-referrer")
+		e.Response.Header().Set("Cache-Control", "no-store")
+	}
 	if strings.HasSuffix(e.Request.URL.Path, "/index.html") {
 		return e.Redirect(http.StatusMovedPermanently, strings.TrimSuffix(e.Request.URL.Path, "index.html"))
 	}
-	name := filepath.ToSlash(filepath.Clean("/" + e.Request.PathValue("path")))
-	name = strings.TrimPrefix(name, "/")
-	if name != "" && name != "." {
-		full := filepath.Join(consoleDir, filepath.FromSlash(name))
-		rel, err := filepath.Rel(consoleDir, full)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			if _, statErr := os.Stat(full); statErr == nil {
-				return files(e)
-			}
+	name := path.Clean(e.Request.PathValue("path"))
+	if name != "." {
+		if err := files(e); !errors.Is(err, router.ErrFileNotFound) {
+			return err
 		}
 	}
 	return serveConsole(e, consoleDir)
@@ -233,11 +251,13 @@ func serveConsoleOrFile(e *core.RequestEvent, consoleDir string, files func(*cor
 
 // serveConsole sends the console document. The sample host's domain comes from platform_config.
 func serveConsole(e *core.RequestEvent, consoleDir string) error {
-	raw, err := os.ReadFile(filepath.Join(consoleDir, "index.html"))
+	raw, err := fs.ReadFile(buildFS(consoleDir), "index.html")
 	if err != nil {
 		return err
 	}
-	e.Response.Header().Set("Cache-Control", "no-cache")
+	if e.Response.Header().Get("Cache-Control") == "" {
+		e.Response.Header().Set("Cache-Control", "no-cache")
+	}
 	return e.HTML(http.StatusOK, fillDomain(string(raw), platform.DefaultServicesDomain(e.App)))
 }
 
@@ -256,16 +276,11 @@ func serveConsoleStaticFile(e *core.RequestEvent, consoleDir, name string) error
 	if name == "" || strings.Contains(name, "/") || name == "." || name == ".." {
 		return serveWebsiteNotFound(e, consoleDir)
 	}
-	full := filepath.Join(consoleDir, name)
-	rel, err := filepath.Rel(consoleDir, full)
-	if err != nil || rel != name {
+	file, ok := openBuildFile(consoleDir, name)
+	if !ok {
 		return serveWebsiteNotFound(e, consoleDir)
 	}
-	if _, err := os.Stat(full); err != nil {
-		return serveWebsiteNotFound(e, consoleDir)
-	}
-	http.ServeFile(e.Response, e.Request, full)
-	return nil
+	return file.serve(e, "")
 }
 
 // legalPages are public pages served at /<name> from <name>.html in the console build.
@@ -294,20 +309,27 @@ func bindAPIReference(r *router.Router[*core.RequestEvent], consoleDir string) {
 	})
 	// The backend owns the API contract, so it serves the spec it embeds. The API reference
 	// page in the console build loads it from here.
+	var tagOnce sync.Once
+	var specETag string
 	r.GET("/api/openapi.json", func(e *core.RequestEvent) error {
 		raw, err := api.OpenAPIJSON()
 		if err != nil {
 			return e.InternalServerError("", err)
 		}
 		e.Response.Header().Set("Cache-Control", "no-cache")
-		return e.Blob(http.StatusOK, "application/json", raw)
+		tagOnce.Do(func() { specETag = fmt.Sprintf(`W/"%x"`, sha256.Sum256(raw)) })
+		e.Response.Header().Set("ETag", specETag)
+		e.Response.Header().Set("Content-Type", "application/json")
+		e.Response.Header().Set("X-Content-Type-Options", "nosniff")
+		http.ServeContent(e.Response, e.Request, "openapi.json", time.Time{}, bytes.NewReader(raw))
+		return nil
 	})
 }
 
 // serveConsolePage sends a static page of the console build, or the website 404 when the
 // build doesn't have it.
 func serveConsolePage(e *core.RequestEvent, consoleDir, name string) error {
-	raw, err := os.ReadFile(filepath.Join(consoleDir, name))
+	raw, err := fs.ReadFile(buildFS(consoleDir), name)
 	if err != nil {
 		return serveWebsiteNotFound(e, consoleDir)
 	}
@@ -318,7 +340,7 @@ func serveConsolePage(e *core.RequestEvent, consoleDir, name string) error {
 // serveNotFound uses a separate built entry so public misses return an HTTP 404
 // without needing console authentication or redirecting to the landing page.
 func serveNotFound(e *core.RequestEvent, consoleDir string) error {
-	raw, err := os.ReadFile(filepath.Join(consoleDir, "404.html"))
+	raw, err := fs.ReadFile(buildFS(consoleDir), "404.html")
 	if err != nil {
 		return e.NotFoundError("", nil)
 	}

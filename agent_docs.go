@@ -1,8 +1,9 @@
 package main
 
 import (
+	"io/fs"
 	"net/http"
-	"os"
+	"net/url"
 	"path"
 	"path/filepath"
 	"strings"
@@ -57,8 +58,8 @@ func serveRoot(e *core.RequestEvent, consoleDir, docsDir string) error {
 	e.Response.Header().Add("Vary", "Accept")
 	e.Response.Header().Add("Link", llmsLink)
 	if prefersMarkdown(e.Request.Header.Get("Accept")) {
-		if file, ok := docsFile(docsDir, "llms.txt"); ok {
-			return sendFile(e, file, markdownType)
+		if file, ok := openBuildFile(docsDir, "llms.txt"); ok {
+			return file.serve(e, markdownType)
 		}
 	}
 	return serveLanding(e, consoleDir)
@@ -77,80 +78,48 @@ func serveDocsPath(e *core.RequestEvent, consoleDir, docsDir string) error {
 		md = "index.md"
 	}
 	e.Response.Header().Add("Vary", "Accept")
-	if _, ok := docsFile(docsDir, md); ok {
-		e.Response.Header().Add("Link", `</docs/`+md+`>; rel="alternate"; type="text/markdown"`)
+	if file, ok := openBuildFile(docsDir, md); ok {
+		link := (&url.URL{Path: "/docs/" + md}).EscapedPath()
+		e.Response.Header().Add("Link", "<"+link+`>; rel="alternate"; type="text/markdown"`)
 		if prefersMarkdown(e.Request.Header.Get("Accept")) {
-			return serveDocsFile(e, consoleDir, docsDir, md, markdownType)
+			return file.serve(e, markdownType)
 		}
+		file.Close()
 	}
 	// Pages are directories with index.html; the canonical address ends in a slash.
-	if name != "" && name != "." && !strings.HasSuffix(e.Request.URL.Path, "/") {
-		if info, err := os.Stat(filepath.Join(docsDir, filepath.FromSlash(name))); err == nil && info.IsDir() {
-			return e.Redirect(http.StatusMovedPermanently, e.Request.URL.Path+"/")
+	if name == "" || name == "." {
+		name = "index.html"
+	} else if info, err := fs.Stat(buildFS(docsDir), name); err == nil && info.IsDir() {
+		if !strings.HasSuffix(e.Request.URL.Path, "/") {
+			return e.Redirect(http.StatusMovedPermanently, e.Request.URL.EscapedPath()+"/")
 		}
+		name += "/index.html"
 	}
-	page := name
-	if page == "" || page == "." {
-		page = "index.html"
-	} else if info, err := os.Stat(filepath.Join(docsDir, filepath.FromSlash(page))); err == nil && info.IsDir() {
-		page += "/index.html"
-	}
-	file, ok := docsFile(docsDir, page)
+	file, ok := openBuildFile(docsDir, name)
 	if !ok {
 		return serveDocsNotFound(e, consoleDir, docsDir)
 	}
-	http.ServeFile(e.Response, e.Request, file)
-	return nil
+	if strings.HasSuffix(e.Request.URL.Path, "/index.html") {
+		file.Close()
+		return e.Redirect(http.StatusMovedPermanently, "./")
+	}
+	return file.serve(e, "")
 }
 
 // serveDocsFile sends one file of the docs build with the given type, or the docs 404.
 func serveDocsFile(e *core.RequestEvent, consoleDir, docsDir, name, contentType string) error {
-	file, ok := docsFile(docsDir, name)
+	file, ok := openBuildFile(docsDir, name)
 	if !ok {
 		return serveDocsNotFound(e, consoleDir, docsDir)
 	}
-	return sendFile(e, file, contentType)
-}
-
-func sendFile(e *core.RequestEvent, file, contentType string) error {
-	raw, err := os.ReadFile(file)
-	if err != nil {
-		return err
-	}
-	e.Response.Header().Set("Cache-Control", "no-cache")
-	e.Response.Header().Set("X-Content-Type-Options", "nosniff")
-	return e.Blob(http.StatusOK, contentType, raw)
-}
-
-// docsFile resolves a slash-separated name inside the docs build to a regular file.
-func docsFile(docsDir, name string) (string, bool) {
-	if docsDir == "" {
-		return "", false
-	}
-	clean := path.Clean("/" + name)
-	if clean == "/" || strings.Contains(clean, "\x00") {
-		return "", false
-	}
-	full := filepath.Join(docsDir, filepath.FromSlash(strings.TrimPrefix(clean, "/")))
-	rel, err := filepath.Rel(docsDir, full)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	info, err := os.Stat(full)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", false
-	}
-	return full, true
+	return file.serve(e, contentType)
 }
 
 // serveDocsNotFound sends the docs build's 404 page, or the website's.
 func serveDocsNotFound(e *core.RequestEvent, consoleDir, docsDir string) error {
-	if file, ok := docsFile(docsDir, "404.html"); ok {
-		raw, err := os.ReadFile(file)
-		if err == nil {
-			e.Response.Header().Set("Cache-Control", "no-cache")
-			return e.HTML(http.StatusNotFound, string(raw))
-		}
+	if raw, err := fs.ReadFile(buildFS(docsDir), "404.html"); err == nil {
+		e.Response.Header().Set("Cache-Control", "no-cache")
+		return e.HTML(http.StatusNotFound, string(raw))
 	}
 	return serveWebsiteNotFound(e, consoleDir)
 }

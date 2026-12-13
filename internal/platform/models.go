@@ -85,8 +85,8 @@ type ModelRuntime struct {
 	// Additional listeners and path routes a new service starts with. A
 	// listener's position in the array is its slot, starting at 1.
 	DefaultAdditionalPorts []RuntimeAdditionalPort `json:"default_additional_ports,omitempty"`
-	OnDemand    bool   `json:"ondemand"`
-	Private     bool   `json:"private"`
+	OnDemand               bool                    `json:"ondemand"`
+	Private                bool                    `json:"private"`
 	// Variables a service on this runtime must set. A secret one can't be stored in the clear.
 	// Default is the starting value shown when a service is created.
 	RequiredEnvs map[string]RequiredEnv `json:"required_envs,omitempty"`
@@ -230,18 +230,36 @@ func ListModels(app core.App) ([]Model, error) {
 	for _, p := range pools {
 		poolRegion[p.Id] = p.GetString("region")
 	}
-	// The version a new deploy would run, per runtime and pool. A runtime the pool has no
-	// ready build of yet has none.
-	versions, err := app.FindAllRecords("runtime_versions", dbx.HashExp{"status": "ready"})
+	// SQLite takes bare columns from the row supplying the single MAX.
+	// (runtime, pool, version) is unique, so the winning row is unambiguous.
+	// Keep historical build records out of the request's working set.
+	var versions []struct {
+		Runtime string
+		Pool    string
+		Label   string
+		Latest  int
+	}
+	err = app.DB().NewQuery(`SELECT runtime, pool, runtime_version AS label, MAX(version) AS latest
+		FROM runtime_versions WHERE status = 'ready' GROUP BY runtime, pool`).All(&versions)
 	if err != nil {
 		return nil, err
 	}
-	newest := map[string]string{}
-	newestNumber := map[string]int{}
+	newest := make(map[string]string, len(versions))
 	for _, v := range versions {
-		key := v.GetString("runtime") + "/" + v.GetString("pool")
-		if n, ok := newestNumber[key]; !ok || v.GetInt("version") > n {
-			newest[key], newestNumber[key] = v.GetString("runtime_version"), v.GetInt("version")
+		newest[v.Runtime+"/"+v.Pool] = v.Label
+	}
+
+	tiersByGroup := make(map[string][]*core.Record)
+	for _, t := range tiers {
+		group := t.GetString("group")
+		tiersByGroup[group] = append(tiersByGroup[group], t)
+	}
+	runtimesByPool := make(map[string][]*core.Record)
+	for _, r := range runtimes {
+		if !r.GetBool("base") {
+			for _, pool := range r.GetStringSlice("pools") {
+				runtimesByPool[pool] = append(runtimesByPool[pool], r)
+			}
 		}
 	}
 
@@ -256,25 +274,18 @@ func ListModels(app core.App) ([]Model, error) {
 		if m.Name == "" {
 			m.Name = g.GetString("name")
 		}
-		for _, t := range tiers {
-			if t.GetString("group") == g.Id {
-				m.Tiers = append(m.Tiers, ModelTier{
-					ID: t.Id, Name: t.GetString("name"), CPU: t.GetFloat("cpu"), MemoryMB: t.GetInt("memory_mb"), TmpfsMB: tmpfsMB(t),
-					DiskReadMBps: t.GetInt("disk_read_mbps"), DiskWriteMBps: t.GetInt("disk_write_mbps"),
-					NetUpMbps: t.GetInt("net_up_mbps"), NetDownMbps: t.GetInt("net_down_mbps"),
-					CreditsPerHour: t.GetFloat("credits_per_hour"),
-				})
-			}
+		for _, t := range tiersByGroup[g.Id] {
+			m.Tiers = append(m.Tiers, ModelTier{
+				ID: t.Id, Name: t.GetString("name"), CPU: t.GetFloat("cpu"), MemoryMB: t.GetInt("memory_mb"), TmpfsMB: tmpfsMB(t),
+				DiskReadMBps: t.GetInt("disk_read_mbps"), DiskWriteMBps: t.GetInt("disk_write_mbps"),
+				NetUpMbps: t.GetInt("net_up_mbps"), NetDownMbps: t.GetInt("net_down_mbps"),
+				CreditsPerHour: t.GetFloat("credits_per_hour"),
+			})
 		}
-		for _, r := range runtimes {
-			if r.GetBool("base") {
-				continue
-			}
-			if slices.Contains(r.GetStringSlice("pools"), pool) {
-				detail := modelRuntime(r)
-				detail.Version = newest[r.Id+"/"+pool]
-				m.Runtimes = append(m.Runtimes, detail)
-			}
+		for _, r := range runtimesByPool[pool] {
+			detail := modelRuntime(r)
+			detail.Version = newest[r.Id+"/"+pool]
+			m.Runtimes = append(m.Runtimes, detail)
 		}
 		if len(m.Tiers) > 0 && len(m.Runtimes) > 0 {
 			out = append(out, m)

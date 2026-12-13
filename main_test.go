@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -180,6 +181,16 @@ func TestAPIReferenceRoutes(t *testing.T) {
 			}
 		})
 	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/openapi.json", nil))
+	tag := rec.Header().Get("ETag")
+	req := httptest.NewRequest(http.MethodGet, "/api/openapi.json", nil)
+	req.Header.Set("If-None-Match", tag)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if tag == "" || rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
+		t.Fatalf("spec revalidation: tag %q, status %d, bytes %d", tag, rec.Code, rec.Body.Len())
+	}
 	// The page comes from the console build; the spec is embedded in the backend.
 	if err := os.Remove(filepath.Join(assets, "index.html")); err != nil {
 		t.Fatal(err)
@@ -190,5 +201,44 @@ func TestAPIReferenceRoutes(t *testing.T) {
 		if rec.Code != status || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
 			t.Fatalf("without the console page %s: got %d, headers %v", path, rec.Code, rec.Header())
 		}
+	}
+}
+
+func TestConsoleCachePolicy(t *testing.T) {
+	app, err := tests.NewTestApp(testDataDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Cleanup)
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"index.html": "<html>console</html>", "assets/app.js": "console.log(1)"})
+	files := apis.Static(buildFS(dir), false)
+	for route, policy := range map[string]string{"consent/example": "no-store", "dashboard": "no-cache"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/app/"+route, nil)
+		req.SetPathValue("path", route)
+		e := &core.RequestEvent{App: app, Event: router.Event{Request: req, Response: rec}}
+		if err := serveConsoleOrFile(e, dir, files); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Body.String() != "<html>console</html>" || rec.Header().Get("Cache-Control") != policy || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s: %v", route, rec.Header())
+		}
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/app/assets/app.js", nil)
+	req.SetPathValue("path", "assets/app.js")
+	e := &core.RequestEvent{App: app, Event: router.Event{Request: req, Response: rec}}
+	if err := serveConsoleOrFile(e, dir, files); err != nil || rec.Body.String() != "console.log(1)" {
+		t.Fatalf("static asset: %v, %q", err, rec.Body.String())
+	}
+}
+
+func TestHTTPTimeouts(t *testing.T) {
+	server := &http.Server{ReadTimeout: 5 * time.Minute, WriteTimeout: 5 * time.Minute}
+	configureHTTPServer(server)
+	if server.ReadHeaderTimeout != 10*time.Second || server.IdleTimeout != 90*time.Second ||
+		server.ReadTimeout != 5*time.Minute || server.WriteTimeout != 5*time.Minute {
+		t.Fatal("unexpected HTTP timeouts")
 	}
 }
