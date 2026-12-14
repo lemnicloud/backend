@@ -113,9 +113,20 @@ func Parse(r *http.Request, domain string, control []byte) (Plan, error) {
 	case q.Has("uploadId") && method == "GET":
 		p.Operation = storagev1.Operation_OP_PARTS
 		p.File.Op = "list-parts"
+		p.File.Cursor = q.Get("part-number-marker")
+		if q.Has("part-number-marker") {
+			marker, e := strconv.Atoi(p.File.Cursor)
+			if e != nil || marker < 0 || marker > 10000 {
+				return p, errors.New("invalid part marker")
+			}
+		}
 	case q.Has("uploads") && method == "GET" && p.Key == "":
 		p.Operation = storagev1.Operation_OP_UPLOADS
 		p.File.Op = "list-uploads"
+		p.File.Cursor = q.Get("key-marker")
+		p.File.UploadMarker = q.Get("upload-id-marker")
+		p.File.Prefix = q.Get("prefix")
+		p.File.Delimiter = q.Get("delimiter")
 	case method == "POST" && q.Has("delete") && p.Key == "":
 		p.Operation = storagev1.Operation_OP_DELETE_MANY
 		p.File.Op = "delete-many"
@@ -126,10 +137,6 @@ func Parse(r *http.Request, domain string, control []byte) (Plan, error) {
 		p.File.Prefix = q.Get("prefix")
 		p.File.Delimiter = q.Get("delimiter")
 		p.File.Recursive = p.File.Delimiter == ""
-		p.File.MaxKeys, _ = strconv.Atoi(q.Get("max-keys"))
-		if p.File.MaxKeys <= 0 || p.File.MaxKeys > 1000 {
-			p.File.MaxKeys = 1000
-		}
 		p.File.Cursor = q.Get("marker")
 		if q.Get("list-type") == "2" {
 			p.File.Cursor = q.Get("continuation-token")
@@ -177,6 +184,26 @@ func Parse(r *http.Request, domain string, control []byte) (Plan, error) {
 		p.File.Path = p.SourceKey
 		p.File.Destination = p.Key
 		p.File.Parents = true
+	}
+	var limit string
+	switch p.File.Op {
+	case "list":
+		limit = "max-keys"
+	case "list-parts":
+		limit = "max-parts"
+	case "list-uploads":
+		limit = "max-uploads"
+	}
+	if limit != "" {
+		p.File.MaxKeys = 1000
+		if q.Has(limit) {
+			n, e := strconv.Atoi(q.Get(limit))
+			if e != nil || n < 0 {
+				return p, errors.New("invalid page size")
+			}
+			p.File.MaxKeys = min(n, 1000)
+			p.File.EmptyPage = n == 0
+		}
 	}
 	rangeHeader := r.Header.Get("Range")
 	if p.SourceBucket != "" {

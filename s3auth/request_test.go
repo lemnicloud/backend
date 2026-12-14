@@ -63,3 +63,21 @@ func TestAnonymousReadsIgnoreQueryParameters(t *testing.T) {
 		})
 	}
 }
+
+func TestListingLimits(t *testing.T) {
+	for _, tc := range []struct {
+		path    string
+		limit   int
+		invalid bool
+	}{
+		{"files?max-keys=0", 0, false}, {"files?max-keys=2000", 1000, false}, {"files?max-keys=-1", 0, true},
+		{"files?uploads&max-uploads=10", 10, false}, {"files/key?uploadId=x&max-parts=0", 0, false},
+		{"files/key?uploadId=x&part-number-marker=bad", 0, true}, {"files?uploads&max-uploads=abc", 0, true},
+	} {
+		r, _ := http.NewRequest("GET", "http://tenant.s3.example.com/"+tc.path, nil)
+		p, err := Parse(r, "s3.example.com", nil)
+		if (err != nil) != tc.invalid || err == nil && (p.File.MaxKeys != tc.limit || p.File.EmptyPage != (tc.limit == 0)) {
+			t.Errorf("%s: limit %d, empty %v, err %v", tc.path, p.File.MaxKeys, p.File.EmptyPage, err)
+		}
+	}
+}
