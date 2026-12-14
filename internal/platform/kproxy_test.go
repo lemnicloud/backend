@@ -271,15 +271,20 @@ func TestKproxyEndToEnd(t *testing.T) {
 	ns, _ := app.FindRecordById("namespaces", svc.GetString("namespace"))
 	host := serviceHost(svc.GetString("name"), ns.GetString("slug"), "apps.example.com")
 	wildcard := "*." + ns.GetString("slug") + ".apps.example.com"
-	chain, key := testCertificate(t, []string{wildcard}, time.Now().Add(time.Hour))
+	// The HTTP/3 challenge request also needs a certificate for the custom host.
 	storage := edgeAssetStorage{app, ns.Id}
-	safe := strings.ReplaceAll(wildcard, "*", "wildcard_")
-	prefix := "certificates/test/" + safe + "/" + safe
-	if err := storage.Store(context.Background(), prefix+".crt", []byte(chain)); err != nil {
-		t.Fatal(err)
-	}
-	if err := storage.Store(context.Background(), prefix+".key", []byte(key)); err != nil {
-		t.Fatal(err)
+	var chain string
+	for _, subject := range []string{wildcard, challengeHost} {
+		cert, key := testCertificate(t, []string{subject}, time.Now().Add(time.Hour))
+		chain += cert
+		safe := certmagic.StorageKeys.Safe(subject)
+		prefix := "certificates/test/" + safe + "/" + safe
+		if err := storage.Store(context.Background(), prefix+".crt", []byte(cert)); err != nil {
+			t.Fatal(err)
+		}
+		if err := storage.Store(context.Background(), prefix+".key", []byte(key)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
