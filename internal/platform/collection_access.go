@@ -63,7 +63,7 @@ var keyClosedCollections = []string{
 	"oauth_clients", "oauth_connections", "oauth_requests", "oauth_sessions", "oauth_tokens", "oauth_subjects", "oauth_signing_keys",
 	"domain_targets", "edge_configs", "edges", "env_vars", "kproxy_assets", "platform_config", "regions",
 	"pool_join_tokens", "runner_pools", "runners", "runtime_versions", "runtimes",
-	"scheduled_job_runs", "scheduled_jobs", "secrets", "service_operation_runs", "tier_groups",
+	"scheduled_job_runs", "scheduled_jobs", "secrets", "service_operation_runs", "service_templates", "tier_groups",
 	"tiers", "volume_backups", "volume_snapshots", "webhook_deliveries", "webhooks",
 }
 

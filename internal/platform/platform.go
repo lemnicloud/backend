@@ -148,6 +148,7 @@ func Register(app core.App) *Platform {
 	p.scheduledHandlers = map[string]scheduledJobHandler{"volume.snapshot": snapshotJobHandler{p: p}, "volume.export": backupJobHandler{p: p}}
 	p.bindScheduledJobs()
 	p.bindRuntimes()
+	p.bindServiceTemplates()
 	p.bindRuntimeUpdates()
 	p.bindPlatformConfig()
 	p.bindTierGroups()
@@ -245,6 +246,8 @@ func Register(app core.App) *Platform {
 		r.GET("/api/platform/models", p.models, globalRead())
 		r.GET("/api/platform/runtimes", p.runtimes, globalRead())
 		r.GET("/api/platform/regions", p.regions, globalRead())
+		// For the console, which runs the templates.
+		r.GET("/api/platform/service-templates", p.serviceTemplates, userOnly())
 		r.GET("/api/services/{id}/env", p.getEnv, readAccess(svc))
 		r.PUT("/api/services/{id}/env", requireApproved(p.putEnv), writeAccess(svc).logs("environment.updated"))
 		r.PATCH("/api/services/{id}/env", requireApproved(p.patchEnv), writeAccess(svc).logs("environment.updated"))

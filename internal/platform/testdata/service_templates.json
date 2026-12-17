@@ -1,0 +1,76 @@
+{
+  "base": {
+    "format": 1,
+    "name": "example",
+    "title": "Example",
+    "description": "An application with its own database.",
+    "inputs": {
+      "title": { "type": "text", "label": "Title", "required": true, "max_length": 160 },
+      "password": { "type": "password_random", "label": "Password", "required": true, "min_length": 8, "random_length": 20, "password_charset": "abcdefgh23456789" }
+    },
+    "input_order": ["title", "password"],
+    "generate": { "db_password": { "length": 32 } },
+    "services": {
+      "web": { "runtime": "app", "label": "Application", "volume": true, "recommended_cpu": 0.5, "recommended_memory_mb": 512 },
+      "db": { "runtime": "database", "suffix": "db", "volume": true }
+    },
+    "service_order": ["web", "db"],
+    "steps": [
+      { "deploy": "db" },
+      {
+        "run": "user.create",
+        "on": "db",
+        "table": "users",
+        "label": "Creating the database user",
+        "values": { "username": "app", "password": "${generate.db_password}", "create_database": true },
+        "if_exists": { "match": { "username": "app" }, "run": "password.change", "values": { "password": "${generate.db_password}" } }
+      },
+      { "deploy": "web" },
+      { "run": "site.install", "on": "web", "label": "Installing", "values": { "title": "${inputs.title}", "url": "${services.web.url}", "password": "${inputs.password}" } }
+    ],
+    "open": { "service": "web", "path": "/admin/", "label": "Open" }
+  },
+  "cases": [
+    { "name": "unchanged", "problem": "" },
+    { "name": "no orders", "remove": ["/input_order", "/service_order"], "problem": "" },
+    { "name": "opens the front page", "set": { "/open/path": "/" }, "problem": "" },
+    { "name": "secret variable", "set": { "/services/web/env": { "URL": { "secret": true, "value": "x://app:${generate.db_password}@${services.db.endpoint}" } } }, "problem": "" },
+    { "name": "newer format", "set": { "/format": 2 }, "problem": "Unknown format" },
+    { "name": "no title", "remove": ["/title"], "problem": "name, title and description" },
+    { "name": "no inputs", "remove": ["/inputs", "/input_order"], "problem": "needs inputs" },
+    { "name": "no values", "remove": ["/steps/3/values"], "problem": "needs values" },
+    { "name": "no values in recovery", "remove": ["/steps/1/if_exists/values"], "problem": "needs values" },
+    { "name": "one service", "remove": ["/services/db"], "problem": "two or more services" },
+    { "name": "same suffix", "remove": ["/services/db/suffix"], "problem": "the same name" },
+    { "name": "bad suffix", "set": { "/services/db/suffix": "-DB" }, "problem": "invalid suffix" },
+    { "name": "no runtime", "remove": ["/services/db/runtime"], "problem": "needs a runtime" },
+    { "name": "key with a dot", "set": { "/generate/a.b": { "length": 32 } }, "problem": "valid key" },
+    { "name": "input type", "set": { "/inputs/title/type": "boolean" }, "problem": "unsupported type" },
+    { "name": "input without a label", "remove": ["/inputs/title/label"], "problem": "valid field" },
+    { "name": "password that can't be generated", "remove": ["/inputs/password/password_charset"], "problem": "valid field" },
+    { "name": "password with a default", "set": { "/inputs/password/default": "hunter2" }, "problem": "valid field" },
+    { "name": "incomplete input order", "set": { "/input_order": ["title"] }, "problem": "input_order" },
+    { "name": "repeated service order", "set": { "/service_order": ["web", "web"] }, "problem": "service_order" },
+    { "name": "short generated password", "set": { "/generate/db_password/length": 8 }, "problem": "from 16 to 128" },
+    { "name": "zero memory", "set": { "/services/web/recommended_memory_mb": 0 }, "problem": "whole MB" },
+    { "name": "zero CPU", "set": { "/services/web/recommended_cpu": 0 }, "problem": "above 0" },
+    { "name": "bad variable name", "set": { "/services/web/env": { "A-B": { "value": "x" } } }, "problem": "invalid variable name" },
+    { "name": "unknown placeholder", "set": { "/steps/1/values/password": "${generate.nope}" }, "problem": "unknown placeholder" },
+    { "name": "unknown service field", "set": { "/steps/3/values/url": "${services.web.password}" }, "problem": "unknown placeholder" },
+    { "name": "unknown placeholder in recovery", "set": { "/steps/1/if_exists/values/password": "${inputs.nope}" }, "problem": "unknown placeholder" },
+    { "name": "password in a label", "set": { "/steps/3/label": "${generate.db_password}" }, "problem": "reveal a password" },
+    { "name": "password in a match", "set": { "/steps/1/if_exists/match/username": "${inputs.password}" }, "problem": "reveal a password" },
+    { "name": "generated password in a plain variable", "set": { "/services/web/env": { "URL": { "value": "x://${generate.db_password}" } } }, "problem": "reveal a password" },
+    { "name": "chosen password in a plain variable", "set": { "/services/web/env": { "URL": { "value": "${inputs.password}" } } }, "problem": "reveal a password" },
+    { "name": "password in the address", "set": { "/open/path": "/?p=${inputs.password}" }, "problem": "reveal a password" },
+    { "name": "never deployed", "remove": ["/steps/2"], "problem": "is deployed" },
+    { "name": "deployed twice", "set": { "/steps/2/deploy": "db" }, "problem": "deployed twice" },
+    { "name": "deploys an unknown service", "set": { "/steps/0/deploy": "cache" }, "problem": "unknown service" },
+    { "name": "empty step", "set": { "/steps/0": {} }, "problem": "either deploy or run" },
+    { "name": "step that deploys and runs", "set": { "/steps/3/deploy": "web" }, "problem": "either deploy or run" },
+    { "name": "recovery without a table", "remove": ["/steps/1/table"], "problem": "needs a table" },
+    { "name": "recovery that matches anything", "set": { "/steps/1/if_exists/match": {} }, "problem": "something to match" },
+    { "name": "opens another site", "set": { "/open/path": "//evil.example" }, "problem": "open needs a path" },
+    { "name": "opens an unknown service", "set": { "/open/service": "cache" }, "problem": "open names" }
+  ]
+}
